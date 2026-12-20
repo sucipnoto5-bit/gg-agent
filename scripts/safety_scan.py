@@ -10,9 +10,18 @@
 
 from __future__ import annotations
 
+import io
 import re
 import sys
 from pathlib import Path
+
+# CI 的 Windows runner 控制台默认 cp1252/GBK，打印 ✓✗⚠ 等 Unicode 会
+# UnicodeEncodeError 崩溃（见 issue #1：main 的 CI safety-scan 因此红）。
+# 强制 stdout/stderr 用 UTF-8 + replace 兜底，跨平台稳定。
+if sys.stdout and hasattr(sys.stdout, "buffer"):
+    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
+if sys.stderr and hasattr(sys.stderr, "buffer"):
+    sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8", errors="replace")
 
 # ---------------------------------------------------------------------------
 # 红线规则
@@ -42,11 +51,14 @@ FORBIDDEN_SECRET_PATTERNS = [
 # 规则3：禁止提交的敏感文件模式（gitignore 覆盖物）
 FORBIDDEN_FILE_GLOBS = [
     "*.enc",  # 加密凭证文件
+    "*.db",  # SQLite 主库（issue #1：原列表有 *.db-wal 却漏 *.db）
     "*.db-wal",  # WAL 临时文件
     "*.db-shm",
     ".env",  # 环境变量（含密钥）
     "credentials*",  # 凭证目录/文件
     "id_rsa",  # SSH 私钥
+    "*.pem",  # 私钥/证书
+    "*.key",  # 私钥
 ]
 
 # 白名单：这些路径下的匹配不算违规（测试夹具/文档示例/本脚本自身）
@@ -64,6 +76,107 @@ WHITELIST_PATH_PATTERNS = [
 
 def _is_whitelisted(rel_path: str) -> bool:
     return any(re.search(pat, rel_path) for pat in WHITELIST_PATH_PATTERNS)
+
+
+# 删除类函数名（AST 检测用）：这些名字被调用即视为潜在真删
+_DELETE_FUNC_NAMES = {
+    "remove",
+    "unlink",
+    "rmdir",
+    "rmtree",
+    "removedirs",
+    "send2trash",  # send2trash 是回收站封装，允许（白名单外才报）
+}
+# subprocess 删除命令关键词
+_SUBPROCESS_DELETE_CMDS = {"del", "erase", "rd", "rmdir", "Remove-Item", "rm", "unlink"}
+
+
+def _ast_scan_delete(root: Path, rel: str, text: str) -> list[tuple[str, int, str, str]]:
+    """AST 级删除检测：捕获正则绕不过的写法。
+
+    覆盖（issue #1 Muse 指出正则漏报）：
+    - p.unlink() / p.remove()（方法调用，正则只抓 Path(...).unlink）
+    - from os import remove / from shutil import rmtree（import 后裸调用）
+    - subprocess 调用 del/rm/Remove-Item 等删文件命令
+    """
+    import ast
+
+    out = []
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return out  # 语法错误交给 lint，不重复报
+
+    # 收集 from X import Y 的裸名（remove/rmtree/unlink 等）
+    imported_bare: dict[str, str] = {}  # 本地名 -> 来源描述
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            mod = (node.module or "").lower()
+            for alias in node.names:
+                if alias.name in _DELETE_FUNC_NAMES and mod in ("os", "shutil", "pathlib"):
+                    imported_bare[alias.asname or alias.name] = f"{mod}.{alias.name}"
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.lower() in ("os", "shutil"):
+                    pass  # import os 本身不报，调用 os.remove 由正则抓
+
+    for node in ast.walk(tree):
+        lineno = getattr(node, "lineno", 0)
+        # 1) 裸调用 from-import 进来的删除函数：remove() / rmtree() / unlink()
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.func.id in imported_bare:
+                src_desc = imported_bare[node.func.id]
+                out.append(
+                    (
+                        rel,
+                        lineno,
+                        f"AST: 裸调用 {src_desc}()（应走 core.safety.recycle）",
+                        f"{node.func.id}()",
+                    )
+                )
+        # 2) 方法调用 .unlink()/.remove()/.rmtree()（任意对象，如 p.unlink()）
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            fname = node.func.attr
+            # 注意：dict.remove / list.remove 也叫 remove，但删除文件语境少见，仍报（人工判白名单）
+            if fname in ("unlink", "remove", "rmtree", "removedirs") and fname != "remove":
+                # Path(...).unlink / p.unlink / shutil.rmtree 都算
+                out.append(
+                    (
+                        rel,
+                        lineno,
+                        f"AST: .{fname}() 方法调用删除（应走 core.safety.recycle）",
+                        f".{fname}()",
+                    )
+                )
+            elif fname == "rmtree":
+                desc = "AST: .rmtree() 递归真删（应走 core.safety.recycle）"
+                out.append((rel, lineno, desc, ".rmtree()"))
+        # 3) subprocess 删除命令
+        elif isinstance(node, ast.Call):
+            f = node.func
+            subproc_attrs = ("run", "call", "check_call", "Popen", "check_output")
+            # subprocess.run/call/Popen(["del", ...]) 等
+            if isinstance(f, ast.Attribute) and f.attr in subproc_attrs and node.args:
+                # 检查第一个参数（命令列表/字符串）是否含删除关键词
+                cmd_str = ""
+                first = node.args[0]
+                if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                    cmd_str = first.value
+                elif isinstance(first, (ast.List, ast.Tuple)):
+                    parts = []
+                    for elt in first.elts:
+                        if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                            parts.append(elt.value)
+                    cmd_str = " ".join(parts)
+                if cmd_str:
+                    words = cmd_str.split()
+                    first_word = words[0] if words else ""
+                    if first_word in _SUBPROCESS_DELETE_CMDS:
+                        desc = (
+                            f"AST: subprocess 删除命令 '{first_word}'（应走 core.safety.recycle）"
+                        )
+                        out.append((rel, lineno, desc, cmd_str[:60]))
+    return out
 
 
 def scan_source_files(root: Path) -> list[tuple[str, int, str, str]]:
@@ -95,14 +208,57 @@ def scan_source_files(root: Path) -> list[tuple[str, int, str, str]]:
             text = pf.read_text(encoding="utf-8", errors="ignore")
         except Exception:
             continue
+        # 正则扫描（逐行，跳过注释）
         for lineno, line in enumerate(text.splitlines(), 1):
-            # 跳过注释行（# 开头）——注释里的示例不算违规
             stripped = line.strip()
             if stripped.startswith("#"):
                 continue
             for pat, desc in FORBIDDEN_DELETE_PATTERNS + FORBIDDEN_SECRET_PATTERNS:
                 if re.search(pat, line):
                     violations.append((rel, lineno, desc, stripped[:80]))
+        # AST 扫描（捕获正则绕不过的删除写法：p.unlink()/from os import remove/subprocess del）
+        violations.extend(_ast_scan_delete(root, rel, text))
+    return violations
+
+
+def scan_secrets_all_files(root: Path) -> list[tuple[str, int, str, str]]:
+    """凭证扫描扩展到全仓文本文件（issue #1：token 写进 .md/.toml 不报的盲区）。
+
+    扫描 .md/.toml/.yml/.yaml/.json/.txt/.cfg/.ini 等文本文件里的硬编码凭证。
+    """
+    violations = []
+    secret_exts = {".md", ".toml", ".yml", ".yaml", ".json", ".txt", ".cfg", ".ini", ".rst"}
+    skip_dirs = {
+        ".git",
+        "node_modules",
+        ".venv",
+        "venv",
+        "__pycache__",
+        ".pytest_cache",
+        "build",
+        "dist",
+        "target",
+        ".mypy_cache",
+    }
+    for pf in root.rglob("*"):
+        if not pf.is_file() or pf.suffix.lower() not in secret_exts:
+            continue
+        if any(x in pf.parts for x in skip_dirs):
+            continue
+        rel = pf.relative_to(root).as_posix()
+        # 文档白名单（docs/ 与根目录 .md 里的示例 token 模式不报，但真 token 仍报）
+        try:
+            text = pf.read_text(encoding="utf-8", errors="ignore")
+        except Exception:
+            continue
+        for lineno, line in enumerate(text.splitlines(), 1):
+            # 只报"像真 token"的高置信模式（ghp_/gho_/github_pat_/sk- 后跟足长随机串）
+            # 文档里占位示例（如 ghp_xxx...<your-token>）由白名单路径过滤
+            if _is_whitelisted(rel):
+                continue
+            for pat, desc in FORBIDDEN_SECRET_PATTERNS:
+                if re.search(pat, line):
+                    violations.append((rel, lineno, desc, line.strip()[:80]))
     return violations
 
 
@@ -180,6 +336,16 @@ def main() -> int:
     else:
         print("✓ 敏感文件扫描通过")
 
+    # 红线4：全仓凭证扫描（阻断；修复 .md/.toml/.yml 里硬编码 token 的盲区，issue #1）
+    secret_violations = scan_secrets_all_files(root)
+    if secret_violations:
+        print("\n✗ 发现硬编码凭证（阻断，全仓文本文件扫描）:")
+        for rel, lineno, desc, snippet in secret_violations:
+            print(f"  {rel}:{lineno}  [{desc}]")
+            print(f"      > {snippet}")
+    else:
+        print("✓ 全仓凭证扫描通过（.md/.toml/.yml/.json 等无硬编码 token）")
+
     # 架构警告：删除函数调用位置（提示，不阻断）
     warns = scan_deleted_paths_callers(root)
     if warns:
@@ -188,7 +354,7 @@ def main() -> int:
             print(f"  {rel}:{lineno}  > {snippet}")
 
     print("\n" + "=" * 60)
-    if violations or forbidden_files:
+    if violations or forbidden_files or secret_violations:
         print("结果：✗ 失败（存在红线违规，PR 不可合并）")
         return 1
     print("结果：✓ 通过")

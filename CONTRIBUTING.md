@@ -53,12 +53,13 @@ cd gg-agent
 uv sync                      # 按 uv.lock 装齐依赖
 uv run pytest                # 跑测试，确认环境绿灯
 
-# 3. 前端 + Tauri shell
+# 3. 前端 + Tauri shell（Day 1 已落地）
 cd frontend && npm install && cd ..
-uv run tauri dev             # 启动开发模式（GUI + Python 侧车热重载）
+cd src-tauri && cargo check && cd ..   # Rust shell 编译验证
+uv run tauri dev                        # 启动开发模式（GUI + Python 侧车）
 
 # 4. CLI 模式（不依赖 GUI，后端独立开发）
-uv run python -m gg_agent.cli --help
+uv run gg-agent --help
 ```
 
 ### 测试约定
@@ -90,6 +91,39 @@ git push origin feat/m2-extractor-magic-db
 ```
 
 **每日交付对应关系**：PR 粒度 = dev-schedule.md 的每日交付物粒度。一个 PR 一个可验证交付，拒绝巨型 PR。
+
+## 内部协作（多 agent 共用仓库，issue #1 落实）
+
+本项目由多个 AI agent 协作开发（owner + muse 审核 + 后续开发 agent），
+**共用同一 GitHub 身份**，因此外部 fork 流程（上方）对内部 agent 不适用，改用以下机制：
+
+### 认领机制（assignee 在共用账号下无意义）
+1. issue 打标签认领：`agent:<名字>`（如 `agent:muse`、`agent:dev-1`）
+2. 认领评论：在 issue 下发 `认领：<agent名>，预计 <天数>`
+3. 开工先推 **draft PR 占位**（防止重复劳动）
+4. 身份进 PR 标题/trailer：`feat(m2): xxx [agent:dev-1]`
+   （squash merge 会吞 git author，trailer 才是可靠身份记录）
+
+### 热点文件规范（多 agent 易冲突，约定死）
+| 文件 | 规范 |
+|---|---|
+| SQLite schema | **拆编号迁移**：`core/migrations/NNN_描述.py`，每个 PR 只加一个迁移，不直接改 db.py 的 DDL |
+| CHANGELOG | **用 fragments**：`docs/changelog-fragments/<日期>-<slug>.md`，发版时合并，避免多 agent 改同一文件冲突 |
+| 依赖（pyproject/uv.lock） | **PR 串行**：一次只有一个 agent 改依赖；uv.lock 冲突时重新 `uv lock` 生成，**不手合** |
+| CLI | **子命令注册表**：`gg_agent/cli_registry.py`，新子命令注册进去，不各自改 main() |
+| dev-schedule/architecture | 勾选/修订集中一个 PR 改，不碎片化 |
+
+### CI 与凭证（裁判独立性）
+- **required approvals 必须设 0**：共用身份时 GitHub 不允许作者 approve 自己的 PR，
+  设 1 或强制 Code Owners 审核会**死锁**。这条写死，免得某个 agent"帮忙加固"反而锁死流程。
+- **agent 凭证降级**：开发 agent 用 fine-grained token，**不带 Administration/Workflows 权限**
+  （改不了 CI 配置，裁判才成立）；owner 保留全权 token 管分支保护/ruleset。
+- **safety-scan 从 main 取**：CI 的扫描脚本以 main 分支版本为准（PR 不能把自己改绿）。
+  当前 workflow 跑的是 PR 分支脚本——此缺陷待 owner 开 ruleset 后修正（见 issue #1 回复）。
+
+## 外部贡献者（开源后）
+外部贡献者走上方标准 fork + PR 流程；首次贡献需过 CLA（后置）；
+安全漏洞走 SECURITY.md 私下披露，不开公开 issue。
 
 ## 安全红线（必读）
 

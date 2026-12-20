@@ -124,9 +124,11 @@
 | GUI | Tauri 2（Rust+Web 前端）首选；退路 Electron | 体积小、内存低；前端 React+TS |
 | 后端语言 | Python 3.12+（工具链主力，本项目全部脚本资产是 Python） | 生态最全；性能瓶颈处用 Rust 扩展 |
 | 本地存储 | SQLite（资源库/密码库/游戏库/操作日志） | 单文件、零运维、事务安全 |
-| 下载引擎 | aria2（直链）+ Playwright（网盘自动化） | 成熟稳定 |
-| 解压内核 | 7-Zip 调用（外部进程）+ py7zr/rarfile（库级补充） | 不自研解压 |
+| 下载引擎 | aria2（直链）+ Playwright（网盘 spike）+ 监控目录保底 + OpenList（长期，用户自装） | 成熟稳定；降级路径双排（ADR-0002） |
+| 解压内核 | 7-Zip 调用（外部进程）+ rarfile（库级）+ filetype.py/puremagic（MIT 魔数表打底） | 不自研解压；自研仅编码判定+调度 |
+| 元数据源 | VNDB Kana API（主源，免认证，限流200/5min批量排队缓存）+ Bangumi 官方 API（补中文名） | 第三方 Python 客户端均停更，自写薄客户端 |
 | 翻译后端 | Ollama（本地）+ DeepL/OpenAI 兼容 API（云端可选） | 离线可用+高质量双保险 |
+| OCR 兜底 | Translumo（Apache-2.0 成品）+ MORT（MIT）hook 显示端；Textractor 仅用户自备高级模式 | 路线C 的 OCR 兜底（spike-2 验证） |
 | 实时翻译 | LunaTranslator 集成（开源）；MTool 可选适配 | 不重复造轮子 |
 | 内存修改 | Cheat Engine table 生态 + 自研 ReadProcessMemory/WriteProcessMemory 封装 | 本项目有内存修改经验（Leanna 项目） |
 | 回收站 API | win32file / IFileOperation（Python: send2trash 库） | 软删除标准实现 |
@@ -154,11 +156,14 @@ translate_units(id, project_id, scope, group_ordinal, unit_ordinal, src_text, tg
 
 ## 5. 安全红线（产品信任基石，不可妥协）
 
-1. **删除红线**：所有清理只进回收站；卸载本体/存档需用户显式二次确认
+1. **删除红线**：所有清理只进回收站；**回收站不可用时（网络盘/USB/超配额）拒绝删除，走隔离区兜底**（ADR-0002 决策四：删前查盘类型与配额，隔离区移动+保留期30天，"日志可撤销"=移动而非删除）；卸载本体/存档需用户显式二次确认
 2. **修改安全**：写前备份 + SHA256 校验 + 失败回滚 + 日志可撤销
-3. **账号安全**：网盘登录态本地加密（DPAPI），不上传任何凭证
+3. **账号安全**：网盘登录态本地加密（DPAPI），不上传任何凭证；**DPAPI 导出恢复设计**（重装/重置密码场景的恢复码导出，ADR-0002）
 4. **版权边界**：资源库只存元数据（名称/链接/密码），不分发游戏本体
 5. **翻译标注**：AI 机翻产出标注"待校对"，不冒充人工汉化质量
+6. **解压不可信包安全**（issue #1 补充）：先 list 校验、拒链接/junction、跨层字节预算（zip bomb 总大小上限）、隔离目录核对、不自动执行产物
+7. **op_log 卫生**：`7z -p密码` 不进进程命令行记录（密码经 stdin 或临时 env 传递）；op_log 需 operation_id 字段（断点续跑基础）
+8. **红线进 CI**：safety-scan 用 AST 删除检测（捕获 p.unlink()/from os import remove/subprocess del）+ 正则 + 全仓凭证扫描（.md/.toml/.yml 盲区已补）；扫描器从 main 取（PR 不能自改绿）
 
 ## 6. 阶段规划
 
@@ -183,6 +188,7 @@ translate_units(id, project_id, scope, group_ordinal, unit_ordinal, src_text, tg
 
 ### 阶段4：数据修改+游戏库完整版（+2-3周）
 - M4：CE 集成 + 存档编辑 + 修改模板库 + 安全护栏全套
+  - **MVP 内 M4 边界（ADR-0002 决策三）**：只做存档**只读解析**（.es3/RPG Maker JSON 系）+ **备份**（core.safety 四步）；内存修改（CE 式扫描/锁定）与存档**写入**修改后置到本阶段
 - M5：游戏库 UI + 存储分析 + 卸载确认流程
 
 ### 阶段5：社区化（远期）
