@@ -73,7 +73,7 @@ GG-Agent/
 
 **侧车模式**：Tauri shell 启动时 spawn Python 后端进程（`python -m gg_agent.server`），
 前后端通过 Tauri 的 IPC（invoke/event）或本地 HTTP/WebSocket 通信。
-Python 后端独立可测试（不依赖 Tauri），CLI 模式也能跑（`python -m gg_agent.cli`）。
+Python 后端独立可测试（不依赖 Tauri），CLI 模式也能跑（`gg-agent` 命令；`gg_agent.cli`/`gg_agent.server` 模块尚未拆分）。
 
 ### 打包与分发
 

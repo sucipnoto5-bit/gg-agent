@@ -19,14 +19,14 @@
 | 项目 | 用途 | 许可证 | 复用方式 |
 |---|---|---|---|
 | [7-Zip](https://github.com/mcmilk/7-Zip-zstd) | 主力解压内核 | LGPL | 外部进程调用（7z.exe），支持 7z/zip/rar(读)/tar/gzip/bzip2/xz/zstd |
-| [unRAR](https://www.rarlab.com/rar_unrar.htm) | RAR 写支持（可选） | UnRAR license | rarfile 库的推荐后端，完整 RAR3/RAR5 支持 |
-| [py7zr](https://github.com/vwxyin/py7zr) | Python 7z 库级访问 | GPL-3.0 | 不依赖外部进程的 7z 读写（备选后端） |
+| [unRAR](https://www.rarlab.com/rar_add.htm) | RAR 解压（只读，无写支持） | UnRAR license（禁止用源码重建 RAR 压缩算法） | rarfile 库的推荐后端，完整 RAR3/RAR5 解压 |
+| [py7zr](https://github.com/miurahr/py7zr) | Python 7z 库级访问 | LGPL-2.1 | 不依赖外部进程的 7z 读写（备选后端） |
 | [rarfile](https://github.com/markokr/rarfile) | Python RAR 解析 | ISC | 纯 Python 解析 RAR 头部+调用外部 unrar/7zip 解压 |
 | [ziplark](https://github.com/zhitongblog/ziplark) | 参考：Rust 解压引擎+CLI+MCP | MIT | **重点参考**：RAR 分卷/加密/SFX 处理、魔数检测、MCP server 设计 |
-| [rarchive](https://github.com/gelenmedya/rarchive) | 参考：纯 Rust RAR/ZIP/7z 读取 | — | 参考其"不依赖 UnRAR 的纯 Rust RAR5 读取"思路 |
+| [rarchive](https://github.com/gelenmedya/rarchive) | 参考：纯 Rust RAR/ZIP/7z 读取 | MIT（13 star、0.1 版，未经社区验证） | 参考其"不依赖 UnRAR 的纯 Rust RAR5 读取"思路 |
 | [hashicorp/go-extract](https://github.com/hashicorp/go-extract) | 参考：安全解压库 | MPL-2.0 | 参考其防路径穿越/资源耗尽/symlink 攻击的安全设计 |
 | [GARbro](https://github.com/morkt/GARbro) | 游戏封包解包（xp3/arc等） | MIT | 外部进程调用，KiriKiri .xp3 等游戏格式解包 |
-| [KrkrExtract](https://github.com/xmoezzz/KrkrExtract) | KiriKiri xp3 专用解包 | — | 参考：krkr2/krkrz 加密方案识别 |
+| [KrkrExtract](https://github.com/xmoezzz/KrkrExtract) | KiriKiri xp3 专用解包 | 无许可证，仓库已归档（2022-01） | 只看思路，不抄代码、不随包分发 |
 
 **GG-Agent 自研部分**：魔数识别（不信任后缀）+ 嵌套解压编排 + 密码库匹配 + 编码转码（CP932）。
 
@@ -51,13 +51,13 @@
 |---|---|---|---|
 | [LunaTranslator](https://github.com/HIllya51/LunaTranslator) | **实时翻译主力**（HOOK模式） | GPLv3 | 集成其 HOOK 引擎，适配 200+ 视觉小说引擎 |
 | [XUnity.AutoTranslator](https://github.com/bbepis/XUnity.AutoTranslator) | **Unity 游戏翻译** | MIT | BepInEx 插件，Unity Mono/IL2CPP/CoreCLR 全支持 |
-| [BepInEx](https://github.com/bbepis/BepInEx) | Unity mod 加载器 | MIT | XUnity 的依赖，自动安装 BepInEx+XUnity |
+| [BepInEx](https://github.com/BepInEx/BepInEx) | Unity mod 加载器 | LGPL-2.1（随包分发需附许可证与源码获取方式） | XUnity 的依赖，自动安装 BepInEx+XUnity |
 | [GoBlingChair](https://github.com/duangduangbor/GoBlingChair) | **离线完整翻译+写回** | MIT | 参考其 Unity 解包→翻译→回填→重打包全流程 |
 | [ATT](https://github.com/yexi-by/att) | **翻译流水线 IR+SQLite** | AGPL-3.0 | 参考其 Scope→Group→Unit IR、6表 SQLite、术语挖掘设计 |
 | [GameStringer](https://github.com/rouges78/GameStringer) | 参考：全自动翻译管线 | Source-Available | 参考其"引擎检测→提取→翻译→质检→写回"管线设计 |
-| [GameLingo](https://github.com/kunal-gswm/GameLingo) | 参考：本地翻译+安全写回 | — | 参考其 Argos Translate 离线 NMT + SHA256 校验回滚 |
+| [GameLingo](https://github.com/kunal-gswm/GameLingo) | 参考：本地翻译+安全写回 | MIT（1 star，未验证） | 参考其 Argos Translate 离线 NMT + SHA256 校验回滚 |
 | [Ollama](https://github.com/ollama/ollama) | 本地 LLM 推理引擎 | MIT | 翻译后端（qwen2.5/hunyuan-mt 等模型） |
-| [MisakaTranslator](https://github.com/hanmin0822/MisakaTranslator) | 参考：Hook+OCR 双模式 | — | 参考其 OCR 兜底方案 |
+| [MisakaTranslator](https://github.com/hanmin0822/MisakaTranslator) | 参考：Hook+OCR 双模式 | GPL-3.0（2025-02 后未更新） | 参考其 OCR 兜底方案 |
 
 **GG-Agent 自研部分**：Agent 路线决策器（引擎检测→选 A/B/C 路线）+ 翻译审校 UI + 质量排序。
 
@@ -74,10 +74,10 @@ GG-Agent 做的是：自动检测游戏引擎 → 自动配置 LunaTranslator �
 
 | 项目 | 用途 | 许可证 | 复用方式 |
 |---|---|---|---|
-| [Cheat Engine](https://github.com/CheatEngine/CheatEngine) | 内存扫描/修改 | — | 参考其 table 文件格式 + 扫描算法 |
+| [Cheat Engine](https://github.com/cheat-engine/cheat-engine) | 内存扫描/修改 | 无 LICENSE 文件（保留所有权利） | 只参考 table 格式与思路，不抄代码 |
 | [ArtMoney](https://www.artmoney.ru/) | 参考：简化内存修改 | 闭源免费 | 参考其 UI 设计（扫描→锁定→修改） |
 | [RPG Maker Save Editor 系](https://github.com/search?q=rpg+maker+save+editor) | RPG Maker 存档编辑 | 各 | 参考 .rpgsave/RPG00.scn 等格式解析 |
-| [RPG MAKER SAVE EDITOR](https://github.com/nathanhoad/rpg-maker-save-editor) | RPG Maker MV/MZ 存档 | — | 直接复用其 JSON 存档解析 |
+| RPG Maker 存档编辑器（待选型） | RPG Maker MV/MZ 存档 | 待核实 | 原链接查无此仓已删除；选型时落到具体仓库再核许可证（见 issue #1） |
 
 **GG-Agent 自研部分**：.es3 等小众存档解析 + 安全护栏四步（备份→写入→校验→回滚）+ Agent 提议-用户确认流程。
 
@@ -85,8 +85,8 @@ GG-Agent 做的是：自动检测游戏引擎 → 自动配置 LunaTranslator �
 
 | 项目 | 用途 | 许可证 | 复用方式 |
 |---|---|---|---|
-| [send2trash](https://github.com/dwarvesf/send2trash) | Python 回收站 API | Apache-2.0 | 软删除标准实现（跨平台） |
-| [dupeGuru](https://github.com/Version-1/dupeGuru) | 参考：重复文件检测 | GPL-3.0 | 参考其去重算法（游戏多版本清理） |
+| [send2trash](https://github.com/arsenetar/send2trash) | Python 回收站 API | BSD-3-Clause | 软删除标准实现（跨平台） |
+| [dupeGuru](https://github.com/arsenetar/dupeguru) | 参考：重复文件检测 | GPL-3.0 | 参考其去重算法（游戏多版本清理） |
 | [WinDirStat](https://windirstat.net/) | 参考：磁盘占用分析 | GPL-2.0 | 参考其目录树可视化+占用热力图 |
 
 **GG-Agent 自研部分**：四区目录管理 + 游戏库索引 + 广告垃圾文件识别 + 卸载确认流程。
@@ -97,7 +97,7 @@ GG-Agent 做的是：自动检测游戏引擎 → 自动配置 LunaTranslator �
 |---|---|---|---|
 | [ATT](https://github.com/yexi-by/att) | Agent+CLI 协作汉化 | AGPL-3.0 | **重点参考**：其 skills/translate-with-att/SKILL.md 设计（Agent 主导侦察→规则→审校→验收） |
 | [renpy-translator](https://github.com/yschdxm/renpy-translator) | MCP 接入+项目管理 | MIT | 参考其 MCP server 设计（AI Agent 直接操作翻译项目） |
-| [Lingo-Translate](https://github.com/ProjectErotic/Lingo-Translate) | MCP server+Go CLI | — | 参考其 `lingo mcp` 设计（stdio MCP，Agent 检查/提取/翻译） |
+| [Lingo-Translate](https://github.com/ProjectErotic/Lingo-Translate) | MCP server+Go CLI | MIT（1 star，未验证） | 参考其 `lingo mcp` 设计（stdio MCP，Agent 检查/提取/翻译） |
 
 **结论**：GG-Agent 的 Agent 层应采用 **MCP server 模式**——暴露标准 MCP 接口，
 让 Claude Code / Cursor / 任何 AI Agent 都能直接操作 GG-Agent 的全部能力。
@@ -113,4 +113,4 @@ GG-Agent 做的是：自动检测游戏引擎 → 自动配置 LunaTranslator �
 | **UnRAR license** | RAR 解压可用，不可用于实现 RAR 压缩算法 | unrar |
 | **Source-Available** | 可查看/修改，商用需授权 | GameStringer |
 
-**策略**：GG-Agent 主体用 MIT/Apache 兼容许可证；GPL 组件一律**外部进程调用**（不链接）；AGPL 组件（ATT）只参考设计不链接代码，或作为可选插件。
+**策略**：GG-Agent 主体用 MIT/Apache 兼容许可证；GPL 组件一律**外部进程调用**（7-Zip/BepInEx/py7zr 是 LGPL，与 GPL 分开处理；LunaTranslator 的 DLL 注入形态待单独决策，见 issue #1）（不链接）；AGPL 组件（ATT）只参考设计不链接代码，或作为可选插件。

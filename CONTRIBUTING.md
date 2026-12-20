@@ -53,12 +53,10 @@ cd gg-agent
 uv sync                      # 按 uv.lock 装齐依赖
 uv run pytest                # 跑测试，确认环境绿灯
 
-# 3. 前端 + Tauri shell
-cd frontend && npm install && cd ..
-uv run tauri dev             # 启动开发模式（GUI + Python 侧车热重载）
+# 3. 前端 + Tauri shell：脚手架尚未落地（frontend/ 与 src-tauri/ 还不存在，见 issue #1），落地后补命令
 
 # 4. CLI 模式（不依赖 GUI，后端独立开发）
-uv run python -m gg_agent.cli --help
+uv run gg-agent --help
 ```
 
 ### 测试约定

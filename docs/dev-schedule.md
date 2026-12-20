@@ -6,11 +6,11 @@
 ## 周1：地基 + 解压模块（M2 先行，因为它是后续所有模块的输入）
 
 ### Day 1：项目脚手架
-- [ ] `uv init` 初始化 Python 包（gg-agent）
-- [ ] Tauri 2 脚手架（`create-tauri-app`，React+TS 前端模板）
+- [x] `uv init` 初始化 Python 包（gg-agent）
+- [ ] Tauri 2 脚手架（`create-tauri-app`，React+TS 前端模板）——未做，建议 Day 2 并行开 GUI 轨道，见 issue #1
 - [ ] 侧车通信打通：Tauri shell spawn Python 后端，IPC hello-world
-- [ ] SQLite schema v1（core/db.py：op_log 表先行）
-- [ ] pytest 骨架 + CI 绿灯（GitHub Actions: lint+test）
+- [x] SQLite schema v1（core/db.py：七张表，含 op_log）
+- [ ] pytest 骨架 + CI 绿灯（骨架已建，但 CI 的 safety-scan job 目前是红的，疑似 Windows 控制台编码，见 issue #1）
 - **交付**：`gg-agent --version` CLI 可跑 + GUI 窗口显示后端版本号
 
 ### Day 2：安全护栏内核（core/safety.py）
