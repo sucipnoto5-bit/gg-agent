@@ -1,34 +1,107 @@
 # GG-Agent（GalGame Agent）
 
-> 面向日式 galgame 玩家的 AI Agent 一站式工作台：从找资源到玩上中文，从改数据到清硬盘，全流程自动化。
+> 面向日式 galgame 玩家的 **AI Agent 一站式工作台**：从找资源到玩上中文，从改数据到清硬盘，全流程自动化。
 
-## 状态
+[![CI](https://img.shields.io/badge/CI-pending-lightgrey)]()
+[![License](https://img.shields.io/badge/license-TBD-blue)]()
+[![Version](https://img.shields.io/badge/version-v0.1.0--dev-orange)]()
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-informational)]()
 
-🚧 **开发中** — 当前阶段：MVP 架构设计（v0.1）
+🌐 English README 后置（MVP 后） · 当前主语言：简体中文
 
-## 文档
+---
 
-- [技术架构文档](docs/architecture.md) — 模块架构、技术选型、安全红线、阶段规划
+## 这是什么
+
+一个 galgame 玩家的桌面工作台。把「找资源 → 下载 → 解压 → 汉化 → 部署 → 改数据 → 清理硬盘」这条链路全流程自动化，由 AI Agent 编排，人只负责确认关键节点。
+
+**核心理念：抄成熟工具，编排不造轮子。** 每个模块都站在成熟开源项目肩膀上（7-Zip / aria2 / LunaTranslator / GARbro / Ollama…），GG-Agent 只做调度、适配与 Agent 编排，不重复造轮子。
 
 ## 五大模块
 
-| 模块 | 功能 | 核心策略 |
+| 模块 | 功能 | 底座（非自研） |
 |---|---|---|
-| M1 资源库+下载 | 资源搜索、多网盘转存/直链下载 | aria2 + Playwright，适配器模式 |
-| M2 解压+密码库 | 魔数识别、嵌套解压、密码自动匹配 | 集成 7-Zip 内核，不自研解压 |
-| M3 AI翻译 | 找现成中文 / AI写回 / 实时翻译三路线 | Agent 路线决策器，集成 GoBlingChair/LunaTranslator |
-| M4 数据修改 | 金币/HP/存档改写 | Cheat Engine 生态 + 全套安全护栏 |
-| M5 游戏库+清理 | 存储分析、软删除整理 | 回收站软删除红线，只碰解压副产品 |
+| **M1 资源库+下载** | 资源搜索、多网盘转存/直链下载、链接健康检测 | aria2 + Playwright |
+| **M2 智能解压** | 魔数识别（不信任后缀）、嵌套解压、密码库匹配、日文文件名转码 | 7-Zip / unrar / GARbro 多级后端调度 |
+| **M3 AI 翻译** | 三路线：找现成中文 / AI完整翻译写回 / 游戏内实时翻译 | LunaTranslator + XUnity + Ollama + GoBlingChair |
+| **M4 数据修改** | 金币/HP/道具改写、存档编辑、修改模板库 | Cheat Engine 生态 + 自研存档解析 |
+| **M5 游戏库+清理** | 存储分析、四区目录管理、回收站软删除、卸载确认 | send2trash |
 
-## 安全红线
+## 安全红线（产品信任基石）
 
-1. 所有清理只进回收站，卸载需用户显式二次确认
-2. 数据修改：写前备份 + 校验 + 失败回滚 + 日志可撤销
-3. 网盘凭证本地加密（DPAPI），不上传
-4. 资源库只存元数据，不分发游戏本体
-5. AI 机翻标注"待校对"
+1. **软删除**：所有清理只进回收站，绝不真删；卸载本体/存档需用户显式二次确认
+2. **写前备份**：任何写游戏文件/存档必经「备份→写入→SHA256校验→失败回滚」四步
+3. **凭证零上传**：网盘登录态/密码库本地 DPAPI 加密，绝不入库、绝不上传
+4. **红线进 CI**：safety-scan 强制扫描，写了真删代码的 PR 直接红，合不进去
+5. **版权边界**：工具不分发游戏本体；资源库只存元数据
 
-## 仓库信息
+## 技术栈
 
-- 本地路径：`E:\GG-Agent`
-- 远程仓库：待创建（GitHub 授权后推送）
+- **GUI**：Tauri 2（Rust shell + React/TypeScript/Tailwind 前端，体积小内存低）
+- **后端**：Python 3.12+（uv 管理；Agent 编排 + 模块适配 + MCP server）
+- **性能热点**：Rust（PyO3 扩展，仅在 profiling 证明瓶颈时按需引入）
+- **存储**：SQLite（资源库/密码库/游戏库/操作日志）
+- **Agent 接口**：MCP server（任何 AI Agent 可直接操作 GG-Agent 全部能力）
+
+详见 [技术架构文档](docs/architecture.md) 与 [语言选型 ADR](docs/adr/0001-language-selection.md)。
+
+## 开发状态
+
+🚧 **MVP 开发中**（v0.1.0-dev）
+
+- [x] 技术架构与选型确认
+- [x] 开源参考项目调研（每模块可复用底座）
+- [ ] M2 解压闭环（Day 5 里程碑）
+- [ ] M1 下载 + Agent + MCP（Day 9 里程碑）
+- [ ] M3 翻译闭环（Day 12 里程碑）
+- [ ] v0.1.0 发版（Day 15 里程碑）
+
+详见 [开发日程](docs/dev-schedule.md) · [开源参考项目清单](docs/reference-projects.md) · [Git 工作流规范](docs/git-workflow.md)
+
+## 文档
+
+| 文档 | 内容 |
+|---|---|
+| [docs/architecture.md](docs/architecture.md) | 技术架构：模块设计/技术选型/数据模型/阶段规划 |
+| [docs/reference-projects.md](docs/reference-projects.md) | 各模块开源参考项目 + 许可证合规策略 |
+| [docs/dev-schedule.md](docs/dev-schedule.md) | MVP 15 天按天日程 + KPI 度量 |
+| [docs/git-workflow.md](docs/git-workflow.md) | 分支/commit/SemVer/PR/CI-CD/治理规范 |
+| [docs/adr/](docs/adr/) | 架构决策记录 |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | 贡献指南 |
+
+## 快速开始（开发预览，安装包后置）
+
+```bash
+# 克隆
+git clone https://github.com/muzimu217/gg-agent.git
+cd gg-agent
+
+# Python 后端（uv 管理）
+uv sync
+uv run pytest                    # 测试绿灯
+uv run python -m gg_agent.cli   # CLI 模式
+
+# GUI + 侧车（需 Rust + Node）
+uv run tauri dev
+```
+
+## 许可证
+
+主体许可证待定（建议 MIT 或 Apache-2.0）。第三方组件许可证合规策略见 [reference-projects.md](docs/reference-projects.md#许可证合规提醒)。
+
+**GPL/AGPL 组件一律外部进程调用，不链接，不传染。**
+
+## 致谢
+
+站在这些优秀开源项目肩膀上（详见参考项目清单）：
+LunaTranslator · XUnity.AutoTranslator · 7-Zip · aria2 · GARbro · GoBlingChair · ATT · GameStringer · Ollama · Cheat Engine · ziplark · send2trash
+
+## 联系
+
+- Issue：GitHub Issues（bug/功能建议/样本求助——只收元数据不收本体）
+- 安全漏洞：私下披露（见 SECURITY.md，后置）
+- 贡献：请先读 [CONTRIBUTING.md](CONTRIBUTING.md)
+
+---
+
+<sub>本项目是工具，不分发游戏本体。用户需自行确保对所用资源拥有合法权利。</sub>
