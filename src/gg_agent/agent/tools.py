@@ -1,0 +1,168 @@
+"""工具注册表 + 确认门（D8）。确定性流水线，不自研 LLM loop。
+
+破坏性工具必须带确认 token；token 只能由 CLI 本地生成（confirm 命令），
+一次性、绑定计划哈希，外部 agent 拿不到就执行不了。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import secrets
+import time
+import urllib.request
+import uuid
+from pathlib import Path
+
+from gg_agent.core import db
+from gg_agent.core.safety import recycle
+from gg_agent.m1_downloader.fallback import download_with_fallbacks
+from gg_agent.m2_extractor.nested import extract_nested
+
+
+class ConfirmationRequired(RuntimeError):
+    pass
+
+
+class Workspace:
+    """四区目录：下载/解压/游戏/备份 + 隔离区。"""
+
+    def __init__(self, root: str | Path):
+        self.root = Path(root)
+        for name in ("downloads", "extracted", "games", "backups", ".quarantine"):
+            (self.root / name).mkdir(parents=True, exist_ok=True)
+        self.db_path = self.root / "gg_agent.db"
+
+    def log(self, module, action, op, status, target=""):
+        with db.connect(self.db_path) as conn:
+            db.log_op(conn, module, action, target=str(target), status=status, operation_id=op)
+
+
+def search_vndb(title: str, timeout: float = 15) -> list[dict]:
+    """VNDB Kana 薄客户端（spike-3 已真测通）。限流 200/5min，调用方负责缓存。"""
+    body = json.dumps(
+        {
+            "filters": ["search", "=", title],
+            "fields": "id,title,alttitle,rating,released",
+            "results": 5,
+        }
+    ).encode()
+    req = urllib.request.Request(
+        "https://api.vndb.org/kana/vn",
+        data=body,
+        headers={"Content-Type": "application/json", "User-Agent": "gg-agent/0.1"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.load(r).get("results", [])
+
+
+class ToolRegistry:
+    def __init__(self, ws: Workspace):
+        self.ws = ws
+        self._tokens: dict[str, str] = {}
+        self.tools = {
+            "search_resources": (self.search, False),
+            "download": (self.download, False),
+            "extract": (self.extract, False),
+            "deploy": (self.deploy, False),
+            "cleanup_plan": (self.cleanup_plan, False),
+            "cleanup_execute": (self.cleanup_execute, True),
+        }
+
+    def list_tools(self) -> list[dict]:
+        return [{"name": n, "destructive": d} for n, (_, d) in self.tools.items()]
+
+    def call(self, name: str, **kw):
+        fn, destructive = self.tools[name]
+        return fn(**kw)
+
+    def search(self, title: str, offline_results: list | None = None) -> list[dict]:
+        return offline_results if offline_results is not None else search_vndb(title)
+
+    def download(self, text: str, op: str | None = None) -> dict:
+        op = op or uuid.uuid4().hex[:12]
+        self.ws.log("m1", "download", op, "started")
+        r = download_with_fallbacks(text, self.ws.root / "downloads")
+        self.ws.log("m1", "download", op, "success" if r["route"] != "none" else "failed")
+        return {**r, "operation_id": op}
+
+    def extract(self, archive: str, op: str | None = None) -> dict:
+        op = op or uuid.uuid4().hex[:12]
+        dest = self.ws.root / "extracted" / Path(archive).stem
+        self.ws.log("m2", "extract", op, "started", archive)
+        r = extract_nested(archive, dest)
+        self.ws.log("m2", "extract", op, "success", dest)
+        return {
+            "files": [str(p) for p in r.files],
+            "layers": r.layers,
+            "reports": r.reports,
+            "dest": str(dest),
+            "operation_id": op,
+        }
+
+    def deploy(self, extracted: str, game_name: str, op: str | None = None) -> dict:
+        import shutil
+
+        op = op or uuid.uuid4().hex[:12]
+        src, dest = Path(extracted), self.ws.root / "games" / game_name
+        if dest.exists():
+            raise ConfirmationRequired("游戏区已有同名目录，覆盖需用户确认")
+        shutil.copytree(src, dest)
+        with db.connect(self.ws.db_path) as conn:
+            size = sum(p.stat().st_size for p in dest.rglob("*") if p.is_file())
+            conn.execute(
+                "INSERT OR REPLACE INTO installed_games(name,path,size_mb) VALUES (?,?,?)",
+                (game_name, str(dest), size / 1e6),
+            )
+            conn.commit()
+        self.ws.log("m5", "deploy", op, "success", dest)
+        return {"path": str(dest), "operation_id": op}
+
+    def cleanup_plan(self) -> dict:
+        items = []
+        for zone in ("downloads", "extracted"):
+            for p in (self.ws.root / zone).rglob("*"):
+                if p.is_file():
+                    items.append({"path": str(p), "size": p.stat().st_size, "zone": zone})
+        plan = {"items": items, "created": time.time()}
+        plan["plan_id"] = hashlib.sha256(json.dumps(items, sort_keys=True).encode()).hexdigest()[
+            :16
+        ]
+        return plan
+
+    def issue_confirmation(self, plan_id: str) -> str:
+        """只应由本地 CLI 调用（用户在场）。"""
+        token = secrets.token_hex(16)
+        self._tokens[token] = plan_id
+        return token
+
+    def cleanup_execute(self, plan: dict, confirmation_token: str = "") -> dict:
+        if self._tokens.pop(confirmation_token, None) != plan.get("plan_id"):
+            raise ConfirmationRequired("清理需要 CLI 生成的一次性确认 token")
+        moved = []
+        for item in plan["items"]:
+            p = Path(item["path"])
+            # 只碰下载/解压区，游戏区和存档不在清理面内
+            if (
+                p.exists()
+                and p.is_relative_to(self.ws.root)
+                and p.relative_to(self.ws.root).parts[0] in ("downloads", "extracted")
+            ):
+                moved.append(str(recycle(p, self.ws.root / ".quarantine").location))
+        return {"quarantined": moved}
+
+
+def run_pipeline(ws: Workspace, source: str, game_name: str) -> dict:
+    """确定性全链路：下载（或本地包）→ 解压 → 部署，op_log 串联。"""
+    reg = ToolRegistry(ws)
+    op = uuid.uuid4().hex[:12]
+    if Path(source).exists():
+        archive = source
+    else:
+        r = reg.download(source, op)
+        if "path" not in r:
+            return {"ok": False, "stage": "download", **r}
+        archive = r["path"]
+    ex = reg.extract(archive, op)
+    dep = reg.deploy(ex["dest"], game_name, op)
+    return {"ok": True, "operation_id": op, "extract": ex, "deploy": dep}

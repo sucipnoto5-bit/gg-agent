@@ -1,0 +1,33 @@
+"""CLI 子命令注册表（热点文件规范）：新命令注册进来，不改 main()。"""
+
+from __future__ import annotations
+
+import json
+
+COMMANDS: dict[str, tuple[str, object]] = {}
+
+
+def register(name: str, help_text: str):
+    def deco(fn):
+        COMMANDS[name] = (help_text, fn)
+        return fn
+
+    return deco
+
+
+@register("pipeline", "下载/本地包→解压→部署：pipeline <root> <source> <game>")
+def _pipeline(args: list[str]) -> int:
+    from gg_agent.agent.tools import Workspace, run_pipeline
+
+    root, source, game = args
+    print(json.dumps(run_pipeline(Workspace(root), source, game), ensure_ascii=False, indent=2))
+    return 0
+
+
+@register("mcp", "启动 stdio MCP server：mcp <root>")
+def _mcp(args: list[str]) -> int:
+    from gg_agent.agent.mcp_server import serve
+    from gg_agent.agent.tools import ToolRegistry, Workspace
+
+    serve(ToolRegistry(Workspace(args[0])))
+    return 0
