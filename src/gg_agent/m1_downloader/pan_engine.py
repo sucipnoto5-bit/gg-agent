@@ -44,7 +44,10 @@ class PanEngineClient:
             line = line.strip()
             if not line:
                 continue
-            msg = json.loads(line)
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError:
+                continue  # 引擎杂音行不能杀掉读线程
             with self._cond:
                 if "event" in msg:
                     self.events.append(msg)

@@ -11,7 +11,7 @@ import re
 import sqlite3
 from pathlib import Path
 
-from gg_agent.core.crypto import Crypto, DpapiCrypto
+from gg_agent.core.crypto import Crypto, default_crypto
 
 
 class PasswordVault:
@@ -22,7 +22,7 @@ class PasswordVault:
         builtin: dict[str, list[str]] | None = None,
     ):
         self.conn = conn
-        self.crypto = crypto or DpapiCrypto()
+        self.crypto = crypto or default_crypto()
         self.builtin = builtin or {}
 
     def add_user_password(self, site_pattern: str, password: str) -> None:
