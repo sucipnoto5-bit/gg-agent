@@ -1,8 +1,12 @@
 # GG-Agent（GalGame Agent）技术架构文档
 
-> 版本：v0.1（MVP规划稿）
+> 版本：v0.2（MVP规划稿，含参考项目调研与语言选型）
 > 日期：2026-12-20
 > 状态：待评审
+>
+> 配套文档：
+> - [reference-projects.md](reference-projects.md) — 各模块开源参考项目清单（抄而不是从零写）+ 许可证合规
+> - [adr/0001-language-selection.md](adr/0001-language-selection.md) — 语言选型决策（Python主体+Rust热点+Tauri GUI）
 
 ## 1. 产品定位
 
@@ -54,7 +58,20 @@
 | 编码处理 | 日文文件名 Shift-JIS/CP932 自动检测转码（本项目实测坑） |
 | 分卷处理 | 分卷压缩包自动识别完整性（缺卷提示补链） |
 
-**关键决策**：解压专家能力=「7-Zip 内核 + 魔数识别 + 嵌套编排 + 密码库匹配」的组合物，不自己写解压算法。
+**关键决策**：解压专家能力=「多级后端调度 + 魔数识别 + 嵌套编排 + 密码库匹配」的组合物，不自己写解压算法。
+
+**多级后端策略**（回应"7-Zip 不兼容所有格式"——不指望单一工具通吃，解压模块是调度器）：
+
+```
+格式检测（魔数，不信任后缀）
+  ├── zip/7z/tar/gzip/bz2/xz/zstd  → 7-Zip（7z.exe，主力后端）
+  ├── RAR3/RAR5（含加密/分卷/SFX）  → unrar（完整支持）或 7-Zip（只读够用）
+  ├── 游戏封包（xp3/arc/cab/pak…）  → GARbro / KrkrExtract / 引擎专用工具
+  ├── 改后缀伪装（.jpg改.rar 等）   → 魔数识别真实格式后走上述分支
+  └── 未知格式                      → file/inspect 识别 → 报告用户，不硬猜
+```
+
+每个后端独立可替换（配置表驱动），GG-Agent 只做调度与编排。详见 [reference-projects.md](reference-projects.md) M2 节。
 
 ### M3 AI 翻译（三路线 + Agent 决策）
 
