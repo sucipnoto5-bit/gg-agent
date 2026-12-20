@@ -110,6 +110,7 @@ GG-Agent 做的是：自动检测游戏引擎 → 自动配置 LunaTranslator �
 | [VNDB Kana API](https://vndb.org/d12#) | 游戏元数据主源（免认证，限流200/5min，批量排队缓存） | 开放API | 成熟（VNDB 运营十余年） | 2026-12-20 | 自写薄客户端（第三方 Python 客户端均停更） |
 | [Bangumi API](https://bgm.tv/dev/api) | 补中文名（搜索默认排除 NSFW） | 开放API | 成熟 | 2026-12-20 | 自写薄客户端，主源放 VNDB |
 | [OpenList](https://github.com/OpenListTeam/OpenList) | 网盘聚合（用户自装实例，GG-Agent 只连 127.0.0.1 不碰凭证） | AGPL-3.0 | 活跃 | 2026-12-20 | **不打包**（AGPL）；长期优于自写五个 driver |
+| [pan-engine](https://github.com/MoyerZhang-Claude/link-downloader)（link-downloader 的 `pan/`） | **M1 网盘下载主引擎**（issue #3/ADR-0003）：Go 独立后台进程，stdin/stdout JSON 协议（protocol.json 52 方法+事件流）；Provider 百度/夸克/123/Mega/PikPak/直链/Telegram/磁力；扫码登录+DPAPI+验证码挂起+多连接续传 | GPL-3.0 | 活跃（1832 star，2026-10 建仓，迭代快但单人维护+AI生成） | 2026-12-20 | **外部进程 JSON 协议调用**（不链接不打包，用户自装或引导下载+附许可证说明）；**锁版本**+适配层隔离协议变化；spike-5 实测（凭证不出本机+日志脱敏审计）；详见 ADR-0003 |
 | [Translumo](https://github.com/robinied/Translumo) | 路线C 的 OCR 兜底成品 | Apache-2.0 | 中（免费接口稳定性待实测 spike-2） | 2026-12-20 | 外部进程调用 |
 | [MORT](https://github.com/morkt/MORT) | hook 显示端（文本提取渲染） | MIT | 成熟（GARbro 同作者） | 2026-12-20 | 外部进程/库级 |
 | [filetype.py](https://github.com/h2non/filetype.py) / [puremagic](https://github.com-b-w/puremagic) | 魔数表打底（解压格式识别） | MIT | 成熟 | 2026-12-20 | 库级依赖，自研仅编码判定+调度 |
