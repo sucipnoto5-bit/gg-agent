@@ -1,0 +1,110 @@
+"""D10 游戏库：四区扫描登记、存储分析、垃圾候选、长路径规范化。
+
+垃圾只进候选清单，绝不自动删。扫描认游戏目录的启发式写明：
+顶层子目录里有可执行文件（.exe 或 Linux 可执行位）才登记，
+避免把下载残留和空目录当游戏。
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sqlite3
+import sys
+import time
+from pathlib import Path
+
+JUNK_PATTERNS = [
+    re.compile(r"(?i)(vpn|网址|发布页|最新地址|收藏|防走失|官网)"),
+    re.compile(r"(?i)\.(url|lnk)$"),
+]
+JUNK_NAMES = {"thumbs.db", ".ds_store", "desktop.ini"}
+
+
+def normalize_path(path: str | Path) -> Path:
+    """长路径规范化层。Windows 超 240 字符加 \\\\?\\ 前缀，Linux 原样绝对化。
+
+    Windows 前缀逻辑有单元测试覆盖字符串形状，真机行为待验。
+    """
+    p = Path(path)
+    if sys.platform == "win32":
+        s = str(p)
+        if len(s) > 240 and not s.startswith("\\\\?\\"):
+            return Path("\\\\?\\" + s)
+        return p
+    return p if p.is_absolute() else Path.cwd() / p
+
+
+def _is_executable(p: Path) -> bool:
+    return p.suffix.lower() == ".exe" or (
+        sys.platform != "win32" and p.is_file() and os.access(p, os.X_OK) and not p.suffix
+    )
+
+
+def _dir_size(d: Path) -> int:
+    return sum(f.stat().st_size for f in d.rglob("*") if f.is_file() and not f.is_symlink())
+
+
+def scan_library(conn: sqlite3.Connection, games_dir: str | Path) -> list[dict]:
+    """扫描游戏区自动登记，返回登记结果。重复扫描更新大小不重复建行。"""
+    root = Path(games_dir)
+    out = []
+    if not root.exists():
+        return out
+    for d in sorted(root.iterdir()):
+        if not d.is_dir():
+            continue
+        exes = [f for f in d.rglob("*") if f.is_file() and _is_executable(f)]
+        if not exes:
+            continue
+        size = _dir_size(d)
+        saves = [
+            f for f in d.rglob("*") if f.is_dir() and f.name.lower() in ("save", "saves", "存档")
+        ]
+        conn.execute(
+            "INSERT INTO installed_games(name,path,size_mb,save_path) VALUES (?,?,?,?) "
+            "ON CONFLICT(path) DO UPDATE SET size_mb=excluded.size_mb, "
+            "save_path=excluded.save_path",
+            (d.name, str(d), size / 1e6, str(saves[0]) if saves else None),
+        )
+        out.append(
+            {
+                "name": d.name,
+                "path": str(d),
+                "size_bytes": size,
+                "executables": [str(e) for e in exes],
+                "save_path": str(saves[0]) if saves else None,
+            }
+        )
+    conn.commit()
+    return out
+
+
+def storage_report(root: str | Path) -> dict:
+    """四区占用 + 游戏排行。"""
+    root = Path(root)
+    zones = {}
+    for name in ("downloads", "extracted", "games", "backups", ".quarantine"):
+        d = root / name
+        zones[name] = _dir_size(d) if d.exists() else 0
+    games = []
+    gdir = root / "games"
+    if gdir.exists():
+        for d in gdir.iterdir():
+            if d.is_dir():
+                games.append(
+                    {"name": d.name, "size_bytes": _dir_size(d), "mtime": d.stat().st_mtime}
+                )
+    games.sort(key=lambda g: -g["size_bytes"])
+    return {"zones": zones, "total_bytes": sum(zones.values()), "games": games, "ts": time.time()}
+
+
+def junk_candidates(root: str | Path) -> list[dict]:
+    """广告 txt/url 类进清理候选。只列不删，执行走确认门。"""
+    out = []
+    for p in Path(root).rglob("*"):
+        if not p.is_file():
+            continue
+        if p.name.lower() in JUNK_NAMES or any(rx.search(p.name) for rx in JUNK_PATTERNS):
+            out.append({"path": str(p), "size": p.stat().st_size, "reason": "广告/系统垃圾文件名"})
+    return out
