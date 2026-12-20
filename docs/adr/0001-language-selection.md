@@ -71,9 +71,12 @@ GG-Agent/
 └── pyproject.toml     # Python 依赖（uv 管理）
 ```
 
-**侧车模式**：Tauri shell 启动时 spawn Python 后端进程（`python -m gg_agent.server`），
-前后端通过 Tauri 的 IPC（invoke/event）或本地 HTTP/WebSocket 通信。
-Python 后端独立可测试（不依赖 Tauri），CLI 模式也能跑（`python -m gg_agent.cli`）。
+**侧车模式（IPC 选型已定：本地 HTTP，ADR-0002）**：Tauri shell 启动时 spawn Python 后端进程
+（`gg-agent serve`，本地 HTTP 服务，绑定 127.0.0.1 随机端口），前后端通过 HTTP/WebSocket 通信。
+选 HTTP 而非 Tauri invoke 的理由：①MCP server 与 HTTP 同构（stdio→HTTP 桥接零成本）；
+②Python 后端脱离 Tauri 独立可测（curl 直接打）；③浏览器调试友好；④invoke 通道留给
+壳自身能力（窗口/托盘/打包），业务通道全走 HTTP，职责清晰。
+Python 后端独立可测试（不依赖 Tauri），CLI 模式也能跑（`gg-agent` 命令；入口在 `gg_agent/__init__.py:main`，后续按需拆分 `cli`/`server` 子模块）。
 
 ### 打包与分发
 
