@@ -8,10 +8,18 @@ from __future__ import annotations
 
 import shutil
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
 from gg_agent.core.safety import sha256_file
+
+
+def safe_filename(url: str) -> str:
+    name = urllib.parse.unquote(urllib.parse.urlparse(url).path.rstrip("/").split("/")[-1])
+    name = name.replace("\\", "/").split("/")[-1].strip()
+    return name if name not in ("", ".", "..") else "download.bin"
 
 
 def health_check(url: str, timeout: float = 10) -> dict:
@@ -42,7 +50,16 @@ def direct_download(
     have = part.stat().st_size if part.exists() else 0
     headers = {"Range": f"bytes={have}-"} if have else {}
     req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    try:
+        resp = urllib.request.urlopen(req, timeout=timeout)
+    except urllib.error.HTTPError as e:
+        if e.code != 416:  # .part 已是完整文件时服务器回 416，不该当失败
+            raise
+        if expected_sha256 and sha256_file(part) != expected_sha256:
+            raise ValueError("SHA256 校验失败，保留 .part 供排查") from e
+        part.replace(dest)
+        return dest
+    with resp as r:
         mode = "ab" if have and r.status == 206 else "wb"
         with open(part, mode) as out:
             shutil.copyfileobj(r, out)
@@ -94,7 +111,7 @@ def download_with_fallbacks(
             errors.append(f"pan-engine: {e}")
     url = next((w for w in text.split() if w.startswith(("http://", "https://"))), None)
     if url and health_check(url)["ok"]:
-        dest = Path(save_dir) / (url.rstrip("/").split("/")[-1] or "download.bin")
+        dest = Path(save_dir) / safe_filename(url)
         return {"route": "direct", "path": str(direct_download(url, dest)), "errors": errors}
     if watcher is not None:
         return {"route": "watch", "ready": [str(p) for p in watcher.poll()], "errors": errors}

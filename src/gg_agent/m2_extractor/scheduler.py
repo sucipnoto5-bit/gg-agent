@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import tarfile
 import uuid
 import zipfile
 from dataclasses import dataclass, field
@@ -39,6 +40,10 @@ class ExtractResult:
 
 class BackendUnavailable(RuntimeError):
     pass
+
+
+class PasswordRequired(RuntimeError):
+    """密码错误/缺失。与"后端不可用"分开，调用方才能试下一个候选。"""
 
 
 class ExtractorBackend(Protocol):
@@ -76,6 +81,57 @@ def fix_name(name: str, encoding: str) -> str:
     return name
 
 
+def _zip_test_pwd(z, password):
+    for i in z.infolist():
+        if i.flag_bits & 1 and not i.is_dir():
+            with z.open(i, pwd=password.encode()) as fh:
+                fh.read(1)
+            return True
+    return z.testzip() is None
+
+
+class TarBackend:
+    """tar/tar.gz/tar.xz/tar.bz2 标准库后端，全平台一致。
+
+    7z 解 tar.gz 只会得到内层 .tar（真机实测），所以压缩 tar 必须走这里，
+    不能交给 7z。成员级校验在调度器做，解压时再逐成员核对一遍。
+    """
+
+    name = "tar-stdlib"
+    formats = {"tar", "gzip", "xz", "bzip2"}
+
+    def list(self, archive, password=None):
+        try:
+            with tarfile.open(archive) as t:
+                return [
+                    Entry(m.name, m.size, is_link=m.islnk() or m.issym(), is_dir=m.isdir())
+                    for m in t.getmembers()
+                ]
+        except tarfile.TarError as e:
+            raise BackendUnavailable(f"tar 解析失败: {e}") from e
+
+    def extract(self, archive, dest, password=None):
+        with tarfile.open(archive) as t:
+            for m in t.getmembers():
+                if m.islnk() or m.issym():
+                    raise SafetyError(f"拒绝链接条目: {m.name}")
+                if m.isdir():
+                    (dest / m.name).mkdir(parents=True, exist_ok=True)
+                elif m.isfile():
+                    src = t.extractfile(m)
+                    target = dest / m.name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with open(target, "wb") as out:
+                        shutil.copyfileobj(src, out)
+
+    def test(self, archive, password=None):
+        try:
+            with tarfile.open(archive) as t:
+                return bool(t.getmembers()) or True
+        except Exception:
+            return False
+
+
 class ZipBackend:
     name = "zip-stdlib"
     formats = {"zip"}
@@ -110,7 +166,7 @@ class ZipBackend:
     def test(self, archive, password=None):
         try:
             with zipfile.ZipFile(archive) as z:
-                return z.testzip() is None
+                return z.testzip() is None if not password else _zip_test_pwd(z, password)
         except Exception:
             return False
 
@@ -122,21 +178,39 @@ class SevenZipBackend:
     formats = {"zip", "rar", "rar5", "7z", "tar", "gzip", "bzip2", "xz", "zstd", "iso", "sfx"}
 
     def __init__(self, exe: str | None = None):
-        self.exe = exe or shutil.which("7z") or shutil.which("7z.exe")
+        self.exe = exe or shutil.which("7z") or shutil.which("7zz") or shutil.which("7z.exe")
 
     def _run(self, args: list[str], timeout: int = 600) -> subprocess.CompletedProcess:
         if not self.exe:
             raise BackendUnavailable("7-Zip 未安装（待真机/引导下载）")
-        env = {k: v for k, v in os.environ.items()}
+        # stdin 必须关掉：加密包没给密码时 7z 会在终端等输入，进程直接挂死（实测）
         return subprocess.run(
-            [self.exe, *args], capture_output=True, text=True, timeout=timeout, env=env, check=False
+            [self.exe, *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            env={**os.environ, "LC_ALL": "C.UTF-8"},
+        )
+
+    def _check(self, r, what):
+        if r.returncode == 0:
+            return
+        text = (r.stdout + r.stderr).lower()
+        if "wrong password" in text or "can not open encrypted" in text or "password" in text:
+            raise PasswordRequired(f"7z {what}: 密码错误或缺失")
+        raise BackendUnavailable(
+            f"7z {what} 失败 rc={r.returncode}: {(r.stderr or r.stdout)[-300:]}"
         )
 
     def list(self, archive, password=None):
-        args = ["l", "-slt", "-mcp=932"] + ([f"-p{password}"] if password else []) + [str(archive)]
+        # -mcp=932 只对 zip 合法，对 7z/rar 直接 E_INVALIDARG（实测），所以不传
+        args = ["l", "-slt", "-y"] + ([f"-p{password}"] if password else []) + [str(archive)]
         r = self._run(args)
-        if r.returncode != 0:
-            raise BackendUnavailable(f"7z list 失败 rc={r.returncode}")
+        self._check(r, "list")
         entries, cur = [], {}
         for line in r.stdout.splitlines():
             if " = " in line:
@@ -151,22 +225,18 @@ class SevenZipBackend:
             Entry(
                 e["Path"],
                 int(e.get("Size") or 0),
-                is_link="L" in e.get("Attributes", ""),
-                is_dir=e.get("Folder") == "+",
+                is_link=bool(e.get("Symbolic Link") or e.get("Hard Link"))
+                or e.get("Attributes", "").strip().endswith("l")
+                or " l" in e.get("Attributes", ""),
+                is_dir=e.get("Folder") == "+" or e.get("Attributes", "").startswith("D"),
             )
             for e in entries[1:]
             if "Path" in e
         ]
 
     def extract(self, archive, dest, password=None):
-        args = (
-            ["x", "-y", "-mcp=932", f"-o{dest}"]
-            + ([f"-p{password}"] if password else [])
-            + [str(archive)]
-        )
-        r = self._run(args)
-        if r.returncode != 0:
-            raise BackendUnavailable(f"7z extract 失败 rc={r.returncode}")
+        args = ["x", "-y", f"-o{dest}"] + ([f"-p{password}"] if password else []) + [str(archive)]
+        self._check(self._run(args), "extract")
 
     def test(self, archive, password=None):
         if not self.exe:
@@ -175,16 +245,88 @@ class SevenZipBackend:
         return self._run(args).returncode == 0
 
 
+class UnrarBackend:
+    """unrar 外部进程（RAR5 加密/分卷）。Linux 已用官方 UnRAR 7.30 真包验过。"""
+
+    name = "unrar"
+    formats = {"rar", "rar5"}
+
+    def __init__(self, exe: str | None = None):
+        self.exe = exe or shutil.which("unrar") or shutil.which("UnRAR.exe")
+
+    def _run(self, args):
+        if not self.exe:
+            raise BackendUnavailable("unrar 未安装")
+        return subprocess.run(
+            [self.exe, *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=600,
+            check=False,
+            stdin=subprocess.DEVNULL,
+        )
+
+    def list(self, archive, password=None):
+        r = self._run(["lt", "-p" + (password or "-"), str(archive)])
+        if r.returncode != 0:
+            if "password" in (r.stdout + r.stderr).lower() or r.returncode in (3, 11):
+                raise PasswordRequired("unrar: 密码错误或缺失")
+            raise BackendUnavailable(
+                f"unrar list 失败 rc={r.returncode}: {(r.stderr or r.stdout)[-200:]}"
+            )
+        out, cur = [], {}
+        for line in r.stdout.splitlines():
+            line = line.strip()
+            for key in ("Name", "Type", "Size"):
+                if line.startswith(key + ":"):
+                    if key == "Name" and cur.get("Name"):
+                        out.append(cur)
+                        cur = {}
+                    cur[key] = line[len(key) + 1 :].strip()
+        if cur.get("Name"):
+            out.append(cur)
+        return [
+            Entry(
+                c["Name"],
+                int(c.get("Size") or 0),
+                is_link="link" in c.get("Type", "").lower(),
+                is_dir=c.get("Type") == "Directory",
+            )
+            for c in out
+        ]
+
+    def extract(self, archive, dest, password=None):
+        dest.mkdir(parents=True, exist_ok=True)
+        r = self._run(["x", "-y", "-p" + (password or "-"), str(archive), str(dest) + "/"])
+        if r.returncode != 0:
+            if "password" in (r.stdout + r.stderr).lower() or r.returncode in (3, 11):
+                raise PasswordRequired("unrar: 密码错误或缺失")
+            raise BackendUnavailable(f"unrar extract 失败 rc={r.returncode}")
+
+    def test(self, archive, password=None):
+        return (
+            bool(self.exe)
+            and self._run(["t", "-p" + (password or "-"), str(archive)]).returncode == 0
+        )
+
+
 class Scheduler:
     def __init__(self, backends: list | None = None, max_total_bytes: int = 50 << 30):
-        self.backends = backends if backends is not None else [ZipBackend(), SevenZipBackend()]
+        self.backends = (
+            backends
+            if backends is not None
+            else [ZipBackend(), TarBackend(), UnrarBackend(), SevenZipBackend()]
+        )
         self.max_total_bytes = max_total_bytes
 
     def backend_for(self, fmt: str):
-        for b in self.backends:
-            if fmt in b.formats and not (isinstance(b, SevenZipBackend) and not b.exe):
-                return b
-        return None
+        c = self.candidates(fmt)
+        return c[0] if c else None
+
+    def candidates(self, fmt: str):
+        return [b for b in self.backends if fmt in b.formats and getattr(b, "exe", True)]
 
     def extract(
         self,
@@ -201,12 +343,23 @@ class Scheduler:
             return ExtractResult(
                 archive, fmt, "none", degraded="GARbro 无可调 CLI（spike-1 结论），xp3 待自研薄解析"
             )
-        backend = self.backend_for(fmt)
-        if backend is None:
+        cands = self.candidates(fmt)
+        if not cands:
             return ExtractResult(
-                archive, fmt, "none", degraded=f"{fmt} 无可用后端（7-Zip 未装？待真机）"
+                archive, fmt, "none", degraded=f"{fmt} 无可用后端（7-Zip/unrar 未装？见平台矩阵）"
             )
-        entries = backend.list(archive, password)
+        backend, entries, errors = None, None, []
+        for cand in cands:  # AES zip 标准库开不了，要能落到 7z（实测）
+            try:
+                entries = cand.list(archive, password)
+                backend = cand
+                break
+            except PasswordRequired:
+                raise
+            except Exception as e:
+                errors.append(f"{cand.name}: {type(e).__name__} {e}")
+        if backend is None:
+            return ExtractResult(archive, fmt, "none", degraded="；".join(errors))
         validate_archive_entries(
             [(e.name, e.size, e.is_link) for e in entries if not e.is_dir],
             max_total_bytes=budget or self.max_total_bytes,
@@ -214,7 +367,16 @@ class Scheduler:
         staging = dest.parent / f".staging-{uuid.uuid4().hex[:8]}"
         staging.mkdir(parents=True)
         try:
-            backend.extract(archive, staging, password)
+            try:
+                backend.extract(archive, staging, password)
+            except (NotImplementedError, RuntimeError) as e:
+                if isinstance(e, (PasswordRequired, SafetyError)):
+                    raise
+                nxt = [b for b in cands if b is not backend]
+                if not nxt:
+                    raise
+                backend = nxt[0]
+                backend.extract(archive, staging, password)
             # 核对产物：不许有链接、不许超出清单字节预算
             total = 0
             files = []

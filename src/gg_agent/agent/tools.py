@@ -104,7 +104,16 @@ class ToolRegistry:
         import shutil
 
         op = op or uuid.uuid4().hex[:12]
+        if (
+            game_name in ("", ".", "..")
+            or "/" in game_name
+            or "\\" in game_name
+            or ":" in game_name
+        ):
+            raise ConfirmationRequired("游戏名含路径分隔符，拒绝（路径穿越）")
         src, dest = Path(extracted), self.ws.root / "games" / game_name
+        if not src.is_dir():
+            raise FileNotFoundError(f"解压产物不存在: {src}")
         if dest.exists():
             raise ConfirmationRequired("游戏区已有同名目录，覆盖需用户确认")
         shutil.copytree(src, dest)
@@ -137,6 +146,12 @@ class ToolRegistry:
         return token
 
     def cleanup_execute(self, plan: dict, confirmation_token: str = "") -> dict:
+        # 重新算计划哈希：只比 plan_id 的话，外部 agent 改 items 保留 id 就能删别的（实测漏洞）
+        actual = hashlib.sha256(
+            json.dumps(plan.get("items", []), sort_keys=True).encode()
+        ).hexdigest()[:16]
+        if actual != plan.get("plan_id"):
+            raise ConfirmationRequired("清理计划被篡改（哈希不符），拒绝执行")
         if self._tokens.pop(confirmation_token, None) != plan.get("plan_id"):
             raise ConfirmationRequired("清理需要 CLI 生成的一次性确认 token")
         moved = []

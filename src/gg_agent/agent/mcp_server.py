@@ -66,6 +66,12 @@ def handle(reg: ToolRegistry, msg: dict) -> dict | None:
             }
         elif method == "tools/call":
             p = msg.get("params", {})
+            if p.get("name") not in reg.tools:
+                return {
+                    "jsonrpc": "2.0",
+                    "id": rid,
+                    "error": {"code": -32602, "message": f"unknown tool {p.get('name')}"},
+                }
             out = reg.call(p["name"], **p.get("arguments", {}))
             result = {"content": [{"type": "text", "text": json.dumps(out, ensure_ascii=False)}]}
         elif method == "ping":
@@ -94,7 +100,26 @@ def serve(reg: ToolRegistry, stdin=None, stdout=None) -> None:
     for line in stdin:
         if not line.strip():
             continue
-        reply = handle(reg, json.loads(line))
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            reply = {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32700, "message": "parse error"},
+            }
+            stdout.write(json.dumps(reply) + "\n")
+            stdout.flush()
+            continue
+        reply = (
+            handle(reg, msg)
+            if isinstance(msg, dict)
+            else {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32600, "message": "invalid request"},
+            }
+        )
         if reply is not None:
             stdout.write(json.dumps(reply, ensure_ascii=False) + "\n")
             stdout.flush()

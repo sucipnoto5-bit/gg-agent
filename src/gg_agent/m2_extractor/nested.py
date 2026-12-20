@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 import re
-import shutil
-import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from gg_agent.core.safety import SafetyError, recycle
 from gg_agent.m2_extractor.detect import detect_format
-from gg_agent.m2_extractor.scheduler import BackendUnavailable, Entry, Scheduler
+from gg_agent.m2_extractor.scheduler import Scheduler, UnrarBackend  # noqa: F401
 
 _PART = re.compile(r"^(?P<base>.+)\.part(?P<n>\d+)\.(?P<ext>rar|7z|zip)$", re.I)
 _SPLIT = re.compile(r"^(?P<base>.+\.(?:7z|zip|rar))\.(?P<n>\d{3})$", re.I)
@@ -39,52 +37,9 @@ def check_volumes(path: str | Path) -> VolumeReport | None:
         if mm and mm.group("base") == m.group("base"):
             present.append(int(mm.group("n")))
     present.sort()
-    start = 1 if _PART.match(p.name) else min(present)
+    start = 1  # .001 缺了也要报，不能从现存最小卷算起
     missing = [n for n in range(start, max(present) + 1) if n not in present]
     return VolumeReport(m.group("base"), present, missing)
-
-
-class UnrarBackend:
-    """unrar 外部进程（RAR5 加密/分卷）。真路径待 Windows 真机。"""
-
-    name = "unrar"
-    formats = {"rar", "rar5"}
-
-    def __init__(self, exe: str | None = None):
-        self.exe = exe or shutil.which("unrar") or shutil.which("UnRAR.exe")
-
-    def _run(self, args):
-        if not self.exe:
-            raise BackendUnavailable("unrar 未安装（待真机）")
-        return subprocess.run(
-            [self.exe, *args], capture_output=True, text=True, timeout=600, check=False
-        )
-
-    def list(self, archive, password=None):
-        r = self._run(["lt", "-p" + (password or "-"), str(archive)])
-        if r.returncode != 0:
-            raise BackendUnavailable(f"unrar list 失败 rc={r.returncode}")
-        out, name = [], None
-        for line in r.stdout.splitlines():
-            line = line.strip()
-            if line.startswith("Name:"):
-                name = line[5:].strip()
-            elif line.startswith("Size:") and name:
-                out.append(Entry(name, int(line[5:].strip() or 0)))
-                name = None
-        return out
-
-    def extract(self, archive, dest, password=None):
-        dest.mkdir(parents=True, exist_ok=True)
-        r = self._run(["x", "-y", "-p" + (password or "-"), str(archive), str(dest) + "/"])
-        if r.returncode != 0:
-            raise BackendUnavailable(f"unrar extract 失败 rc={r.returncode}")
-
-    def test(self, archive, password=None):
-        return (
-            bool(self.exe)
-            and self._run(["t", "-p" + (password or "-"), str(archive)]).returncode == 0
-        )
 
 
 @dataclass

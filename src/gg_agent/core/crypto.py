@@ -57,3 +57,54 @@ class FakeCrypto:
     def decrypt(self, data: bytes) -> bytes:
         assert data.startswith(b"FAKE")
         return bytes(b ^ 0x5A for b in data[4:])
+
+
+class LinuxSecretServiceCrypto:
+    """Linux：走 Secret Service（secret-tool，GNOME Keyring/KWallet 后端）。
+
+    决策（平台矩阵）：Linux 不自研加密、绝不明文。密文不落我们手里，
+    数据库里只存一个随机引用 id，真值在系统钥匙串。没装 secret-tool
+    或没钥匙串时直接拒绝保存凭证，功能降级而不是安全降级。
+    """
+
+    def __init__(self, exe: str | None = None):
+        import shutil
+
+        self.exe = exe or shutil.which("secret-tool")
+
+    def _run(self, args, data=None):
+        import subprocess
+
+        if not self.exe:
+            raise CryptoUnavailable(
+                "Linux 未装 secret-tool（libsecret-tools）或无钥匙串，拒绝明文保存凭证"
+            )
+        return subprocess.run(
+            [self.exe, *args], input=data, capture_output=True, timeout=15, check=False
+        )
+
+    def encrypt(self, data: bytes) -> bytes:
+        import uuid
+
+        ref = uuid.uuid4().hex
+        r = self._run(["store", "--label=gg-agent", "service", "gg-agent", "ref", ref], data=data)
+        if r.returncode != 0:
+            raise CryptoUnavailable("Secret Service 保存失败，拒绝明文落盘")
+        return b"LSS1:" + ref.encode()
+
+    def decrypt(self, data: bytes) -> bytes:
+        if not data.startswith(b"LSS1:"):
+            raise CryptoUnavailable("不是 Linux Secret Service 引用")
+        r = self._run(["lookup", "service", "gg-agent", "ref", data[5:].decode()])
+        if r.returncode != 0 or not r.stdout:
+            raise CryptoUnavailable("钥匙串里找不到凭证")
+        return r.stdout
+
+
+def default_crypto():
+    """按平台选凭证后端：Windows DPAPI，Linux Secret Service，其余拒绝。"""
+    if sys.platform == "win32":
+        return DpapiCrypto()
+    if sys.platform.startswith("linux"):
+        return LinuxSecretServiceCrypto()
+    raise CryptoUnavailable(f"{sys.platform} 暂无凭证后端，拒绝明文")
