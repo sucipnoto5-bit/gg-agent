@@ -135,8 +135,11 @@ _BUILTIN_PWD_HINTS = [
 
 
 def init_schema(conn: sqlite3.Connection) -> None:
-    """初始化/迁移数据库 schema。幂等，可重复调用。"""
+    """初始化/迁移数据库 schema。幂等，可重复调用。迁移按编号顺序应用。"""
     conn.executescript(_SCHEMA_V1.replace(":ver", str(SCHEMA_VERSION)))
+    from gg_agent.core.migrations import apply_all
+
+    apply_all(conn)
     conn.commit()
 
 
@@ -178,12 +181,14 @@ def log_op(
     status: str = "started",
     detail: str | None = None,
     safety_flags: str | None = None,
+    operation_id: str | None = None,
 ) -> int:
     """写一条操作日志（append-only）。返回日志 id。"""
     cur = conn.execute(
-        """INSERT INTO op_log(module, action, target, backup_path, status, detail, safety_flags)
-           VALUES (?, ?, ?, ?, ?, ?, ?)""",
-        (module, action, target, backup_path, status, detail, safety_flags),
+        """INSERT INTO op_log(module, action, target, backup_path, status, detail,
+                              safety_flags, operation_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        (module, action, target, backup_path, status, detail, safety_flags, operation_id),
     )
     conn.commit()
     return cur.lastrowid

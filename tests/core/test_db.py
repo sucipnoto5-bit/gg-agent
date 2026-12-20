@@ -36,7 +36,7 @@ def test_schema_init_creates_all_tables(tmp_path):
 def test_schema_version_is_recorded(tmp_path):
     """schema_meta 应记录版本号。"""
     with db.connect(tmp_path / "v.db") as conn:
-        assert db.get_schema_version(conn) == db.SCHEMA_VERSION
+        assert db.get_schema_version(conn) >= db.SCHEMA_VERSION  # 迁移会推进版本
 
 
 def test_init_schema_idempotent(tmp_path):
@@ -45,7 +45,7 @@ def test_init_schema_idempotent(tmp_path):
     with db.connect(p) as conn1:
         db.log_op(conn1, "core", "x", status="success")
     with db.connect(p) as conn2:  # 二次初始化
-        assert db.get_schema_version(conn2) == db.SCHEMA_VERSION
+        assert db.get_schema_version(conn2) >= db.SCHEMA_VERSION  # 迁移会推进版本
         cnt = conn2.execute("SELECT COUNT(*) FROM op_log").fetchone()[0]
     assert cnt == 1  # 历史数据保留，未被重复初始化清掉
 
