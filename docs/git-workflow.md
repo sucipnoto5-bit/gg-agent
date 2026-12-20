@@ -212,3 +212,38 @@ gg-agent-pwd-dict   ← 社区密码字典（众包，独立 repo+许可证）
 ### 版本支持策略
 - 只维护最新 minor（v0.2.x 发版后，v0.1.x 停止修复，安全红线类 bug 例外回移至 latest 3 个 minor）
 - 安全红线（真删/凭证泄漏）bug：任何在维版本立即 hotfix
+
+### ⚠ 待 Owner 操作：分支保护 ruleset（agent 无法完成）
+
+**现状**：main 分支**无保护**——CI 红了代码照样能合、能直推/force push/删 main。
+agent 已尝试用 fine-grained token 通过 `gh api repos/.../rulesets` 创建 ruleset，
+**持续 422 失败**（token 权限或 API 格式限制，试了 4 种参数组合均被拒）。
+**此操作必须由 Owner 在 GitHub 网页手动完成**，agent 做不到，记住这条。
+
+**Owner 操作步骤**（仓库 → Settings → Rules → Rulesets → New branch ruleset）：
+- Target: `main`（或 `~DEFAULT_BRANCH`）
+- Enforcement: **Active**
+- Rules（建议全开）：
+  - ✅ **Require a pull request before merging**：required approvals = **0**
+    （⚠ 必须设 0：多 agent 共用同一身份，GitHub 不允许作者 approve 自己的 PR，
+     设 1 或强制 Code Owners 审核会**死锁**——这条写进 CONTRIBUTING 内部协作节，
+     免得某个 agent"帮忙加固"反而锁死流程）
+  - ✅ Require lines of code to be signed? 否（个人项目不强制）
+  - ✅ **Require linear history**（禁 merge commit，保持 squash 纪律）
+  - ✅ **Block force pushes**
+  - ✅ **Restrict deletions**（禁删 main）
+  - ✅ Require status checks to pass：勾选 **CI 的三个 job**
+    （Lint + Test / Safety Red-line Scan / Build check）——CI 红即不可合并
+
+**配套（ruleset 开后再做）**：
+1. agent 凭证降级：生成 fine-grained token，**只给 Contents:read/write + Pull requests:read/write**，
+   **不给 Administration/Workflows**（改不了 CI 配置与 ruleset，裁判才成立）
+2. CI workflow 改造：safety-scan 改从 **main 分支取脚本**（`actions/checkout` 指定 `ref: main` +
+   只取 `scripts/safety_scan.py`），而不是跑 PR 分支里的脚本——否则 PR 能把扫描器自己改绿，
+   红线形同虚设（issue #1 Muse 指出，待 ruleset 开后修 `.github/workflows/ci.yml`）
+3. 可选：CODEOWNERS 文件（但共用身份下别启用 required review，见上）
+
+**在 ruleset 生效前的临时纪律**（agent 自律，写进 CONTRIBUTING）：
+- 不走 direct push main，一律开 PR（即使 approvals=0 也让 CI 跑一遍）
+- 不改 `.github/workflows/` 与 `scripts/safety_scan.py` 的扫描逻辑除非 issue 明确要求
+- 不 force push、不删分支、不改历史
