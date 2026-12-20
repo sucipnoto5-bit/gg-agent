@@ -29,6 +29,7 @@
 - [ ] **spike-2 LunaTranslator 自动化 API**：无文档化 API → 验证配置文件+spawn 驱动 HOOK 模式；不过则降级 Translumo（Apache-2.0 成品 OCR）
 - [ ] **spike-3 VNDB Kana API + Bangumi**：元数据免认证接口实测（限流 200/5min，批量排队缓存）；自己写薄客户端（第三方 Python 客户端均停更）
 - [ ] **spike-4 合成 fixture 库入库**：构造嵌套包/改后缀包/CP932 文件名包/加密分卷/路径穿越包/zip bomb（`tests/fixtures/`，CI 可跑；真实样本只做本地手动验收）
+- [ ] **spike-5 pan-engine 网盘引擎实测**（issue #3 / ADR-0003，半天到一天）：用自己账号的夸克+百度分享各一条，验证 detect 吃整段文案/扫码登录+DPAPI 保存（凭证不出本机）/勾选下载到指定目录/断点续传/登录失效与验证码错误形态（pendingCaptchas）/进度事件流驱动 CLI/**日志脱敏审计**（凭证不进日志，对齐红线7）；过了 → Day 6-7 改道 pan-engine 适配层，不过 → 回退 Playwright spike + 监控目录保底
 
 ### Day 1：项目脚手架（已完成，欠账已清）
 - [x] `uv init` 初始化 Python 包（gg-agent）
@@ -74,20 +75,25 @@
 
 ## 周2：下载模块（M1）+ Agent 编排 + MCP
 
-### Day 6：下载引擎（M1-a）
-- [ ] aria2 集成（直链下载：多线程/断点续传/进度回调）
+### Day 6：下载引擎（M1-a）——pan-engine 适配层主路 + 直链保底（ADR-0003，spike-5 通过后）
+- [ ] **pan-engine 适配层**（主路）：stdin/stdout JSON 协议（protocol.json 52 方法）封装为 NetDiskDriver 实现；**锁版本**（单人维护+迭代快，协议变化挡在 M1 内部）
+- [ ] 适配层对账：pan-engine 数据目录/任务格式 ↔ GG-Agent op_log/四区目录；下载完成事件 → M2 解压入口；进度事件 → CLI/GUI 推送
+- [ ] aria2 集成（直链保底1：多线程/断点续传/进度回调）
 - [ ] 下载任务队列（SQLite：任务状态机 queued→downloading→done→failed）
 - [ ] 链接健康检测（HEAD 请求+小字节试探，失效报告）
-- **交付**：给定直链→aria2 下载→SHA256 校验→入游戏区
+- **交付**：给定直链→aria2 下载→SHA256 校验→入游戏区；pan-engine 协议层单测通过（mock 进度事件）
 
-### Day 7：网盘适配器（M1-b）——双路并行，自动化做 spike、监控目录保底（issue #1 决策）
-- [ ] **主路（spike 性质）**：夸克适配器（手动链接+提取码→Playwright 自动化下载）——Day 7 内验证可行性，**受阻即切保底路，不拖到 Day 8**
-- [ ] **保底路（必交付）**：手动转存 + 本地监控目录模式（监控下载目录→新文件自动入队→SHA256→入区）——即使主路失败，Day 8 的输入不断档
-- [ ] 适配器接口定义（NetDiskDriver：parse_url/extract_code/download，两路同接口）
-- [ ] 百度/UC 适配器骨架（接口同构，实现后置）
-- [ ] 凭证本地加密存储（DPAPI，扫码登录态缓存；**DPAPI 导出恢复设计**：重装/重置密码场景的恢复码导出，issue #1 架构风险）
-- [ ] 长期方向记录：接用户自装的 OpenList（AGPL，GG-Agent 只连 127.0.0.1 不碰凭证）优于自写五个 driver——排 MVP 后评估
-- **交付**：夸克链接全流程（解析→提取码→下载→解压→入区）**或** 保底路监控目录全流程；两路至少一路通
+### Day 7：网盘下载（M1-b）——三路降级链（ADR-0003：pan-engine 主路 + 直链保底 + 监控目录降级）
+- [ ] **主路**：pan-engine 适配（夸克+百度为主，galgame 资源大头；123/Mega 可选支持）——spike-5 验证项全过则走此路
+- [ ] **保底路1**：直链 aria2（Day 6 已交付，复用）
+- [ ] **保底路2（必交付）**：手动转存 + 本地监控目录模式（监控下载目录→新文件自动入队→SHA256→入区）——即使主路失败，Day 8 输入不断档
+- [ ] **回退条件**：spike-5 不过（detect 识别错/DPAPI 凭证外泄/验证码流程不可用）→ 切回 Playwright spike + 监控目录保底（原路线，不拖到 Day 8）
+- [ ] 适配器接口定义（NetDiskDriver：detect/parse_url/extract_code/login/download，三路同接口；pan-engine 的 detect 吃整段分享文案→provider/分享id/提取码，不用自研正则）
+- [ ] 凭证管理：扫码登录（startQR/pollQR）+ DPAPI 加密账号（**spike-5 审计凭证不出本机+日志脱敏**；DPAPI 导出恢复设计：重装/重置密码场景恢复码导出，issue #1 架构风险）
+- [ ] **产品文案红线**：明说只登自己的账号、下自己有权利的文件、速度取决于自己的会员（账号风控/验证码真实存在）
+- [ ] UC/115/迅雷/飞猫后置（pan-engine 没有；阶段4+ 评估：自写 driver 或等上游或接 OpenList）
+- [ ] 长期方向记录：接用户自装的 OpenList（AGPL，GG-Agent 只连 127.0.0.1 不碰凭证）——排 MVP 后评估
+- **交付**：夸克/百度链接全流程（detect→登录→转存→下载→解压→入区）**或** 保底路监控目录全流程；三路至少一路通
 
 ### Day 8：Agent 编排层（src/agent/）
 - [ ] Agent loop 骨架（任务接收→分解→工具调用→结果聚合→用户确认点）
@@ -170,7 +176,7 @@
 
 ## 风险缓冲与降级路径（issue #1 落实：两条路都排，失败不断档）
 
-- **网盘（Day 7，最大不确定项）**：主路 Playwright spike + 保底路监控目录**双排**，至少一路通；长期接 OpenList（用户自装，GG-Agent 只连 127.0.0.1）
+- **网盘（Day 6-7，最大不确定项）**：**三路降级链**（ADR-0003）——主路 pan-engine 适配（spike-5 验证）+ 保底1 直链 aria2 + 保底2 监控目录，至少一路通；spike-5 不过即切回 Playwright+监控目录原路线；长期接 OpenList（用户自装，GG-Agent 只连 127.0.0.1）
 - **LunaTranslator（Day 12）**：HOOK 冷门引擎可能失败 → 周1 spike-2 先验证；兜底 Translumo（Apache-2.0 成品 OCR）+ MORT（MIT）hook 显示端；Textractor 只做用户自备高级模式
 - **GARbro（Day 3）**：停更两年半无可调 CLI → 周1 spike-1 先验证；降级 KrkrExtract（已归档只看思路）或自研薄解析；filetype.py/puremagic（MIT）魔数表打底
 - **M4 内存修改**：MVP 内只读解析+备份（ADR-0002 决策三），CE 集成后置——"难度太大逐一讲"原则执行
