@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint-test:
+    name: Lint + Test (Python)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync --group dev
+
+      - name: Lint (ruff)
+        run: uv run ruff check src/ tests/ scripts/
+
+      - name: Format check (ruff)
+        run: uv run ruff format --check src/ tests/ scripts/
+
+      - name: Test (pytest + coverage)
+        run: uv run pytest tests/ -v --cov=src/gg_agent --cov-report=term-missing
+
+      - name: Upload coverage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: htmlcov/
+          if-no-files-found: ignore
+
+  safety-scan:
+    name: Safety Red-line Scan
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run safety-scan (blocks merge on red-line violation)
+        run: python scripts/safety_scan.py
+
+      # 红线说明：safety-scan 退出非零即失败，PR 不可合并。
+      # 强制软删除（回收站）/无硬编码凭证/无敏感文件提交。
+      # 详见 docs/git-workflow.md §5。
+
+  build:
+    name: Build check (Python package)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Build package
+        run: uv build
+
+      - name: Upload dist artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
