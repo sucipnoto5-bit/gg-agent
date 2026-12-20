@@ -51,6 +51,7 @@
 
 - [x] 技术架构与选型确认
 - [x] 开源参考项目调研（每模块可复用底座）
+- [x] Day 1 脚手架（Python 包 + SQLite schema v1 + CLI + safety-scan + CI + Tauri2 前端与 Rust shell）
 - [ ] M2 解压闭环（Day 5 里程碑）
 - [ ] M1 下载 + Agent + MCP（Day 9 里程碑）
 - [ ] M3 翻译闭环（Day 12 里程碑）
@@ -73,16 +74,17 @@
 
 ```bash
 # 克隆
-git clone https://github.com/muzimu217/gg-agent.git
+git clone https://github.com/sucipnoto5-bit/gg-agent.git
 cd gg-agent
 
 # Python 后端（uv 管理）
 uv sync
 uv run pytest                    # 测试绿灯
-uv run python -m gg_agent.cli   # CLI 模式
+uv run gg-agent --help          # CLI 模式（db init / db selftest）
 
-# GUI + 侧车（需 Rust + Node）
-uv run tauri dev
+# GUI + 侧车（Day 1 已落地，需 Rust + Node）
+cd src-tauri && cargo check    # Rust shell 编译验证
+uv run tauri dev                # 启动 GUI + Python 侧车
 ```
 
 ## 许可证
@@ -99,7 +101,7 @@ LunaTranslator · XUnity.AutoTranslator · 7-Zip · aria2 · GARbro · GoBlingCh
 ## 联系
 
 - Issue：GitHub Issues（bug/功能建议/样本求助——只收元数据不收本体）
-- 安全漏洞：私下披露（见 SECURITY.md，后置）
+- 安全漏洞：私下披露（见 SECURITY.md）
 - 贡献：请先读 [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ---

@@ -2,31 +2,61 @@
 
 > 周期：3 周（15 个工作日）
 > 原则：每天一个可验证交付物；外部工具优先集成，不自研底层；安全红线从第一天就立住。
+> 修订（issue #1 Muse 审核）：15 天保留，但改"保质排法"——三并行轨道 + 欠账前置 + 机器可验完成定义。
+
+## 并行轨道（issue #1 决策项2 落实）
+
+| 轨道 | 内容 | 负责 | 依赖 |
+|---|---|---|---|
+| T-后端 | core/M2/M3/M5 Python 模块 | 主 agent | 接口先定 |
+| T-GUI | Tauri shell + React 页面 + 侧车 HTTP IPC | GUI agent（Day2 起并行） | ADR-0002 IPC 已定 |
+| T-验证 | 合成 fixture 库 + spike（GARbro/LunaTranslator/VNDB/Translumo） | 验证 agent | 第1周前半 |
+
+三轨接口先定（Day 2 前出 `docs/interfaces.md`），模块页面随模块交付，**不攒到 Day 14 一天整合**。
+
+## 完成定义（每天交付的机器可验标准，缺一不算）
+
+1. 代码 + 测试全绿（`uv run pytest` + `ruff check` + `safety_scan.py` 退出 0）
+2. 合成样本证据（fixture 库覆盖当日功能的正/反例）
+3. 文档同步（涉及模块 README / architecture / dev-schedule 勾选）
+4. CHANGELOG fragment（`docs/changelog-fragments/<日期>-<slug>.md`，发版时合并，避免多 agent 冲突）
 
 ## 周1：地基 + 解压模块（M2 先行，因为它是后续所有模块的输入）
 
-### Day 1：项目脚手架
-- [ ] `uv init` 初始化 Python 包（gg-agent）
-- [ ] Tauri 2 脚手架（`create-tauri-app`，React+TS 前端模板）
-- [ ] 侧车通信打通：Tauri shell spawn Python 后端，IPC hello-world
-- [ ] SQLite schema v1（core/db.py：op_log 表先行）
-- [ ] pytest 骨架 + CI 绿灯（GitHub Actions: lint+test）
-- **交付**：`gg-agent --version` CLI 可跑 + GUI 窗口显示后端版本号
+### 周1 前置 spike（T-验证轨道，各半天，验证不过立即换 fork/降级，不等 Day 12）
 
-### Day 2：安全护栏内核（core/safety.py）
+- [ ] **spike-1 GARbro CLI 可用性**：停更两年半、无可调 CLI（社区 PR 未合）→ 验证能否命令行驱动 xp3 解包；不过则降级 KrkrExtract（已归档，只看思路）或自研薄解析
+- [ ] **spike-2 LunaTranslator 自动化 API**：无文档化 API → 验证配置文件+spawn 驱动 HOOK 模式；不过则降级 Translumo（Apache-2.0 成品 OCR）
+- [ ] **spike-3 VNDB Kana API + Bangumi**：元数据免认证接口实测（限流 200/5min，批量排队缓存）；自己写薄客户端（第三方 Python 客户端均停更）
+- [ ] **spike-4 合成 fixture 库入库**：构造嵌套包/改后缀包/CP932 文件名包/加密分卷/路径穿越包/zip bomb（`tests/fixtures/`，CI 可跑；真实样本只做本地手动验收）
+
+### Day 1：项目脚手架（已完成，欠账已清）
+- [x] `uv init` 初始化 Python 包（gg-agent）
+- [x] Tauri 2 脚手架（React+TS 前端 + Rust shell，`cargo check` 通过）
+- [x] SQLite schema v1（core/db.py：八张表，含 op_log）
+- [x] pytest 骨架 + CI（lint/test/build 绿；safety-scan 编码问题已修，见 issue #1 回复）
+- [ ] 侧车通信深化 → **移交 Day 2 GUI 轨道**（IPC 选型已定：本地 HTTP，ADR-0002）
+- **交付**：`gg-agent --version` CLI 可跑（已达成）；GUI 窗口显示后端版本号（Day 2 GUI 轨道达成）
+
+### Day 2：安全护栏内核（core/safety.py）+ GUI 轨道启动
 - [ ] 备份函数：写前 copy2 + SHA256 记录
 - [ ] 校验函数：写后 SHA256 比对，不匹配自动回滚
-- [ ] 回收站软删除封装（send2trash，**绝不 os.remove**）
+- [ ] 软删除：**盘类型前置检查**（网络盘/USB/超配额 → 拒绝回收站，走隔离区兜底，ADR-0002 决策四）
+- [ ] 隔离区实现：移动到 `隔离区/日期/` + 保留期 30 天 + op_log 记录路径（"日志可撤销"=移动而非删除）
 - [ ] op_log 落盘（append-only，所有破坏性操作必须过护栏）
-- [ ] 测试：故意写坏文件→验证回滚→验证回收站可复原
-- **交付**：core 测试套件全绿；红线规则写进代码评审 checklist
+- [ ] 解压不可信包安全：先 list 校验/拒链接(junction)/跨层字节预算（zip bomb 总大小上限）/隔离目录核对/不自动执行产物
+- [ ] op_log 卫生：`-p密码` 不进进程命令行记录（7z 密码经 stdin 或临时 env 传递）
+- [ ] 测试：故意写坏文件→验证回滚→验证隔离区可复原→验证网络盘拒绝路径
+- [ ] **GUI 轨道并行启动**：`gg_agent/server.py`（FastAPI localhost-only + token 握手）+ Tauri spawn 侧车 + 路由骨架
+- **交付**：core 测试套件全绿；红线规则写进代码评审 checklist；侧车 HTTP hello-world 打通
 
 ### Day 3：解压调度器（M2 核心）
-- [ ] 魔数检测器（file signature 表：zip/rar/7z/tar/gz/xz/zst/iso + 游戏封包 xp3/arc）
-- [ ] 不信任后缀测试：.jpg 改 .rar 的样本能正确识别
+- [ ] 魔数检测器（filetype.py/puremagic 的 MIT 魔数表打底 + 游戏封包 xp3/arc 扩展）
+- [ ] 不信任后缀测试：.jpg 改 .rar 的样本能正确识别（fixture 库）
 - [ ] 后端抽象层（ExtractorBackend 接口：list/extract/test）
-- [ ] 7-Zip 后端（7z.exe 外部进程调用，subprocess 封装）
-- **交付**：喂 10 个真实样本（含改后缀伪装）→ 全部正确识别+7-Zip 解压成功
+- [ ] 7-Zip 后端（7z.exe 外部进程调用，subprocess 封装；CP932 用 `-mcp=932` 或标准库 metadata_encoding）
+- [ ] 自研部分明确：编码判定 + 调度（patool 在 Windows 退化成看后缀、libarchive 不支持加密 7z/RAR——现成轮子确实没有，原判断对）
+- **交付**：fixture 库 6 类样本（含改后缀伪装/路径穿越/zip bomb）→ 全部正确识别+安全解压
 
 ### Day 4：解压调度器续 + 嵌套解压
 - [ ] unrar 后端（RAR5 加密/分卷样本测试）
@@ -50,12 +80,14 @@
 - [ ] 链接健康检测（HEAD 请求+小字节试探，失效报告）
 - **交付**：给定直链→aria2 下载→SHA256 校验→入游戏区
 
-### Day 7：网盘适配器（M1-b，手动模式先行）
-- [ ] 夸克适配器（手动链接+提取码→Playwright 自动化下载）
-- [ ] 适配器接口定义（NetDiskDriver：parse_url/extract_code/download）
+### Day 7：网盘适配器（M1-b）——双路并行，自动化做 spike、监控目录保底（issue #1 决策）
+- [ ] **主路（spike 性质）**：夸克适配器（手动链接+提取码→Playwright 自动化下载）——Day 7 内验证可行性，**受阻即切保底路，不拖到 Day 8**
+- [ ] **保底路（必交付）**：手动转存 + 本地监控目录模式（监控下载目录→新文件自动入队→SHA256→入区）——即使主路失败，Day 8 的输入不断档
+- [ ] 适配器接口定义（NetDiskDriver：parse_url/extract_code/download，两路同接口）
 - [ ] 百度/UC 适配器骨架（接口同构，实现后置）
-- [ ] 凭证本地加密存储（DPAPI，扫码登录态缓存）
-- **交付**：夸克链接全流程（解析→提取码→下载→解压→入区）
+- [ ] 凭证本地加密存储（DPAPI，扫码登录态缓存；**DPAPI 导出恢复设计**：重装/重置密码场景的恢复码导出，issue #1 架构风险）
+- [ ] 长期方向记录：接用户自装的 OpenList（AGPL，GG-Agent 只连 127.0.0.1 不碰凭证）优于自写五个 driver——排 MVP 后评估
+- **交付**：夸克链接全流程（解析→提取码→下载→解压→入区）**或** 保底路监控目录全流程；两路至少一路通
 
 ### Day 8：Agent 编排层（src/agent/）
 - [ ] Agent loop 骨架（任务接收→分解→工具调用→结果聚合→用户确认点）
@@ -65,17 +97,20 @@
 - **交付**：CLI 对话式跑通「下载→解压→部署」全链路
 
 ### Day 9：MCP server（Agent 对外接口）
-- [ ] MCP stdio server（参考 Lingo-Translate/renpy-translator 设计）
+- [ ] MCP server（与侧车 HTTP 同构，stdio→HTTP 桥接，ADR-0002 决策一）
 - [ ] 暴露工具：search_resources/download/extract/deploy/cleanup
+- [ ] **cleanup 确认门设计**（issue #1）：MCP 只暴露「生成清理计划」+「执行已确认计划」两个工具，破坏性执行必须带确认 token，不给外部 Agent 直接删的通道
 - [ ] 用 Claude Code/Cursor 实测连接（外部 Agent 操作 GG-Agent）
-- **交付**：外部 AI Agent 通过 MCP 完成一次完整汉化流程演示
+- **交付**：外部 AI Agent 通过 MCP 完成一次完整汉化流程演示（cleanup 走计划-确认两步）
 
-### Day 10：四区目录 + 游戏库（M5 前半）
-- [ ] 四区制落地（下载区/解压区/游戏区/备份区，路径规范）
+### Day 10：四区目录 + 游戏库（M5 前半）+ 试打包（欠账前置，issue #1）
+- [ ] 四区制落地（下载区/解压区/游戏区/备份区，路径规范；**长路径统一规范化层** issue #1）
 - [ ] 游戏库索引（installed_games 表：扫描游戏区自动登记）
 - [ ] 存储分析（游戏区占用报告：大小/版本/最后游玩时间）
 - [ ] 垃圾文件识别（广告 txt/url 类，进清理候选不自动删）
-- **交付**：游戏库列表页（GUI）显示已安装游戏+占用统计
+- [ ] **试打包提前**（不压 Day 15）：PyInstaller onedir + 未签名包实测——撞杀毒软件几乎必然，**今天定下"外部工具内置便携版 vs 引导下载+哈希校验"策略**（issue #1：外部工具引导下载必须校验哈希）
+- [ ] 模块页面随模块交付（GUI 轨道：游戏库页今天出，不攒 Day 14）
+- **交付**：游戏库列表页（GUI）显示已安装游戏+占用统计；试打包产物+分发策略决定
 
 ## 周3：翻译集成（M3 路线A+C）+ 清理闭环 + 发版
 
@@ -100,39 +135,45 @@
 - **交付**：清理全流程 GUI 可跑；红线测试（确认零真删路径）
 
 ### Day 14：GUI 整合 + 稳定性
-- [ ] 前端五模块页面串联（React 路由：资源/解压/翻译/游戏库/设置）
-- [ ] 进度实时推送（Tauri event：下载进度/解压进度/翻译进度）
+- [ ] 前端五模块页面串联（React 路由：资源/解压/翻译/游戏库/设置）——**注：页面随模块交付（Day2 起 GUI 轨道），今天只做路由整合与联调，不新写页面**
+- [ ] 进度实时推送（侧车 HTTP SSE/WebSocket：下载/解压/翻译进度，ADR-0002 IPC 已定）
 - [ ] 错误处理统一（失败重试/降级/用户报告三态）
-- [ ] 崩溃恢复（op_log 断点续跑：翻译/下载中断后接续）
+- [ ] 崩溃恢复（op_log 断点续跑：翻译/下载中断后接续；**op_log 需 operation_id 字段**，issue #1 架构风险——断点续跑建在不存在的字段上是空话，Day 2 schema 迁移补）
 - **交付**：GUI 完整走通「搜索→下载→解压→翻译→部署→清理」全流程
 
-### Day 15：v0.1.0 发版
+### Day 15：v0.1.0 正式发版（试打包已在 Day 10 前置完成，今天只做正式发版）
 - [ ] 版本号语义化（SemVer：v0.1.0 = MVP 首个可用版）
-- [ ] CHANGELOG + 发版说明（中文，面向玩家）
-- [ ] Windows 打包（Tauri build → MSI；Python 侧车 PyInstaller onedir）
-- [ ] 安装测试（干净虚拟机：安装→首跑→全流程→卸载残留检查）
-- [ ] GitHub Release 上传（tag v0.1.0 + assets）
+- [ ] CHANGELOG 合并 fragments（`docs/changelog-fragments/` → CHANGELOG.md，多 agent 不冲突）+ 发版说明（中文，面向玩家）
+- [ ] Windows 正式打包（Tauri build → MSI；Python 侧车 PyInstaller onedir；**分发策略按 Day 10 决定执行**：内置便携版 or 引导下载+SHA256 哈希校验）
+- [ ] 安装测试（干净虚拟机：安装→首跑→全流程→卸载残留检查；未签名包杀毒软件白名单测试）
+- [ ] GitHub Release 上传（tag v0.1.0 + assets + SHA256SUMS.txt）
 - **交付**：v0.1.0 可分发安装包 + Release 页面
 
 ## KPI 度量（每周五评审）
 
 | 指标 | 目标 | 度量方式 |
 |---|---|---|
-| 交付物完成率 | 每日交付物 100% 落地 | checklist 勾选 |
+| 交付物完成率 | 每日交付物 100% 落地（按完成定义四条） | checklist 勾选 + CI 绿 |
 | 测试覆盖 | core 模块 ≥90%，M2 ≥80% | pytest coverage |
-| 安全红线违规 | **0 次**（任何真删/无备份写入） | op_log 审计+CI 扫描 |
-| 真实样本通过率 | M2 解压 ≥95%（本项目样本集） | 样本回归测试 |
+| 安全红线违规 | **0 次**（任何真删/无备份写入） | op_log 审计 + CI safety-scan（AST+正则+全仓凭证） |
+| 合成 fixture 通过率 | M2 解压 6 类样本 ≥95% | fixture 回归测试（CI 可跑） |
+| 真实样本通过率 | M2 解压 ≥90%（本地手动验收集） | 手动验收记录 |
 | 全流程耗时 | 下载→可玩中文 ≤ 用户手动操作的 1/3 | 本项目对照实测 |
 
 ## 里程碑
 
-- **M1（Day 5）**：解压闭环——任何下载包一键到四区
-- **M2（Day 9）**：Agent+MCP——外部 AI 可操作 GG-Agent
-- **M3（Day 12）**：翻译闭环——本项目游戏实测实时中文
-- **M4（Day 15）**：v0.1.0 发版——可分发安装包
+- **M0（Day 2）**：安全护栏闭环——core 四步（备份/校验/回滚/隔离区）+ 侧车 HTTP 打通
+- **M1（Day 5）**：解压闭环——任何下载包一键到四区（fixture 6 类全过）
+- **M2（Day 9）**：Agent+MCP——外部 AI 可操作 GG-Agent（cleanup 走计划-确认两步）
+- **M3（Day 12）**：翻译闭环——本项目游戏实测实时中文（Luna 外部进程 or Translumo 兜底）
+- **M4（Day 15）**：v0.1.0 发版——可分发安装包 + Release 页面
 
-## 风险缓冲
+## 风险缓冲与降级路径（issue #1 落实：两条路都排，失败不断档）
 
-- 网盘自动化（Day 7）是最大不确定项：若 Playwright 反爬受阻，降级为「引导用户手动转存+本地监控下载目录」模式，不阻塞后续
-- LunaTranslator HOOK 对冷门引擎可能失败：OCR 模式兜底（参考 MisakaTranslator 双模式）
+- **网盘（Day 7，最大不确定项）**：主路 Playwright spike + 保底路监控目录**双排**，至少一路通；长期接 OpenList（用户自装，GG-Agent 只连 127.0.0.1）
+- **LunaTranslator（Day 12）**：HOOK 冷门引擎可能失败 → 周1 spike-2 先验证；兜底 Translumo（Apache-2.0 成品 OCR）+ MORT（MIT）hook 显示端；Textractor 只做用户自备高级模式
+- **GARbro（Day 3）**：停更两年半无可调 CLI → 周1 spike-1 先验证；降级 KrkrExtract（已归档只看思路）或自研薄解析；filetype.py/puremagic（MIT）魔数表打底
+- **M4 内存修改**：MVP 内只读解析+备份（ADR-0002 决策三），CE 集成后置——"难度太大逐一讲"原则执行
+- **打包分发（Day 10 试打包前置）**：未签名包撞杀毒几乎必然 → Day 10 定策略（内置便携版 or 引导下载+哈希校验），Day 15 只执行
 - 每周五评审留 0.5 天缓冲，超时任务滚入下周首日
+- **多 agent 协作**（issue #1）：schema 拆编号迁移（`core/migrations/NNN_*.py`）、CHANGELOG 用 fragments、依赖 PR 串行且 uv.lock 冲突重新 `uv lock` 不手合、CLI 拆子命令注册表、热点文件见 CONTRIBUTING 内部协作节
