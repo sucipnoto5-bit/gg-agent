@@ -48,7 +48,7 @@ Windows PowerShell 里环境变量要分开设：`$env:GG_AGENT_PORT="8765"` 这
 | `GET /api/library/games` · `POST /api/library/scan` | 游戏库列表、扫描登记 |
 | `GET /api/library/storage` · `GET /api/library/junk` | 四区占用、垃圾候选（只列不删） |
 | `POST /api/library/deploy` | extracted 目录部署到游戏区 |
-| `POST /api/extract/plan` | 只读检查：格式/后端/清单/加密/缺卷/安全拦截原因 |
+| `POST /api/extract/plan` | 只读检查：格式/后端/清单/加密/缺卷/安全拦截原因。`container` 说包藏在哪儿（图种/自解压），`password_hint_sources` 只报密码候选的来源不报值；可带 `share_text` |
 | `POST /api/extract/jobs` | 异步解压（可带密码、可 `deploy_as` 解完直接部署），202 + 任务 |
 | `GET /api/jobs` · `GET /api/jobs/<id>` | 任务表（内存只留最近 100 个，100 条以前的任务从 jobs 查询拿不到，完整历史在 op_log） |
 | `POST /api/downloads/detect` | 文案里识别直链和网盘链接+提取码 |

@@ -2,7 +2,7 @@
 
 GG-Agent 是 Windows + Linux 全平台应用，不是 Windows 优先、Linux 凑合。这份文档记录每块能力在哪个平台真验过，没验的明说没验。
 
-## 验证状态（2026-12-20 加固轮）
+## 验证状态（2026-12-21 解压形态轮）
 
 | 能力 | Linux | Windows |
 |---|---|---|
@@ -10,6 +10,9 @@ GG-Agent 是 Windows + Linux 全平台应用，不是 Windows 优先、Linux 凑
 | RAR5/加密/文件名加密 | ✅ 官方 RAR 7.30 造包、UnRAR 7.30 解 | ⚠ 待真机（CI 无 unrar 会 skip） |
 | zip AES/ZipCrypto/CP932、tar.gz/xz | ✅ 真包 | ✅ 合成与标准库路径在 CI |
 | 路径穿越/symlink/zip bomb/损坏包 | ✅ | ✅ CI（symlink 建不了时 skip） |
+| 图种/自解压/ISO/NSIS/裸 .001/老式 RAR 分卷 | ✅ 真包加官方样例（7z.sfx、NSIS 3.11、Inno 6.0.5/6.7.0），见 archive-formats.md | ⚠ CI 有 7z 时跑测试，真机未验 |
+| py7zr 进程内解 7z（密码不上命令行） | ✅ 官方 7-Zip 真包，含 BCJ2 降级 | ⚠ CONIN$ 那半边待真机；要不要进安装包未定 |
+| Inno/BIN-CUE/MDF/xp3 | ⚠ 只识别加人话降级，评估见 archive-formats.md | ⚠ 同左 |
 | 安全护栏/隔离区/回滚 | ✅ | ⚠ 盘类型 GetDriveTypeW 待真机 |
 | 凭证存储 | ⚠ Secret Service 接口已写，假 secret-tool 验协议，真钥匙串待桌面真机 | ⚠ DPAPI 代码已写，待真机 |
 | 下载续传/哈希/监控目录 | ✅ 本地 HTTP 真下载 | ✅ 同代码 CI |

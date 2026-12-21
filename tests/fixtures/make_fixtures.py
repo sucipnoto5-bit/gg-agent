@@ -47,8 +47,13 @@ def make_all(dest: str | Path) -> dict[str, Path]:
     out["traversal"].write_bytes(_zip({"../evil.txt": b"x", "ok.txt": b"y"}))
     out["zipbomb"] = d / "zipbomb.zip"  # 高压缩比，解压预算应拦
     out["zipbomb"].write_bytes(_zip({"big.bin": b"\x00" * (20 << 20)}))
-    out["sfx"] = d / "setup.exe"
-    out["sfx"].write_bytes(b"MZ" + b"\x00" * 200)
+    out["sfx"] = d / "setup.exe"  # 真自解压：PE 头后面拼着 zip
+    stub = bytearray(0x80)
+    stub[:2] = b"MZ"
+    stub[0x3C:0x40] = (0x80).to_bytes(4, "little")
+    out["sfx"].write_bytes(bytes(stub) + b"PE\x00\x00" + b"\x00" * 400 + inner)
+    out["plain_exe"] = d / "game.exe"  # 普通 exe，不该被当成包
+    out["plain_exe"].write_bytes(bytes(stub) + b"PE\x00\x00" + b"\x00" * 400)
     out["unknown"] = d / "mystery.bin"
     out["unknown"].write_bytes(b"\x01\x02\x03\x04" * 16)
     return out

@@ -50,7 +50,8 @@ from gg_agent.core.safety import SafetyError
 from gg_agent.m1_downloader.driver import USER_NOTICE, TaskQueue
 from gg_agent.m1_downloader.fallback import direct_download, health_check, safe_filename
 from gg_agent.m2_extractor.nested import check_volumes
-from gg_agent.m2_extractor.passwords import PasswordVault, try_passwords
+from gg_agent.m2_extractor.password_harvest import harvest_passwords
+from gg_agent.m2_extractor.passwords import PasswordVault
 from gg_agent.m2_extractor.scheduler import PasswordRequired, Scheduler
 from gg_agent.m3_translator.find_cn import parse_share_text, search_localization
 from gg_agent.m3_translator.realtime import build_luna_config, detect_engine
@@ -346,6 +347,15 @@ class SidecarApp:
         )
         password = body.get("password") or None
         plan = self.scheduler.inspect(archive, password)
+        plan["resolved_archive"] = self.rel(plan["resolved_archive"]) or plan["resolved_archive"]
+        hints = []
+        if plan["needs_password"]:
+            # 只报来源不报值（红线7）：GUI 告诉用户"在说明.txt 里找到
+            # 一个候选"就够了，密码本身没必要过 HTTP
+            found = harvest_passwords(
+                archive, share_text=body.get("share_text"), scheduler=self.scheduler
+            )
+            hints = sorted({c.source for c in found})
         vol = check_volumes(archive)
         dest = self.ws.root / "extracted" / archive.stem
         return {
@@ -353,26 +363,41 @@ class SidecarApp:
             "dest": self.rel(dest) or f"extracted/{archive.stem}",
             "dest_exists": dest.exists() and any(dest.iterdir()),
             "volumes": (
-                {"base": vol.base, "present": vol.present, "missing": vol.missing} if vol else None
+                {
+                    "base": vol.base,
+                    "present": vol.present,
+                    "missing": vol.missing,
+                    "kind": vol.kind,
+                    "suspect_truncated": vol.suspect_truncated,
+                }
+                if vol
+                else None
             ),
             "password_supplied": bool(password),
+            "password_hint_sources": hints,
             **plan,
         }
 
-    def _vault_password(self, archive: Path, fmt: str) -> str | None:
-        """没给密码时试密码库。库为空/钥匙串不可用都只是没候选，不是错误。"""
+    def _find_password(self, archive: Path, share_text: str | None = None):
+        """没给密码时先翻包的周边文字，再试密码库。
+
+        文案/注释/readme 里抽到的排前面：它们是冲着这个包写的，密码库
+        是碰运气。抽到的不自动入库，只把来源带回去，上层可以问用户
+        要不要记住。库为空/钥匙串不可用都只是没候选，不是错误。
+        """
+        harvested = harvest_passwords(archive, share_text=share_text, scheduler=self.scheduler)
+        candidates = [(c.value, c.source) for c in harvested]
         try:
             with db.connect(self.ws.db_path) as conn:
-                candidates = PasswordVault(conn).candidates(archive)
+                vault = PasswordVault(conn).candidates(archive)
         except (CryptoUnavailable, sqlite3.Error, OSError):
-            return None  # 钥匙串不可用/库锁/IO 都只是没候选；真 bug 不吞
-        if not candidates:
-            return None
-        backends = self.scheduler.candidates(fmt)
-        found = try_passwords(
-            archive, candidates, lambda path, pwd: any(b.test(path, pwd) for b in backends)
-        )
-        return found or None
+            vault = []  # 钥匙串不可用/库锁/IO 都只是没候选；真 bug 不吞
+        seen = {v for v, _ in candidates}
+        candidates += [(v, "vault") for v in vault if v not in seen]
+        for value, source in candidates:
+            if self.scheduler.test_password(archive, value):
+                return value, source
+        return None, None
 
     def extract_job(self, body: dict) -> dict:
         archive = self.zone_path(
@@ -398,12 +423,13 @@ class SidecarApp:
             )
         if plan["password_rejected"]:
             raise _bad("password_required", "密码错误，清单都读不了（头部加密）")
-        if plan["needs_password"]:
-            password = password or self._vault_password(archive, plan["format"])
+        password_source = "user" if password else None
+        if plan["needs_password"] and not password:
+            password, password_source = self._find_password(archive, body.get("share_text"))
             if not password:
                 raise _bad(
                     "password_required",
-                    "这个包加密了，密码库里也没有能开的。填密码再试"
+                    "这个包加密了。分享文案、包注释、说明文件和密码库我都翻过，没有能开的。填密码再试"
                     if not body.get("password")
                     else "密码错误或缺失，清单都读不了（头部加密）",
                 )
@@ -422,11 +448,14 @@ class SidecarApp:
                 publish_event("extract", {"job_id": job["id"], **evt})
 
             def password_for(path):
-                # 内层包密码不同时逐包问密码库，外层密码兜底
+                # 内层包逐包找：解出来的说明.txt 往往就躺在内层包旁边，
+                # 密码多半在那儿。找不到再拿外层密码兜底。
                 if Path(path) == archive:
                     return password
-                fmt = self.scheduler.inspect(path)["format"]
-                return self._vault_password(Path(path), fmt) or password
+                if not self.scheduler.inspect(path)["needs_password"]:
+                    return password
+                found, _source = self._find_password(Path(path))
+                return found or password
 
             result = self.reg.extract(str(archive), password_for=password_for, on_progress=progress)
             out = {
@@ -436,6 +465,7 @@ class SidecarApp:
                 "layers": result["layers"],
                 "reports": result["reports"],
                 "operation_id": result["operation_id"],
+                "password_source": password_source,
                 "deployed": None,
             }
             if deploy_as:
