@@ -339,6 +339,19 @@ def test_uninstall_saves_gate_and_replay(api):
     assert c.post("/api/uninstall/confirm", {"plan_id": "nope", "confirmed": True})[0] == 404
 
 
+def test_uninstall_savedata_dir_blocks_without_scan(api):
+    # 吉里吉里等引擎的存档目录叫 savedata/savefile，不叫 save；
+    # 卸载保护不能只认 save/saves/存档，也不能依赖扫描先把 save_path 记进库。
+    c, ws = api
+    game = ws / "games" / "K"
+    (game / "savedata").mkdir(parents=True)
+    (game / "game.exe").write_bytes(b"MZ" * 100)
+    (game / "savedata" / "data0.ksd").write_bytes(b"precious")
+    code, plan = c.post("/api/uninstall/plan", {"game": "games/K"})
+    assert code == 200
+    assert plan["blocked_by_saves"] == ["games/K/savedata"]
+
+
 def test_translate_parse_share_and_ranking(api):
     c, _ = api
     code, data = c.post(

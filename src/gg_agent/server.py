@@ -84,7 +84,9 @@ _ALLOWED_ORIGINS = {
 _DRIVE = re.compile(r"^[a-zA-Z]:")
 _URL = re.compile(r"https?://[^\s\"'<>一-鿿【】，。]+")
 _PAN_HOST = re.compile(r"(pan\.quark\.cn|pan\.baidu\.com|123pan|123865|mega\.nz)")
-_SAVE_NAMES = ("save", "saves", "存档")
+# 与 m5_library.prelaunch._SAVE_DIR_NAMES 同口径：吉里吉里 savedata 等不能漏，
+# 否则卸载保护认不出存档、整目录进隔离区。
+_SAVE_NAMES = ("save", "saves", "savedata", "savefile", "savefiles", "sav", "存档", "save_data")
 
 # SSE 订阅者：每个连接一个队列；publish_event 广播进度事件
 _SUBSCRIBERS: set[queue.Queue] = set()
