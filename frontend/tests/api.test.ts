@@ -2,7 +2,16 @@
 // 页面渲染没测（没引 testing-library）——链路的真实验收在 Python 侧
 // tests/test_sidecar_api.py 走真 HTTP，这里只钉住容易悄悄错位的解析逻辑。
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { formatBytes, parseSseBuffer, request, setToken, SidecarError, SidecarUnreachable } from "../src/api";
+import {
+  api,
+  formatBytes,
+  parseSseBuffer,
+  passwordGuidance,
+  request,
+  setToken,
+  SidecarError,
+  SidecarUnreachable,
+} from "../src/api";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -55,5 +64,58 @@ describe("formatBytes", () => {
     expect(formatBytes(1536)).toBe("1.5 KB");
     expect(formatBytes(5 * 1024 ** 3)).toBe("5.0 GB");
     expect(formatBytes(null)).toBe("未知");
+  });
+});
+
+describe("密码库客户端", () => {
+  it("密码只进 POST 请求体，URL 里只有条目 id", async () => {
+    setToken("test-token-value");
+    const secret = "vault-" + "correct-horse-42";
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ entry: { id: 3 }, id: 3, password: secret, entries: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await api.addPassword("vikacg.com", secret, "常用");
+    await api.revealPassword(3);
+    await api.deletePassword(3);
+    await api.checkPasswords();
+    await api.passwords();
+
+    const calls = fetchMock.mock.calls as unknown as [string, RequestInit][];
+    expect(calls.map(([url, init]) => [init.method, url])).toEqual([
+      ["POST", "/api/passwords"],
+      ["POST", "/api/passwords/3/reveal"], // 明文不走 GET，免得进缓存和历史
+      ["POST", "/api/passwords/3/delete"],
+      ["POST", "/api/passwords/check"],
+      ["GET", "/api/passwords"],
+    ]);
+    for (const [url, init] of calls) {
+      expect(url).not.toContain(secret);
+      expect((init.headers as Record<string, string>)["X-GG-Token"]).toBe("test-token-value");
+    }
+    expect(JSON.parse(calls[0][1].body as string)).toEqual({
+      site_pattern: "vikacg.com",
+      password: secret,
+      note: "常用",
+    });
+    expect(calls[4][1].body).toBeUndefined();
+  });
+
+  it("只有 password_required 才引人去加密码，坏记录条数带出来", () => {
+    const need = new SidecarError(422, {
+      code: "password_required",
+      message: "这个包加密了",
+      details: { vault_unreadable: 2, hint: "add_password" },
+    });
+    expect(passwordGuidance(need)).toEqual({ unreadable: 2 });
+    // 内层包那种没带 details 的也认，条数按 0
+    expect(passwordGuidance(new SidecarError(422, { code: "password_required", message: "x" })))
+      .toEqual({ unreadable: 0 });
+    expect(passwordGuidance(new SidecarError(409, { code: "extracted_exists", message: "x" })))
+      .toBeNull();
+    expect(passwordGuidance(new Error("boom"))).toBeNull();
   });
 });

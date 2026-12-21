@@ -13,6 +13,9 @@
   计划本体；确认 token 本地生成、一次性、绑定计划哈希（agent.tools 与
   m5_library.uninstall 的既有确认门，这里不复制逻辑）。
 - 密码（解压/提取码）只在内存里过手，不进 op_log、不进错误消息、不进 SSE。
+  密码库列表根本不解密；看明文是单独的 POST 端点，响应 no-store，
+  审计日志只记条目 id。坏记录（DPAPI 失效、钥匙串条目没了）逐条跳过
+  并计数，不让一条拖死整库。
 
 长任务（解压/下载）进任务表跑后台线程，进度经 SSE 推；同步端点只做
 计划和确认门这种快操作。清理/卸载的移动同盘通常瞬间完成，所以同步执行
@@ -45,12 +48,17 @@ from pathlib import Path
 from gg_agent import __version__
 from gg_agent.agent.tools import ConfirmationRequired, ToolRegistry, Workspace
 from gg_agent.core import db
-from gg_agent.core.crypto import CryptoUnavailable
+from gg_agent.core.crypto import CryptoUnavailable, default_crypto
 from gg_agent.core.safety import SafetyError
 from gg_agent.m1_downloader.driver import USER_NOTICE, TaskQueue
 from gg_agent.m1_downloader.fallback import direct_download, health_check, safe_filename
 from gg_agent.m2_extractor.nested import check_volumes
-from gg_agent.m2_extractor.passwords import PasswordVault, try_passwords
+from gg_agent.m2_extractor.passwords import (
+    PasswordVault,
+    default_builtin_path,
+    load_builtin,
+    try_passwords,
+)
 from gg_agent.m2_extractor.scheduler import PasswordRequired, Scheduler
 from gg_agent.m3_translator.find_cn import parse_share_text, search_localization
 from gg_agent.m3_translator.realtime import build_luna_config, detect_engine
@@ -110,7 +118,13 @@ class SidecarApp:
     仍走真 HTTP（tests/test_sidecar_api.py），不拿直调冒充链路。
     """
 
-    def __init__(self, workspace: Workspace, pan_cmd: list[str] | None = None):
+    def __init__(
+        self,
+        workspace: Workspace,
+        pan_cmd: list[str] | None = None,
+        crypto=None,
+        builtin_path: str | Path | None = None,
+    ):
         workspace.root = workspace.root.resolve()  # DB 路径与四区校验要同一个基准
         workspace.db_path = workspace.root / "gg_agent.db"
         self.ws = workspace
@@ -118,6 +132,24 @@ class SidecarApp:
         self.uninstall_gate = UninstallGate()
         self.scheduler = Scheduler()
         self._pan_cmd = pan_cmd
+        # 凭证后端可注入只是为了测试（FakeCrypto/假 secret-tool）；生产
+        # 默认 DPAPI/Secret Service，不可用时密码库端点 503，绝不降级明文。
+        self._crypto = crypto
+        self._crypto_error = None
+        if self._crypto is None:
+            try:
+                self._crypto = default_crypto()
+            except CryptoUnavailable as e:
+                self._crypto_error = str(e)
+        # 内置字典启动时读一次。文件不在是常态（内容等 Sato 拍板）；文件
+        # 坏了也不该让侧车起不来或解压陪葬，错误留给 status/GUI 明说。
+        self._builtin_path = Path(builtin_path) if builtin_path else default_builtin_path()
+        self._builtin_error = None
+        try:
+            self._builtin = load_builtin(self._builtin_path)
+        except (ValueError, OSError) as e:
+            self._builtin = {}
+            self._builtin_error = str(e)
         self._pan = None
         self._jobs: dict[str, dict] = {}
         self._cleanup_plans: dict[str, dict] = {}
@@ -237,6 +269,139 @@ class SidecarApp:
             raise ApiError(404, "not_found", f"任务不存在：{job_id}")
         return dict(job)
 
+    # -- 密码库 -------------------------------------------------------------
+    def _vault(self, conn) -> PasswordVault:
+        if self._crypto is None:
+            raise ApiError(503, "crypto_unavailable", self._crypto_error or "本机没有凭证后端")
+        return PasswordVault(conn, self._crypto, builtin=self._builtin)
+
+    def _vault_status(self) -> dict:
+        """后端和内置字典的实情。只报条数，不报任何密码内容。"""
+        name = type(self._crypto).__name__ if self._crypto else None
+        if name == "LinuxSecretServiceCrypto" and not getattr(self._crypto, "exe", None):
+            backend = {
+                "name": name,
+                "available": False,
+                "detail": "没装 secret-tool（libsecret-tools）或没有钥匙串，拒绝明文保存凭证",
+            }
+        elif name == "DpapiCrypto":
+            backend = {"name": name, "available": True, "detail": "Windows DPAPI（真机存取待验）"}
+        elif name:
+            backend = {"name": name, "available": True, "detail": "凭证后端可用"}
+        else:
+            backend = {"name": None, "available": False, "detail": self._crypto_error or ""}
+        return {
+            "backend": backend,
+            "builtin": {
+                "patterns": len(self._builtin),
+                "entries": sum(len(v) for v in self._builtin.values()),
+                "path": str(self._builtin_path),
+                "error": self._builtin_error,
+                "detail": (
+                    "内置字典文件坏了，这一轮按空字典跑，修好文件重启侧车"
+                    if self._builtin_error
+                    else "文件在就加载；现在仓库里没放内容，等 Sato 拍板，所以通常是空的"
+                    if not self._builtin
+                    else "已加载，解压时和用户库一起试；列表接口不回传字典内容"
+                ),
+            },
+        }
+
+    def passwords(self) -> dict:
+        with db.connect(self.ws.db_path) as conn:
+            entries = self._vault(conn).entries() if self._crypto else []
+        return {"entries": entries, **self._vault_status()}
+
+    def password_add(self, body: dict) -> dict:
+        pattern = body.get("site_pattern")
+        if (
+            not isinstance(pattern, str)
+            or not pattern.strip()
+            or len(pattern.strip()) > 200
+            or any(ord(c) < 32 for c in pattern)
+        ):
+            raise _bad("invalid_site_pattern", "site_pattern 必须是非空的站点/来源模式（≤200 字）")
+        password = body.get("password")
+        # 密码不 strip：首尾空格可能是真的。只拒空串、超长和 NUL（7z -p 传不了）。
+        if (
+            not isinstance(password, str)
+            or not password
+            or len(password) > 1024
+            or "\x00" in password
+        ):
+            raise _bad("invalid_password", "password 必须是非空字符串（≤1024 字，不含 NUL）")
+        note = body.get("note") or ""
+        if not isinstance(note, str) or len(note) > 500 or "\x00" in note:
+            raise _bad("invalid_note", "note 必须是字符串（≤500 字）")
+        with db.connect(self.ws.db_path) as conn:
+            vault = self._vault(conn)
+            try:
+                entry_id = vault.add_user_password(pattern.strip(), password, note.strip())
+            except CryptoUnavailable as e:
+                raise ApiError(503, "crypto_unavailable", str(e)) from e
+            # 审计只记 id：站点模式是用户输入，万一他把密码贴错了格子，
+            # op_log 不该成为第二份明文。
+            db.log_op(
+                conn, "m2", "password_add", target=f"pwd_entries#{entry_id}", status="success"
+            )
+            entry = next(e for e in vault.entries() if e["id"] == entry_id)
+        publish_event("passwords", {"stage": "added", "id": entry_id})
+        return {"entry": entry}
+
+    def _password_entry_id(self, raw: str) -> int:
+        entry_id = int(raw)
+        if entry_id > 2**63 - 1:  # sqlite 装不下的 id 就是不存在，不是 500
+            raise ApiError(404, "not_found", "密码条目不存在")
+        return entry_id
+
+    def password_reveal(self, raw_id: str) -> dict:
+        entry_id = self._password_entry_id(raw_id)
+        with db.connect(self.ws.db_path) as conn:
+            try:
+                password = self._vault(conn).reveal(entry_id)
+            except CryptoUnavailable as e:
+                raise ApiError(
+                    422,
+                    "entry_unreadable",
+                    f"第 {entry_id} 条读不了：{e}。删掉它重新添加，其它条目不受影响。",
+                    {"id": entry_id},
+                ) from e
+            if password is None:
+                raise ApiError(404, "not_found", f"密码条目不存在：{entry_id}")
+            db.log_op(
+                conn, "m2", "password_reveal", target=f"pwd_entries#{entry_id}", status="success"
+            )
+        return {"id": entry_id, "password": password}
+
+    def password_delete(self, raw_id: str) -> dict:
+        entry_id = self._password_entry_id(raw_id)
+        with db.connect(self.ws.db_path) as conn:
+            gone = self._vault(conn).delete(entry_id)
+            if gone is None:
+                raise ApiError(404, "not_found", f"密码条目不存在：{entry_id}")
+            db.log_op(
+                conn,
+                "m2",
+                "password_delete",
+                target=f"pwd_entries#{entry_id}",
+                status="success",
+                detail=None if gone["keyring_cleared"] else "行已删，钥匙串那份没清掉",
+            )
+        publish_event("passwords", {"stage": "deleted", "id": entry_id})
+        return {
+            "deleted": entry_id,
+            "keyring_cleared": gone["keyring_cleared"],
+            "detail": (
+                "已删除，钥匙串里那份也清了"
+                if gone["keyring_cleared"]
+                else "数据库行已删，但钥匙串那份没清掉，去钥匙串里手动删 service=gg-agent 的条目"
+            ),
+        }
+
+    def password_check(self) -> dict:
+        with db.connect(self.ws.db_path) as conn:
+            return self._vault(conn).check()
+
     # -- 状态与文件 ---------------------------------------------------------
     def status(self) -> dict:
         backends = {b.name: bool(getattr(b, "exe", True)) for b in self.scheduler.backends}
@@ -259,6 +424,7 @@ class SidecarApp:
                     "configured": False,
                     "detail": "引擎检测与配置预览可用；Luna 真配置/一键启动待 Windows 真机",
                 },
+                "password_vault": self._vault_status(),
                 "localization_search": {
                     "configured": False,
                     "detail": "没有资源站 fetch 源；文案解析与质量排序可用，在线搜索不假装有",
@@ -359,20 +525,39 @@ class SidecarApp:
             **plan,
         }
 
-    def _vault_password(self, archive: Path, fmt: str) -> str | None:
-        """没给密码时试密码库。库为空/钥匙串不可用都只是没候选，不是错误。"""
+    def _vault_password(self, archive: Path, fmt: str) -> tuple[str | None, list[int]]:
+        """没给密码时试密码库（用户库+内置字典）。回 (密码, 跳过的坏记录 id)。
+
+        坏记录不再拖死整库：candidates 逐条跳过，这里把计数记进 op_log
+        （只记 id，不记任何明文），调用方再把条数带进错误 details，用户
+        在 GUI 里看得见「有 N 条读不了」，而不是莫名其妙密码全失效。
+        """
+        skipped: list[int] = []
         try:
             with db.connect(self.ws.db_path) as conn:
-                candidates = PasswordVault(conn).candidates(archive)
-        except (CryptoUnavailable, sqlite3.Error, OSError):
-            return None  # 钥匙串不可用/库锁/IO 都只是没候选；真 bug 不吞
+                vault = self._vault(conn)
+                candidates = vault.candidates(archive)
+                skipped = list(vault.skipped_ids)
+                if skipped:
+                    db.log_op(
+                        conn,
+                        "m2",
+                        "password_vault_skipped",
+                        target=archive.name,
+                        status="failed",
+                        detail=f"{len(skipped)} 条密码记录解不开已跳过，id={skipped}",
+                    )
+        except ApiError:
+            return None, skipped  # 本机没凭证后端：没候选，不是解压的错
+        except (sqlite3.Error, OSError):
+            return None, skipped  # 库锁/IO 都只是没候选；真 bug 不吞
         if not candidates:
-            return None
+            return None, skipped
         backends = self.scheduler.candidates(fmt)
         found = try_passwords(
             archive, candidates, lambda path, pwd: any(b.test(path, pwd) for b in backends)
         )
-        return found or None
+        return found or None, skipped
 
     def extract_job(self, body: dict) -> dict:
         archive = self.zone_path(
@@ -399,13 +584,21 @@ class SidecarApp:
         if plan["password_rejected"]:
             raise _bad("password_required", "密码错误，清单都读不了（头部加密）")
         if plan["needs_password"]:
-            password = password or self._vault_password(archive, plan["format"])
+            skipped: list[int] = []
+            if not password:
+                password, skipped = self._vault_password(archive, plan["format"])
             if not password:
                 raise _bad(
                     "password_required",
-                    "这个包加密了，密码库里也没有能开的。填密码再试"
+                    "这个包加密了，密码库里也没有能开的。把密码加进密码库再试，"
+                    "或这次先填在解压表单里"
                     if not body.get("password")
                     else "密码错误或缺失，清单都读不了（头部加密）",
+                    {
+                        "vault_unreadable": len(skipped),
+                        "vault_unreadable_ids": skipped,
+                        "hint": "add_password",
+                    },
                 )
         deploy_as = body.get("deploy_as") or None
         if deploy_as is not None and (not isinstance(deploy_as, str) or not deploy_as.strip()):
@@ -426,7 +619,7 @@ class SidecarApp:
                 if Path(path) == archive:
                     return password
                 fmt = self.scheduler.inspect(path)["format"]
-                return self._vault_password(Path(path), fmt) or password
+                return self._vault_password(Path(path), fmt)[0] or password
 
             result = self.reg.extract(str(archive), password_for=password_for, on_progress=progress)
             out = {
@@ -763,6 +956,8 @@ def make_server(
     token: str | None = None,
     workspace: Workspace | str | Path | None = None,
     pan_cmd: list[str] | None = None,
+    crypto=None,
+    builtin_path: str | Path | None = None,
 ) -> tuple[ThreadingHTTPServer, str]:
     """建服务，返回 (server, token)。port=0 随机端口，避免冲突。
 
@@ -777,7 +972,12 @@ def make_server(
             if isinstance(workspace, Workspace)
             else Workspace(Path(workspace).expanduser().resolve())
         )
-        app = SidecarApp(ws, pan_cmd=pan_cmd if pan_cmd is not None else _pan_cmd_from_env())
+        app = SidecarApp(
+            ws,
+            pan_cmd=pan_cmd if pan_cmd is not None else _pan_cmd_from_env(),
+            crypto=crypto,
+            builtin_path=builtin_path,
+        )
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):  # 不往 stderr 打请求行，避免日志带敏感路径
@@ -789,11 +989,13 @@ def make_server(
                 self.send_header("Access-Control-Allow-Origin", origin)
                 self.send_header("Vary", "Origin")
 
-        def _send(self, code: int, obj) -> None:
+        def _send(self, code: int, obj, headers: dict | None = None) -> None:
             body = json.dumps(obj, ensure_ascii=False).encode()
             self.send_response(code)
             self._cors()
             self.send_header("Content-Type", "application/json; charset=utf-8")
+            for key, value in (headers or {}).items():
+                self.send_header(key, value)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -874,6 +1076,21 @@ def make_server(
                     )
                 body = self._body() if method == "POST" else {}
                 job_match = re.fullmatch(r"/api/jobs/([0-9a-f]+)", path)
+                pwd_match = re.fullmatch(r"/api/passwords/([0-9]+)/(reveal|delete)", path)
+                if pwd_match:
+                    # 删除也走 POST：这套 API 只有 GET/POST，CORS 预检也只
+                    # 放行这两个，为一个端点开 DELETE 不值当。
+                    if method != "POST":
+                        raise ApiError(405, "method_not_allowed", f"{path} 不支持 {method}")
+                    if pwd_match.group(2) == "reveal":
+                        # 唯一的明文出口：显式 POST、token 门在上面、响应
+                        # 禁止任何缓存落盘，请求行本身不记日志（log_message 空）。
+                        return self._send(
+                            200,
+                            app.password_reveal(pwd_match.group(1)),
+                            {"Cache-Control": "no-store", "Pragma": "no-cache"},
+                        )
+                    return self._send(200, app.password_delete(pwd_match.group(1)))
                 routes = {
                     ("GET", "/api/status"): lambda: (200, app.status()),
                     ("GET", "/api/files"): lambda: (
@@ -887,6 +1104,9 @@ def make_server(
                     ("POST", "/api/library/deploy"): lambda: (200, app.deploy(body)),
                     ("POST", "/api/extract/plan"): lambda: (200, app.extract_plan(body)),
                     ("POST", "/api/extract/jobs"): lambda: (202, {"job": app.extract_job(body)}),
+                    ("GET", "/api/passwords"): lambda: (200, app.passwords()),
+                    ("POST", "/api/passwords"): lambda: (201, app.password_add(body)),
+                    ("POST", "/api/passwords/check"): lambda: (200, app.password_check()),
                     ("GET", "/api/jobs"): lambda: (200, {"jobs": app.jobs()}),
                     ("POST", "/api/downloads/detect"): lambda: (
                         200,

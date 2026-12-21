@@ -52,6 +52,8 @@ button {
 button:hover:not(:disabled) { border-color: #6e8bff; }
 button:disabled { opacity: 0.45; cursor: not-allowed; }
 button.ghost { background: transparent; border-color: rgba(255,255,255,0.25); margin-top: 0.5rem; }
+td button.ghost, .row button.ghost { margin-top: 0; padding: 0.25rem 0.7rem; font-size: 0.85rem; }
+button.linklike { background: none; border: none; padding: 0; color: #8fb0ff; text-decoration: underline; font-size: inherit; }
 code, .mono { font-family: ui-monospace, "Cascadia Code", Menlo, monospace; font-size: 0.85rem; }
 code { background: rgba(0,0,0,0.3); padding: 0.1rem 0.4rem; border-radius: 6px; }
 pre.mono { background: rgba(0,0,0,0.3); padding: 0.8rem; border-radius: 8px; overflow-x: auto; white-space: pre-wrap; }
