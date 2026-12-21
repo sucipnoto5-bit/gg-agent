@@ -29,7 +29,7 @@
 - [ ] **spike-2 LunaTranslator 自动化 API**：无文档化 API → 验证配置文件+spawn 驱动 HOOK 模式；不过则降级 Translumo（Apache-2.0 成品 OCR）
 - [ ] **spike-3 VNDB Kana API + Bangumi**：元数据免认证接口实测（限流 200/5min，批量排队缓存）；自己写薄客户端（第三方 Python 客户端均停更）
 - [ ] **spike-4 合成 fixture 库入库**：构造嵌套包/改后缀包/CP932 文件名包/加密分卷/路径穿越包/zip bomb（`tests/fixtures/`，CI 可跑；真实样本只做本地手动验收）
-- [ ] **spike-5 pan-engine 网盘引擎实测**（issue #3 / ADR-0003，半天到一天）：用自己账号的夸克+百度分享各一条，验证 detect 吃整段文案/扫码登录+DPAPI 保存（凭证不出本机）/勾选下载到指定目录/断点续传/登录失效与验证码错误形态（pendingCaptchas）/进度事件流驱动 CLI/**日志脱敏审计**（凭证不进日志，对齐红线7）；过了 → Day 6-7 改道 pan-engine 适配层，不过 → 回退 Playwright spike + 监控目录保底
+- [x] **spike-5 pan-engine 网盘引擎实测**（issue #3 / ADR-0003，半天到一天）：✅ 2026-12-21 夸克主链路全过——detect 吃整段文案/扫码登录+DPAPI 保存（凭证不出本机）/勾选下载到指定目录/队列持久化+断点续传/重复去重/CRC64+7z 完整性校验/日志脱敏（stderr 0 字节）；适配层 PanEngineClient 对真引擎协议兼容。**百度扫码链路与验证码形态（pendingCaptchas）后置，Day 7 前补测**。过了 → Day 6-7 走 pan-engine 适配层主路
 
 ### Day 1：项目脚手架（已完成，欠账已清）
 - [x] `uv init` 初始化 Python 包（gg-agent）
