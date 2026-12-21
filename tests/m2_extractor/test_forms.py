@@ -336,7 +336,8 @@ def test_overlapped_entries_reproduce_27(tmp_path):
             z.extractall(tmp_path / "stdlib")
     # 没 7-Zip 时降级说明，不崩
     r = Scheduler(backends=[ZipBackend()]).extract(arc, tmp_path / "o1")
-    assert "7-Zip" in r.degraded and "Overlapped" in r.degraded
+    assert "7-Zip" in r.degraded
+    assert "Overlapped" in r.diagnosis["detail"]  # 原文进 detail，不塞给用户看的那句
 
 
 @needs7z

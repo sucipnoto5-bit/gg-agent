@@ -183,3 +183,257 @@ def open_archive_stream(path: str | Path, offset: int = 0):
     if offset:
         return io.BufferedReader(VolumeStream([p], offset))
     return open(p, "rb")
+
+
+# -- 分卷命名修复 ----------------------------------------------------------
+#
+# 网盘和浏览器下载最爱干的事就是改名：重名加 " (1)"、空格挤进点号
+# 两边、扩展名掉了一个、part2 被某个工具补成 part02。最后一种最阴：
+# 编号看着齐全，unrar 按第一卷的位宽去找第二卷，找不到就报
+# "Cannot find volume"（UnRAR 7.30 实测）。
+#
+# 修复走计划，不静默改用户文件。plan_volume_repair 只读目录、给出
+# 改名清单和理由、缺哪几卷、哪些撞了车；apply 要调用方拿着同一份
+# 计划来，执行前再核对磁盘没变过。下载中的临时后缀（.crdownload
+# 之类）不进修复——那不是改名问题，是还没下完，改了名也解不开。
+
+_INCOMPLETE = (".crdownload", ".bdclouddownload", ".downloading", ".xltd", ".tmp", ".part")
+_DUP = re.compile(r"(?:\s*[-_ ]\s*(?:副本|copy)|\s*[\(（]\d{1,2}[\)）])(?=\.|$)", re.I)
+_PART_NOEXT = re.compile(r"^(?P<base>.+)\.part(?P<n>\d+)$", re.I)
+_SPLIT_SHORT = re.compile(r"^(?P<base>.+\.(?:7z|zip|rar))\.?(?P<n>\d{1,2})$", re.I)
+
+
+@dataclass
+class RepairPlan:
+    kind: str
+    base: str
+    renames: list[dict] = field(default_factory=list)  # {from, to, volume, reasons}
+    missing: list[int] = field(default_factory=list)
+    present: list[int] = field(default_factory=list)
+    conflicts: list[dict] = field(default_factory=list)
+    incomplete: list[str] = field(default_factory=list)  # 还在下载的
+
+    @property
+    def needed(self) -> bool:
+        return bool(self.renames or self.conflicts or self.incomplete)
+
+    def as_dict(self) -> dict:
+        return {
+            "kind": self.kind, "base": self.base, "renames": self.renames,
+            "missing": self.missing, "present": self.present,
+            "conflicts": self.conflicts, "incomplete": self.incomplete,
+            "complete_after_repair": not self.missing and not self.conflicts,
+        }  # fmt: skip
+
+
+def _loosen(name: str) -> tuple[str, list[str]]:
+    """把网盘改过的名字还原成可识别的形状，记下动过什么。"""
+    reasons, s = [], name
+    if s != s.strip(" ."):
+        s = s.strip(" .")
+        reasons.append("去掉首尾空格/点")
+    if "。" in s:
+        s = s.replace("。", ".")
+        reasons.append("全角句号换回点号")
+    s2 = re.sub(r"\s*\.\s*", ".", s)
+    s2 = re.sub(r"(?i)\.part\s+(\d+)", r".part\1", s2)
+    if s2 != s:
+        s, _ = s2, reasons.append("去掉点号和 part 编号周围的空格")
+    while True:
+        s2 = _DUP.sub("", s, count=1)
+        if s2 == s:
+            break
+        s = s2
+        if "去掉重名下载的 (1)/副本标记" not in reasons:
+            reasons.append("去掉重名下载的 (1)/副本标记")
+    s2 = re.sub(r"(?i)\.(rar|7z|zip)\.\1$", r".\1", s)
+    if s2 != s:
+        s = s2
+        reasons.append("去掉重复的扩展名")
+    s2 = re.sub(r"(?i)[-_](part\d+\.(?:rar|7z|zip))$", r".\1", s)
+    if s2 != s:
+        s = s2
+        reasons.append("part 前的下划线/横线换回点号")
+    return s, reasons
+
+
+def _interpret(name: str) -> dict | None:
+    incomplete = next((x for x in _INCOMPLETE if name.lower().endswith(x)), None)
+    core = name[: -len(incomplete)] if incomplete else name
+    loose, reasons = _loosen(core)
+    m = _match(loose)
+    if m:
+        return {"kind": m[0], "base": m[1], "n": m[2], "loose": loose,
+                "reasons": reasons, "incomplete": bool(incomplete)}  # fmt: skip
+    if m := _PART_NOEXT.match(loose):
+        return {"kind": "part-noext", "base": m.group("base"), "n": int(m.group("n")),
+                "loose": loose, "reasons": [*reasons, "缺扩展名，按兄弟卷补"],
+                "incomplete": bool(incomplete)}  # fmt: skip
+    if m := _SPLIT_SHORT.match(loose):
+        return {"kind": "split", "base": m.group("base"), "n": int(m.group("n")),
+                "loose": loose, "reasons": [*reasons, "分卷编号位宽不对"],
+                "incomplete": bool(incomplete)}  # fmt: skip
+    return None
+
+
+def _width(loose: str, kind: str) -> int:
+    m = re.search(r"(?i)\.part(\d+)\.", loose) or re.search(r"\.(\d+)$", loose)
+    return len(m.group(1)) if m else (3 if kind == "split" else 1)
+
+
+def _canonical(kind: str, base: str, n: int, width: int, last: int) -> str:
+    if kind == "part":
+        stem, _, ext = base.rpartition(".")
+        return f"{stem}.part{n:0{width}d}.{ext}"
+    if kind == "split":
+        return f"{base}.{n:0{max(width, 3)}d}"
+    if kind == "old-rar":
+        return f"{base}.rar" if n == 1 else f"{base}.r{n - 2:02d}"
+    return f"{base}.zip" if n == last else f"{base}.z{n:02d}"  # zip-split
+
+
+def plan_volume_repair(path: str | Path) -> RepairPlan | None:
+    """看 target 所在目录，给分卷改名计划。没毛病或不是分卷回 None。
+
+    干净且齐全的一套直接放行——标题里本来就有 (1) 的游戏不该被
+    建议改名。位宽不一致除外：编号齐全但 unrar 找不到下一卷。
+    """
+    p = Path(path)
+    if not p.parent.is_dir():
+        return None
+    siblings = [q for q in p.parent.iterdir() if q.is_file()]
+    clean = check_volumes(p)
+    if clean and clean.complete:
+        widths = {_width(q.name, clean.kind) for q in clean.paths}
+        others = [q for q in siblings if q not in clean.paths]
+        # 干净那套看着齐全不代表没问题：旁边可能躺着被改名的下一卷
+        # 或重复下载，编号的"齐全"只是因为缺的那卷根本没被认出来
+        stray = [q for q in others if (i := _interpret(q.name))
+                 and i["kind"] == clean.kind and i["base"] == clean.base]  # fmt: skip
+        if len(widths) <= 1 and not stray:
+            return None
+    groups: dict[tuple[str, str], list[dict]] = {}
+    noext: list[dict] = []
+    for q in siblings:
+        i = _interpret(q.name)
+        if not i:
+            continue
+        i = {**i, "path": q}
+        (noext if i["kind"] == "part-noext" else groups.setdefault((i["kind"], i["base"]), [])
+         ).append(i)  # fmt: skip
+    for i in noext:  # 缺扩展名的 part 卷归到同词干的 part 组，没组就自成一组先挂着
+        host = [k for k in groups if k[0] == "part" and k[1].rpartition(".")[0] == i["base"]]
+        if len(host) == 1:
+            groups[host[0]].append({**i, "kind": "part", "base": host[0][1]})
+    # split 缺第一卷、而 base 本体躺在旁边（game.7z + game.7z.002）：
+    # 本体多半就是被改掉 .001 的第一卷，进计划让用户确认，不直接认
+    claimed = {i["path"] for g in groups.values() for i in g}
+    for (kind, base), items in groups.items():
+        if (
+            kind == "split"
+            and 1 not in {i["n"] for i in items}
+            and (q := p.parent / base).is_file()
+            and q not in claimed
+        ):
+            items.append(
+                {
+                    "kind": kind,
+                    "base": base,
+                    "n": 1,
+                    "loose": base,
+                    "path": q,
+                    "incomplete": False,
+                    "reasons": ["缺第一卷，这个同名本体多半就是它（.001 被改掉了）"],
+                }
+            )
+    mine = [(k, g) for k, g in groups.items() if any(i["path"] == p for i in g)]
+    if not mine:
+        return None
+    (kind, base), items = mine[0]
+    if len(items) < 2 and not items[0]["reasons"] and not items[0]["incomplete"]:
+        return None  # 就一个干净的文件，不是分卷问题
+    numbered = [i for i in items if i["n"] > 0]
+    last = max((i["n"] for i in numbered), default=0)
+    tail = [i for i in items if i["n"] == 0]  # zip-split 的 .zip 尾卷
+    for i in tail:
+        i["n"] = last + 1
+    last = max((i["n"] for i in items), default=0)
+    first = next((i for i in items if i["n"] == 1), None)
+    width = (
+        _width(first["loose"], kind)
+        if first
+        else max((_width(i["loose"], kind) for i in items), default=3)
+    )
+    width = max(width, len(str(last)))
+    plan = RepairPlan(kind, base)
+    by_n: dict[int, list[dict]] = {}
+    for i in items:
+        by_n.setdefault(i["n"], []).append(i)
+    for n, got in sorted(by_n.items()):
+        live = [i for i in got if not i["incomplete"]]
+        plan.incomplete += [i["path"].name for i in got if i["incomplete"]]
+        if not live:
+            continue
+        plan.present.append(n)
+        want = _canonical(kind, base, n, width, last)
+        exact = [i for i in live if i["path"].name == want]
+        if exact:
+            extra = [i for i in live if i not in exact]
+            if extra:
+                plan.conflicts.append({"volume": n, "keep": want,
+                    "duplicates": [i["path"].name for i in extra],
+                    "sizes": [i["path"].stat().st_size for i in [exact[0], *extra]],
+                    "why": "正确名字的那卷已经在了，多出来的是重复下载，我不动它"})  # fmt: skip
+            continue
+        if len(live) > 1:
+            plan.conflicts.append({"volume": n, "keep": None,
+                "duplicates": [i["path"].name for i in live],
+                "sizes": [i["path"].stat().st_size for i in live],
+                "why": "同一卷有两个候选且都不是正确名字，哪份是真的我分不出来"})  # fmt: skip
+            continue
+        i = live[0]
+        reasons = list(i["reasons"])
+        if not reasons:
+            reasons.append("编号位宽和第一卷不一致，后端按第一卷的位宽找不到它")
+        if (p.parent / want).exists():
+            plan.conflicts.append({"volume": n, "keep": None, "duplicates": [i["path"].name],
+                "why": f"目标名 {want} 已被别的东���占着"})  # fmt: skip
+            continue
+        plan.renames.append({"from": i["path"].name, "to": want, "volume": n, "reasons": reasons})
+    plan.missing = [n for n in range(1, last + 1) if n not in plan.present]
+    if kind == "zip-split" and not tail and last:
+        plan.missing.append(last + 1)
+    return plan if plan.needed or plan.missing else None
+
+
+def apply_volume_repair(directory: str | Path, renames: list[dict]) -> list[dict]:
+    """执行一份已确认的改名计划。两阶段改名（先全挪到临时名），
+    免得 A→B、B→C 这种链在半路撞上；任何一步失败就把改过的挪回去。
+    绝不覆盖已有文件——目标被占着说明磁盘在计划之后变过，整份拒绝。
+    """
+    import uuid
+
+    root = Path(directory)
+    pairs = []
+    for r in renames:
+        src, dst = root / Path(r["from"]).name, root / Path(r["to"]).name
+        if not src.is_file():
+            raise FileNotFoundError(f"计划里的源文件不在了: {src.name}")
+        if dst.exists():
+            raise FileExistsError(f"目标名已被占用，磁盘在计划之后变过: {dst.name}")
+        pairs.append((src, dst))
+    staged: list[tuple[Path, Path, Path]] = []
+    try:
+        for src, dst in pairs:
+            tmp = root / f".gg-repair-{uuid.uuid4().hex[:8]}"
+            src.rename(tmp)
+            staged.append((src, tmp, dst))
+        for _src, tmp, dst in staged:
+            tmp.rename(dst)
+    except OSError:
+        for src, tmp, dst in staged:  # 尽力挪回去，别留一地临时名
+            here = dst if dst.exists() else tmp
+            if here.exists() and not src.exists():
+                here.rename(src)
+        raise
+    return [{"from": s.name, "to": d.name} for s, d in pairs]

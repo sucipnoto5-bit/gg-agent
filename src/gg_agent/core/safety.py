@@ -173,7 +173,12 @@ def validate_archive_entries(
         n = name.replace("\\", "/")
         if is_link:
             raise SafetyError(f"拒绝链接条目: {name}")
-        if n.startswith("/") or ":" in n.split("/")[0] or ".." in n.split("/"):
+        # 盘符只认 "C:/" 和裸 "C:"。以前第一段里有冒号就拒，
+        # "标题:副标题.txt" 这种日文游戏常见名被当穿越拦下；
+        # 它其实只是 Windows 不收的字符，名字映射会换成全角，
+        # 不该和穿越一个待遇。ADS（file:stream）同理，映射后没冒号。
+        drive = len(n) >= 2 and n[0].isalpha() and n[1] == ":" and n[2:3] in ("/", "")
+        if n.startswith("/") or drive or ".." in n.split("/"):
             raise SafetyError(f"拒绝路径穿越条目: {name}")
         total += max(size, 0)
         if total > max_total_bytes:

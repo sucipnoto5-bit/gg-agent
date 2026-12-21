@@ -48,8 +48,9 @@ Windows PowerShell 里环境变量要分开设：`$env:GG_AGENT_PORT="8765"` 这
 | `GET /api/library/games` · `POST /api/library/scan` | 游戏库列表、扫描登记 |
 | `GET /api/library/storage` · `GET /api/library/junk` | 四区占用、垃圾候选（只列不删） |
 | `POST /api/library/deploy` | extracted 目录部署到游戏区 |
-| `POST /api/extract/plan` | 只读检查：格式/后端/清单/加密/缺卷/安全拦截原因。`container` 说包藏在哪儿（图种/自解压），`password_hint_sources` 只报密码候选的来源不报值；可带 `share_text` |
-| `POST /api/extract/jobs` | 异步解压（可带密码、可 `deploy_as` 解完直接部署），202 + 任务 |
+| `POST /api/extract/plan` | 只读检查：格式/后端/清单/加密/缺卷/安全拦截原因。`container` 说包藏在哪儿（图种/MP4/PDF 等尾部拼包/自解压），`diagnosis` 给失败分类和下一步，`volume_repair` 给分卷改名修复计划，`name_changes` 和条目的 `mapped_name` 说 Windows 名字映射会改什么，`password_hint_sources` 只报密码候选的来源不报值；可带 `share_text` |
+| `POST /api/extract/jobs` | 异步解压（可带密码、可 `deploy_as` 解完直接部署），202 + 任务。损坏包默认 422 带诊断，明确 `recover: true` 才逐文件救援，结果 `details` 里有救回/残缺/丢失清单 |
+| `POST /api/extract/volumes/repair` | 执行确认过的分卷改名计划：把计划的 `renames` 原样带回来，服务端重算对不上就 409，绝不覆盖已有文件 |
 | `GET /api/passwords` | 密码库元数据（id/站点模式/来源/备注/创建时间）+ 凭证后端与内置字典实情。**不解密**，连明文长度都没有 |
 | `POST /api/passwords` | 加一条（`site_pattern`/`password`/`note?`），201。凭证后端不可用时 503，不降级明文 |
 | `POST /api/passwords/<id>/reveal` | 唯一的明文出口，响应 `Cache-Control: no-store`，审计只记 id |
