@@ -43,6 +43,20 @@ def test_luna_config_template():
     assert cfg["translate"]["source_lang"] == "ja"
 
 
+def test_luna_config_matches_real_schema():
+    """配置片段必须逐键对齐 LunaTranslator 上游 chatgpt-3rd-party schema。"""
+    cfg = build_luna_config("rpgmaker", ollama_model="qwen2.5:7b")
+    assert cfg["fanyi_entry"]["type"] == "chatgpt-3rd-party"
+    assert cfg["fanyi_entry"]["use"] is True
+    args = cfg["translatorsetting_entry"]["args"]
+    assert args["API接口地址"] == "http://127.0.0.1:11434/v1/chat/completions"
+    assert args["SECRET_KEY"]  # Luna 要求非空
+    assert args["model"] == "qwen2.5:7b"
+    assert args["流式输出"] is True
+    assert "Temperature" in args and "max_tokens" in args and "附带上下文个数" in args
+    assert "使用自定义promt" in args and "自定义promt" in args
+
+
 def test_launch_oneclick_spawns_both(tmp_path, monkeypatch):
     game_dir = make_game(tmp_path, ["Game.rgss3a", "Game.exe"])
     (game_dir / "Game.exe").write_bytes(b"MZ")
