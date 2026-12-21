@@ -276,3 +276,16 @@ def test_list_paginates_until_total():
         assert len(svc.list_bodies) == 1
     finally:
         server.shutdown()
+
+
+def test_classify_403_without_message_is_ambiguous_not_unknown():
+    # 松果对表差异 1：403 无文案分不清驱动废弃/凭证过期/权限不足，
+    # 给 ambiguous 桶和可执行下一步；有文案时仍走子串精确分类。
+    from gg_agent.m1_downloader.openlist_client import classify_error
+
+    kind, hint = classify_error(403, "")
+    assert kind == "forbidden_ambiguous"
+    assert "重新登录" in hint
+    assert classify_error(403, "ForbiddenDriveNotValid")[0] == "drive_invalid"
+    assert classify_error(403, "SecurityTokenExpired")[0] == "credential_expired"
+    assert classify_error(500, "")[0] == "unknown"

@@ -91,6 +91,16 @@ def classify_error(code: int, message: str) -> tuple[str, str]:
         return "auth_expired", "OpenList 登录已过期或 token 无效，请重新登录"
     if code == 429:
         return "rate_limited", "OpenList/网盘限流中（请求太密），稍等一会儿再试"
+    if code == 403:
+        # 松果 2026-12-21 对表指出：403 是最混杂的状态码（驱动废弃/
+        # 临时凭证过期/权限不足都是 403），无文案时子串分不出来。
+        # 不猜具体哪一种，如实给 ambiguous 桶 + 能执行的下一步，
+        # 别让用户只看到一句泛化英文。
+        return (
+            "forbidden_ambiguous",
+            "OpenList 返回 403 但没给原因：可能是该存储驱动已失效、"
+            "网盘临时凭证过期或权限不足，去 OpenList 里重新登录该网盘账号后再试",
+        )
     return "unknown", ""
 
 
