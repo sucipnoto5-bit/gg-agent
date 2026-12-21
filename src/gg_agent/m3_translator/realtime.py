@@ -52,11 +52,75 @@ LUNA_HOOK_TEMPLATE = {
 def build_luna_config(
     engine: str, *, ollama_model: str = "qwen2.5:7b", ollama_host: str = "http://127.0.0.1:11434"
 ) -> dict:
-    """生成 LunaTranslator 配置模板：HOOK 策略 + Ollama 翻译后端。"""
+    """生成 LunaTranslator 真实格式的配置片段（对齐上游 chatgpt-3rd-party schema）。
+
+    返回值里：
+    - fanyi_entry：config.json 的 fanyi[fanyi_uid]（顶层就是 globalconfig，无外层键）
+    - translatorsetting_entry：translatorsetting.json 的 [fanyi_uid]，argstype 合并时
+      从现有 chatgpt-3rd-party 条目深拷贝；另需把 translator/chatgpt-3rd-party.py
+      拷为 copyed/<uid>.py，JSON 本身不足以让 Luna 加载实例（真机验）
+    - hook/launch 是 GG-Agent 自用元数据，不写进 Luna 配置
+
+    字段名逐一对齐上游 files/defaultconfig/translatorsetting.json 的
+    chatgpt-3rd-party 条目（中文键名是 Luna 自己的 schema，不是打错字）。
+    Ollama 走 OpenAI 兼容端点 /v1/chat/completions。
+    """
     hook = LUNA_HOOK_TEMPLATE.get(engine, LUNA_HOOK_TEMPLATE["unknown"])
+    uid = "ggagent-ollama"
+    # 上游 fanyi 是 {uid: entry} 字典，复制实例靠 copyfrom 指回原翻译器
+    # （myutils/config.py copyllmapi），type 是类别 "api" 不是翻译器 id。
+    # 注意：并入 JSON 还不够，上游复制时还会把 translator/chatgpt-3rd-party.py
+    # 拷成 copyed/<uid>.py，模块文件缺了 Luna 加载不到这个实例。
+    fanyi_entry = {
+        "type": "api",
+        "use": True,
+        "color": "blue",
+        "name": "GG-Agent 本地Ollama",
+        "is_gpt_like": True,
+        "copyfrom": "chatgpt-3rd-party",
+    }
+    # args 全键对齐上游 defaultconfig（syncconfig 只补默认条目缺键，
+    # 新 uid 不在默认里、不会被补，漏键会在 gptcommon 直取时 KeyError）。
+    # argstype 是上游 UI 元数据，合并时从 Luna 现有 chatgpt-3rd-party 条目
+    # 深拷贝，不在我们这边复制一份（GPL 且会漂移）。
+    translatorsetting_entry = {
+        "args": {
+            "model": ollama_model,
+            "modellistcache": [],
+            "附带上下文个数": 0,
+            "use_max_completion_tokens": False,
+            "API接口地址": f"{ollama_host.rstrip('/')}/v1/chat/completions",
+            "SECRET_KEY": "local-ollama",  # Ollama 不校验，但 Luna 要求非空
+            "使用自定义promt": True,
+            "自定义promt": (
+                "你是翻译机。把下面的{srclang}文本翻译成{tgtlang}，只输出译文，不要解释。"
+            ),
+            "流式输出": True,
+            "max_tokens": 1024,
+            "Temperature": 0,
+            "Temperature.use": True,
+            "top_p": 0.3,
+            "top_p_use": True,
+            "frequency_penalty": 0,
+            "frequency_penalty_use": False,
+            "reasoning_effort": "medium",
+            "reasoning_effort_use": False,
+            "user_user_prompt": "",
+            "use_user_user_prompt": False,
+            "s": "",
+            "s2": "",
+            "prefill": "",
+            "prefill_use": False,
+            "markdown2html": False,
+            "customparams": [],
+        }
+    }
     return {
         "engine": engine,
         "hook": hook,
+        "fanyi_entry": fanyi_entry,
+        "fanyi_uid": uid,
+        "translatorsetting_entry": translatorsetting_entry,
         "translate": {
             "backend": "ollama",
             "host": ollama_host,

@@ -32,6 +32,7 @@ import queue
 import re
 import secrets
 import shlex
+import sqlite3
 import sys
 import threading
 import time
@@ -44,6 +45,7 @@ from pathlib import Path
 from gg_agent import __version__
 from gg_agent.agent.tools import ConfirmationRequired, ToolRegistry, Workspace
 from gg_agent.core import db
+from gg_agent.core.crypto import CryptoUnavailable
 from gg_agent.core.safety import SafetyError
 from gg_agent.m1_downloader.driver import USER_NOTICE, TaskQueue
 from gg_agent.m1_downloader.fallback import direct_download, health_check, safe_filename
@@ -362,8 +364,8 @@ class SidecarApp:
         try:
             with db.connect(self.ws.db_path) as conn:
                 candidates = PasswordVault(conn).candidates(archive)
-        except Exception:
-            return None
+        except (CryptoUnavailable, sqlite3.Error, OSError):
+            return None  # 钥匙串不可用/库锁/IO 都只是没候选；真 bug 不吞
         if not candidates:
             return None
         backends = self.scheduler.candidates(fmt)
@@ -931,7 +933,12 @@ def make_server(
 
 
 def main() -> int:
-    workspace = os.environ.get("GG_AGENT_WORKSPACE") or str(Path.home() / "GG-Agent")
+    workspace = os.environ.get("GG_AGENT_WORKSPACE")
+    if not workspace:
+        try:
+            workspace = str(Path.home() / "GG-Agent")
+        except RuntimeError:  # HOME/USERPROFILE 缺失（服务/受控环境真机复现过）
+            workspace = str(Path.cwd() / "GG-Agent")
     server, token = make_server(port=int(os.environ.get("GG_AGENT_PORT", "0")), workspace=workspace)
     print(f"GG_AGENT_PORT={server.server_address[1]}", flush=True)
     print(f"GG_AGENT_WORKSPACE={workspace}", flush=True)

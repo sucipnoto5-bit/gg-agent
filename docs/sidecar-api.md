@@ -50,7 +50,7 @@ Windows PowerShell 里环境变量要分开设：`$env:GG_AGENT_PORT="8765"` 这
 | `POST /api/library/deploy` | extracted 目录部署到游戏区 |
 | `POST /api/extract/plan` | 只读检查：格式/后端/清单/加密/缺卷/安全拦截原因 |
 | `POST /api/extract/jobs` | 异步解压（可带密码、可 `deploy_as` 解完直接部署），202 + 任务 |
-| `GET /api/jobs` · `GET /api/jobs/<id>` | 任务表（内存留最近 100 个，历史在 op_log） |
+| `GET /api/jobs` · `GET /api/jobs/<id>` | 任务表（内存只留最近 100 个，100 条以前的任务从 jobs 查询拿不到，完整历史在 op_log） |
 | `POST /api/downloads/detect` | 文案里识别直链和网盘链接+提取码 |
 | `POST /api/downloads` · `GET /api/downloads` | 直链下载任务（续传/校验/进度）、任务列表 |
 | `POST /api/cleanup/plan|confirm|execute` | 清理中间文件，可勾选子集，进隔离区 |
