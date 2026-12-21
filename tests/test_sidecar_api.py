@@ -460,7 +460,9 @@ def test_real_process_encrypted_7z_full_chain(tmp_path):
         assert wrong[0] == 422 and wrong[1]["error"]["code"] == "password_required"
 
         code, plan = c.post("/api/extract/plan", {"archive": "downloads/真包.7z", "password": pwd})
-        assert plan["backend"] == "7zip" and any("game.exe" in e["name"] for e in plan["entries"])
+        # 装了 py7zr 就走进程内（密码不上命令行），没装才落到 7-Zip
+        assert plan["backend"] in ("py7zr", "7zip")
+        assert any("game.exe" in e["name"] for e in plan["entries"])
 
         code, data = c.post(
             "/api/extract/jobs",
@@ -496,3 +498,46 @@ def test_real_process_encrypted_7z_full_chain(tmp_path):
     finally:
         proc.terminate()
         proc.wait(timeout=10)
+
+
+@needs7z
+def test_share_text_password_unlocks_encrypted_archive(api, tmp_path):
+    """用户只贴分享文案：密码从文案里抽，不用他再手抄一遍。"""
+    c, ws = api
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "game.exe").write_bytes(b"MZ" + os.urandom(20000))
+    (ws / "downloads").mkdir(parents=True, exist_ok=True)
+    pwd = "vikacg.example"
+    subprocess.run(
+        [Z, "a", "-bso0", "-y", f"-p{pwd}", "-mhe=on", str(ws / "downloads" / "g.7z"), "."],
+        cwd=src, check=True, capture_output=True,
+    )  # fmt: skip
+    share = f"【资源】链接：https://pan.quark.cn/s/abc 提取码：ab12 解压密码：{pwd} 请勿外传"
+    code, plan = c.post("/api/extract/plan", {"archive": "downloads/g.7z", "share_text": share})
+    assert code == 200 and plan["needs_password"]
+    assert plan["password_hint_sources"] == ["share-text"]
+    assert pwd not in json.dumps(plan)  # 只报来源，密码值不过 HTTP
+    code, data = c.post("/api/extract/jobs", {"archive": "downloads/g.7z", "share_text": share})
+    assert code == 202, data
+    job = c.wait_job(data["job"]["id"])
+    assert job["status"] == "done", job
+    assert job["result"]["password_source"] == "share-text"
+    assert (ws / "extracted" / "g" / "game.exe").exists()
+    assert pwd not in json.dumps(job)
+
+
+def test_picture_archive_plan_and_plain_exe(api):
+    c, ws = api
+    (ws / "downloads").mkdir(parents=True, exist_ok=True)
+    inner = make_zip(ws / "downloads" / "tmp.zip", {"game.exe": b"MZ" + b"\x00" * 500})
+    (ws / "downloads" / "cover.jpg").write_bytes(b"\xff\xd8\xff\xe0" + os.urandom(2000)
+                                                 + inner.read_bytes())  # fmt: skip
+    code, plan = c.post("/api/extract/plan", {"archive": "downloads/cover.jpg"})
+    assert code == 200 and plan["format"] == "zip" and plan["container"] == "jpeg"
+    stub = bytearray(0x80)
+    stub[:2] = b"MZ"
+    stub[0x3C:0x40] = (0x80).to_bytes(4, "little")
+    (ws / "downloads" / "game.exe").write_bytes(bytes(stub) + b"PE\x00\x00" + os.urandom(4000))
+    code, plan = c.post("/api/extract/plan", {"archive": "downloads/game.exe"})
+    assert plan["format"] == "pe" and "普通可执行文件" in plan["degraded"]

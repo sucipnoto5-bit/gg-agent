@@ -1,46 +1,19 @@
-"""嵌套解压编排 + 分卷完整性（D4）。深度与跨层总字节双上限。"""
+"""嵌套解压编排（D4）。深度与跨层总字节双上限。
+
+分卷完整性搬去了 volumes.py——调度器也要用它（点 .003 要归一到
+第一卷），放这儿会循环导入。check_volumes 在这儿仍可导入，旧调用方不用改。
+"""
 
 from __future__ import annotations
 
 import contextlib
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from gg_agent.core.safety import SafetyError, recycle
 from gg_agent.m2_extractor.detect import detect_format
 from gg_agent.m2_extractor.scheduler import Scheduler, UnrarBackend  # noqa: F401
-
-_PART = re.compile(r"^(?P<base>.+)\.part(?P<n>\d+)\.(?P<ext>rar|7z|zip)$", re.I)
-_SPLIT = re.compile(r"^(?P<base>.+\.(?:7z|zip|rar))\.(?P<n>\d{3})$", re.I)
-
-
-@dataclass
-class VolumeReport:
-    base: str
-    present: list[int]
-    missing: list[int]
-
-    @property
-    def complete(self) -> bool:
-        return not self.missing
-
-
-def check_volumes(path: str | Path) -> VolumeReport | None:
-    """分卷完整性：缺卷只报告，不硬解压。非分卷返回 None。"""
-    p = Path(path)
-    m = _PART.match(p.name) or _SPLIT.match(p.name)
-    if not m:
-        return None
-    present = []
-    for sib in p.parent.iterdir():
-        mm = _PART.match(sib.name) or _SPLIT.match(sib.name)
-        if mm and mm.group("base") == m.group("base"):
-            present.append(int(mm.group("n")))
-    present.sort()
-    start = 1  # .001 缺了也要报，不能从现存最小卷算起
-    missing = [n for n in range(start, max(present) + 1) if n not in present]
-    return VolumeReport(m.group("base"), present, missing)
+from gg_agent.m2_extractor.volumes import VolumeReport, check_volumes  # noqa: F401
 
 
 @dataclass
@@ -98,14 +71,24 @@ def extract_nested(
                         "format": r.format,
                     }
                 )
+        consumed: set[Path] = set()
         for f in r.files:
+            if f in consumed or not f.exists():
+                continue
             budget[0] -= f.stat().st_size
             if budget[0] < 0:
                 raise SafetyError("跨层总字节超预算")
-            if detect_format(f) in ("zip", "rar", "rar5", "7z", "tar"):
+            if detect_format(f) in ("zip", "rar", "rar5", "7z", "tar", "iso", "nsis", "cab"):
+                # 图种/自解压的内层格式已经是 zip/7z/rar 了，自动跟进去；
+                # 普通 exe 是 pe，不会被当包再解一层
                 sub = out / (f.stem + "_extracted")
+                volumes = check_volumes(f)
                 one(f, sub, depth + 1)
-                recycle(f, out.parent / ".quarantine")  # 中间包软删
+                # 分卷整套一起退场，不然 .002… 会作为"游戏文件"留在产物里
+                for part in volumes.paths if volumes and volumes.complete else [f]:
+                    consumed.add(part)
+                    if part.exists():
+                        recycle(part, out.parent / ".quarantine")  # 中间包软删
             else:
                 result.files.append(f)
 

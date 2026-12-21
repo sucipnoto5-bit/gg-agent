@@ -1,16 +1,25 @@
 """解压调度器：后端抽象 + 红线6 安全流程。
 
 流程写死：detect → list → 校验清单 → 解到隔离目录 → 核对产物 → 移入目标。
-内置 zip 后端（标准库）保证 CI 可验；7-Zip 外部进程后端在真机上接管
-rar/7z 等格式，密码经临时环境变量传递且不进日志（红线7），待 Windows 真机验。
+内置 zip/tar 后端（标准库）保证 CI 可验；7z 优先走进程内的 py7zr
+（装了才有，密码不用上命令行，见 docs/archive-formats.md 的评估），
+解不了的（BCJ2 等）落到 7-Zip 外部进程；rar 走 unrar。
+
+后端之间必须真能降级，不能只在 list 阶段降级。APK 的重叠条目就是
+list 一切正常、解到一半才抛 BadZipFile（issue #27），当时 extract
+只接 NotImplementedError/RuntimeError，于是整个任务崩掉。现在每个
+后端用自己的隔离目录，失败就换下一个；密码错误和安全拦截不换，
+换后端解决不了这两件事，只会把错误说得更含糊。
 """
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import shutil
 import subprocess
 import tarfile
+import tempfile
 import uuid
 import zipfile
 from dataclasses import dataclass, field
@@ -18,7 +27,8 @@ from pathlib import Path
 from typing import Protocol
 
 from gg_agent.core.safety import SafetyError, validate_archive_entries
-from gg_agent.m2_extractor.detect import detect_format
+from gg_agent.m2_extractor.detect import Detection, probe
+from gg_agent.m2_extractor.volumes import check_volumes, open_archive_stream
 
 
 @dataclass
@@ -37,6 +47,7 @@ class ExtractResult:
     backend: str
     files: list[Path] = field(default_factory=list)
     degraded: str | None = None
+    container: str | None = None  # sfx / jpeg / png…，包藏在哪儿
 
 
 class BackendUnavailable(RuntimeError):
@@ -100,8 +111,9 @@ class TarBackend:
 
     name = "tar-stdlib"
     formats = {"tar", "gzip", "xz", "bzip2"}
+    available = True
 
-    def list(self, archive, password=None):
+    def list(self, archive, password=None, det=None):
         try:
             with tarfile.open(archive) as t:
                 return [
@@ -111,7 +123,7 @@ class TarBackend:
         except tarfile.TarError as e:
             raise BackendUnavailable(f"tar 解析失败: {e}") from e
 
-    def extract(self, archive, dest, password=None):
+    def extract(self, archive, dest, password=None, det=None):
         with tarfile.open(archive) as t:
             for m in t.getmembers():
                 if m.islnk() or m.issym():
@@ -125,7 +137,7 @@ class TarBackend:
                     with open(target, "wb") as out:
                         shutil.copyfileobj(src, out)
 
-    def test(self, archive, password=None):
+    def test(self, archive, password=None, det=None):
         try:
             with tarfile.open(archive) as t:
                 return bool(t.getmembers()) or True
@@ -136,9 +148,14 @@ class TarBackend:
 class ZipBackend:
     name = "zip-stdlib"
     formats = {"zip"}
+    available = True
 
-    def list(self, archive, password=None):
-        with zipfile.ZipFile(archive) as z:
+    def _open(self, archive, det=None):
+        # 图种/自解压/分卷都由流解决：跳过前缀、各卷接起来
+        return open_archive_stream(archive, det.offset if det else 0)
+
+    def list(self, archive, password=None, det=None):
+        with self._open(archive, det) as stream, zipfile.ZipFile(stream) as z:
             enc = guess_encoding([i.filename for i in z.infolist()])
             return [
                 Entry(
@@ -151,9 +168,9 @@ class ZipBackend:
                 for i in z.infolist()
             ]
 
-    def extract(self, archive, dest, password=None):
+    def extract(self, archive, dest, password=None, det=None):
         pwd = password.encode() if password else None
-        with zipfile.ZipFile(archive) as z:
+        with self._open(archive, det) as stream, zipfile.ZipFile(stream) as z:
             enc = guess_encoding([i.filename for i in z.infolist()])
             for i in z.infolist():
                 name = fix_name(i.filename, enc)
@@ -162,25 +179,44 @@ class ZipBackend:
                     target.mkdir(parents=True, exist_ok=True)
                     continue
                 target.parent.mkdir(parents=True, exist_ok=True)
-                with z.open(i, pwd=pwd) as src, open(target, "wb") as out:
-                    shutil.copyfileobj(src, out)
+                try:
+                    with z.open(i, pwd=pwd) as src, open(target, "wb") as out:
+                        shutil.copyfileobj(src, out)
+                except RuntimeError as e:
+                    # "Bad password" / "password required"：换后端也没用，
+                    # 明确告诉上层这是密码问题
+                    if "password" in str(e).lower():
+                        raise PasswordRequired("zip: 密码错误或缺失") from e
+                    raise
 
-    def test(self, archive, password=None):
+    def test(self, archive, password=None, det=None):
         try:
-            with zipfile.ZipFile(archive) as z:
+            with self._open(archive, det) as stream, zipfile.ZipFile(stream) as z:
                 return z.testzip() is None if not password else _zip_test_pwd(z, password)
         except Exception:
             return False
 
 
 class SevenZipBackend:
-    """7z 外部进程。密码只经临时 env 占位说明：7z 实际需 -p，日志必须脱敏。"""
+    """7-Zip 外部进程，格式覆盖最全的那一个。
+
+    图种、自解压、分卷它自己都认（实测 26.06 会报 Offset 和 Split），
+    所以内嵌包不用先切出来。普通 PE 不能给它：它会把 .text/.rdata
+    当条目列出来，这道门在 detect 那边关。
+    """
 
     name = "7zip"
-    formats = {"zip", "rar", "rar5", "7z", "tar", "gzip", "bzip2", "xz", "zstd", "iso", "sfx"}
+    formats = {
+        "zip", "rar", "rar5", "7z", "tar", "gzip", "bzip2", "xz", "zstd",
+        "iso", "nsis", "cab",
+    }  # fmt: skip
 
     def __init__(self, exe: str | None = None):
         self.exe = exe or shutil.which("7z") or shutil.which("7zz") or shutil.which("7z.exe")
+
+    @property
+    def available(self):
+        return bool(self.exe)
 
     def _run(
         self, args: list[str], timeout: int = 600, stdin_text: str | None = None
@@ -212,16 +248,40 @@ class SevenZipBackend:
             f"7z {what} 失败 rc={r.returncode}: {(r.stderr or r.stdout)[-300:]}"
         )
 
-    def list(self, archive, password=None):
+    def _run_bytes(self, args: list[str], timeout: int = 120) -> subprocess.CompletedProcess:
+        if not self.exe:
+            raise BackendUnavailable("7-Zip 未安装")
+        return subprocess.run(
+            [self.exe, *args],
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            env={**os.environ, "LC_ALL": "C.UTF-8"},
+        )
+
+    def read_entry(self, archive, name: str, limit: int, det=None) -> bytes | None:
+        # -so 写到 stdout，不落盘；-spd 关通配符，免得文件名里的 * 展开
+        r = self._run_bytes(["e", "-so", "-spd", "-bso0", "-bse0", str(archive), name])
+        return r.stdout[:limit] if r.returncode == 0 and r.stdout else None
+
+    def list(self, archive, password=None, det=None):
         # -mcp=932 只对 zip 合法，对 7z/rar 直接 E_INVALIDARG（实测），所以不传。
         # 红线偏差（已记录）：7-Zip Windows 版密码提示走控制台 API（CONIN$），
         # stdin 管道喂不进（实测 AES/ZipCrypto 均 Wrong password），密码只能走命令行。
-        # 缓解：进程短生命周期（秒级）、日志已脱敏、未来评估 libarchive/pyzipper 替代。
+        # 缓解：7z 格式优先走进程内的 py7zr，密码不上命令行；落到这里的
+        # 只剩 py7zr 解不了的（BCJ2 等）和没装 py7zr 的环境，进程短命、日志脱敏。
         args = ["l", "-slt", "-y"] + ([f"-p{password}"] if password else []) + [str(archive)]
         r = self._run(args)
         self._check(r, "list")
+        # 条目在 "----------" 之后。前面是包头，分卷时有两段（Split +
+        # 内层包），以前按"跳过第一段"解析，分卷清单里会混进两个幽灵
+        # 条目——压缩包自己也算进了解压预算（实测 split.7z.001）。
+        _, sep, body = r.stdout.partition("\n----------\n")
+        if not sep:
+            return []
         entries, cur = [], {}
-        for line in r.stdout.splitlines():
+        for line in body.splitlines():
             if " = " in line:
                 k, v = line.split(" = ", 1)
                 if k == "Path" and cur:
@@ -240,15 +300,15 @@ class SevenZipBackend:
                 is_dir=e.get("Folder") == "+" or e.get("Attributes", "").startswith("D"),
                 encrypted=e.get("Encrypted") == "+",
             )
-            for e in entries[1:]
+            for e in entries
             if "Path" in e
         ]
 
-    def extract(self, archive, dest, password=None):
+    def extract(self, archive, dest, password=None, det=None):
         args = ["x", "-y", f"-o{dest}"] + ([f"-p{password}"] if password else []) + [str(archive)]
         self._check(self._run(args), "extract")
 
-    def test(self, archive, password=None):
+    def test(self, archive, password=None, det=None):
         if not self.exe:
             return False
         args = ["t"] + ([f"-p{password}"] if password else []) + [str(archive)]
@@ -263,6 +323,34 @@ class UnrarBackend:
 
     def __init__(self, exe: str | None = None):
         self.exe = exe or shutil.which("unrar") or shutil.which("UnRAR.exe")
+
+    @property
+    def available(self):
+        return bool(self.exe)
+
+    def comment(self, archive) -> str | None:
+        """包注释。资源站爱把密码写这儿。"""
+        try:
+            r = self._run(["l", str(archive)])
+        except Exception:
+            return None
+        head, sep, rest = r.stdout.partition("Archive comment:")
+        if not sep:
+            return None
+        text = rest.split("\nArchive:")[0].strip()
+        return text or None
+
+    def read_entry(self, archive, name: str, limit: int, det=None) -> bytes | None:
+        if not self.exe:
+            return None
+        r = subprocess.run(
+            [self.exe, "p", "-inul", str(archive), name],
+            capture_output=True,
+            timeout=120,
+            check=False,
+            stdin=subprocess.DEVNULL,
+        )
+        return r.stdout[:limit] if r.returncode == 0 and r.stdout else None
 
     def _run(self, args, stdin_text: str | None = None):
         if not self.exe:
@@ -282,7 +370,7 @@ class UnrarBackend:
             stdin=None if stdin_text is not None else subprocess.DEVNULL,
         )
 
-    def list(self, archive, password=None):
+    def list(self, archive, password=None, det=None):
         r = self._run(["lt", str(archive)], stdin_text=f"{password}\n" if password else None)
         if r.returncode != 0:
             if "password" in (r.stdout + r.stderr).lower() or r.returncode in (3, 11):
@@ -311,7 +399,7 @@ class UnrarBackend:
             for c in out
         ]
 
-    def extract(self, archive, dest, password=None):
+    def extract(self, archive, dest, password=None, det=None):
         dest.mkdir(parents=True, exist_ok=True)
         r = self._run(
             ["x", "-y", str(archive), str(dest) + "/"],
@@ -322,11 +410,131 @@ class UnrarBackend:
                 raise PasswordRequired("unrar: 密码错误或缺失")
             raise BackendUnavailable(f"unrar extract 失败 rc={r.returncode}")
 
-    def test(self, archive, password=None):
+    def test(self, archive, password=None, det=None):
         if not self.exe:
             return False
         stdin = f"{password}\n" if password else None
         return self._run(["t", str(archive)], stdin_text=stdin).returncode == 0
+
+
+class Py7zrBackend:
+    """py7zr 进程内解 7z。装了才启用，评估见 docs/archive-formats.md。
+
+    它存在的理由就一个：Windows 上 7-Zip 的密码提示走控制台 API，
+    stdin 喂不进去，密码只能上命令行，任务管理器里看得见。进程内解
+    没这回事。代价是慢约一倍（128MB 加密包实测 4.4s 对 2.1s），而且
+    BCJ2 滤镜它不支持——那种包会抛 UnsupportedCompressionMethodError，
+    调度器接着落到 7-Zip，不用在这里预判。
+
+    安全上不信它自己的防护：清单照样过 validate_archive_entries，
+    产物照样核对链接和字节预算。它自带的路径清洗只是第二道。
+    """
+
+    name = "py7zr"
+    formats = {"7z"}
+
+    @property
+    def available(self):
+        return importlib.util.find_spec("py7zr") is not None
+
+    def _open(self, archive, password, det):
+        import lzma
+
+        import py7zr
+        from py7zr.exceptions import PasswordRequired as Py7zrPasswordRequired
+
+        stream = open_archive_stream(archive, det.offset if det else 0)
+        try:
+            return stream, py7zr.SevenZipFile(stream, "r", password=password or None)
+        except Py7zrPasswordRequired as e:
+            stream.close()
+            raise PasswordRequired("7z 文件名加密，需要密码") from e
+        except lzma.LZMAError as e:
+            stream.close()
+            # 文件名加密时密码错，头解出来是垃圾，py7zr 只会说 LZMA 坏了
+            if password:
+                raise PasswordRequired("7z: 密码错误，或包已损坏") from e
+            raise
+
+    def list(self, archive, password=None, det=None):
+        stream, z = self._open(archive, password, det)
+        with stream, z:
+            encrypted = z.needs_password()
+            return [
+                Entry(
+                    f.filename,
+                    f.uncompressed or 0,
+                    is_link=bool(f.is_symlink),
+                    is_dir=bool(f.is_directory),
+                    encrypted=encrypted and not f.is_directory,
+                )
+                for f in z.list()
+            ]
+
+    def extract(self, archive, dest, password=None, det=None):
+        import lzma
+
+        from py7zr.exceptions import PasswordRequired as Py7zrPasswordRequired
+        from py7zr.exceptions import UnsupportedCompressionMethodError
+
+        stream, z = self._open(archive, password, det)
+        with stream, z:
+            try:
+                z.extractall(dest)
+            except UnsupportedCompressionMethodError as e:
+                # 原始消息里带着滤镜链和加密盐，又长又没用，换成人话
+                raise BackendUnavailable(
+                    "py7zr 不支持这个包的压缩滤镜（多半是 BCJ2），交给 7-Zip"
+                ) from e
+            except Py7zrPasswordRequired as e:
+                raise PasswordRequired("7z: 需要密码") from e
+            except lzma.LZMAError as e:
+                if z.needs_password():
+                    raise PasswordRequired("7z: 密码错误，或包已损坏") from e
+                raise
+
+    def read_entry(self, archive, name: str, limit: int, det=None) -> bytes | None:
+        stream, z = self._open(archive, None, det)
+        with stream, z, tempfile.TemporaryDirectory() as tmp:
+            if z.needs_password():
+                return None
+            z.extract(tmp, targets=[name])
+            got = Path(tmp) / name
+            return got.read_bytes()[:limit] if got.is_file() else None
+
+    def test(self, archive, password=None, det=None):
+        try:
+            stream, z = self._open(archive, password, det)
+            with stream, z:
+                return z.testzip() is None
+        except Exception:
+            return False
+
+
+_DEGRADED = {
+    "xp3": "GARbro 无可调 CLI（spike-1 结论），xp3 待自研薄解析",
+    "pe": "这是普通可执行文件，里面没有压缩包。如果它是游戏本体，直接部署它所在的目录",
+    "bin": (
+        "BIN/CUE 光盘镜像。7-Zip 读不了原始扇区，扇区剥离还没做"
+        "（评估见 docs/archive-formats.md），先挂载虚拟光驱或转成 ISO 再来"
+    ),
+}
+
+
+def _degraded_for(det: Detection) -> str | None:
+    if det.format in _DEGRADED:
+        return _DEGRADED[det.format]
+    if det.format == "inno":
+        return (
+            f"Inno Setup 安装包（{det.detail or '版本不明'}）。7-Zip 解不了它，"
+            "innoextract 只支持到 6.0.5（2020 年），新包照样解不开，"
+            "所以还没接后端。暂时请手动运行安装包，再把装好的目录加进游戏库"
+        )
+    if det.format == "unknown":
+        if det.container:
+            return "看起来就是一张图片，后面没拼压缩包（扫过内嵌签名，都没过结构校验）"
+        return "未知格式，报告用户不硬猜"
+    return None
 
 
 class Scheduler:
@@ -334,16 +542,87 @@ class Scheduler:
         self.backends = (
             backends
             if backends is not None
-            else [ZipBackend(), TarBackend(), UnrarBackend(), SevenZipBackend()]
+            else [ZipBackend(), TarBackend(), Py7zrBackend(), UnrarBackend(), SevenZipBackend()]
         )
         self.max_total_bytes = max_total_bytes
 
-    def backend_for(self, fmt: str):
-        c = self.candidates(fmt)
+    def backend_for(self, fmt: str, archive: Path | None = None):
+        c = self.candidates(fmt, archive)
         return c[0] if c else None
 
-    def candidates(self, fmt: str):
-        return [b for b in self.backends if fmt in b.formats and getattr(b, "exe", True)]
+    def candidates(self, fmt: str, archive: Path | None = None):
+        out = [b for b in self.backends if fmt in b.formats and getattr(b, "available", True)]
+        if fmt == "zip" and archive is not None and archive.suffix.lower() == ".apk":
+            # APK 的 zipalign 填充会让标准库在解到一半时报重叠条目（#27）。
+            # 降级链本来也能救，但白解半个包没意义，7-Zip 直接排前面。
+            # 后缀在这儿只影响顺序，不影响格式判定，所以不算信任后缀。
+            out.sort(key=lambda b: b.name != "7zip")
+        return out
+
+    def _resolve(self, archive: Path) -> tuple[Path, Detection, object, str | None]:
+        """分卷先归一到第一卷再探测。
+
+        用户点 .003 是常事，那一卷的头是数据中间，探测只会说 unknown。
+        缺卷直接降级说明缺哪几卷，不拿残包去试后端。
+        """
+        vol = check_volumes(archive)
+        if vol and not vol.complete:
+            return (
+                archive,
+                Detection("unknown"),
+                vol,
+                (
+                    f"分卷不完整：{vol.base} 缺第 {vol.missing} 卷"
+                    f"（现有 {vol.present}）。补齐了再解，残包解出来也是坏的"
+                ),
+            )
+        if vol and vol.first is not None:
+            archive = vol.first
+        return archive, probe(archive), vol, None
+
+    def comment_and_readmes(self, archive, det, wanted, limit, decode) -> list[tuple[str, str]]:
+        """给密码抽取用：包注释 + 包里没加密的小说明文件。
+
+        只列一次清单，只读名字像说明的小 txt。任何失败都回已拿到的部分。
+        """
+        out: list[tuple[str, str]] = []
+        for backend in self.candidates(det.format, archive):
+            comment = getattr(backend, "comment", None)
+            if comment:
+                try:
+                    if text := comment(archive):
+                        out.append(("rar-comment", text))
+                except Exception:
+                    pass
+            read = getattr(backend, "read_entry", None)
+            if not read:
+                continue
+            try:
+                entries = backend.list(archive, None, det)
+            except Exception:
+                continue  # 文件名加密之类，清单都读不了就没什么可找的
+            for e in entries:
+                if len(out) >= 8:
+                    break
+                if e.is_dir or e.encrypted or e.is_link or not wanted(e.name, e.size):
+                    continue
+                try:
+                    raw = read(archive, e.name, limit, det)
+                except Exception:
+                    raw = None
+                if raw:
+                    out.append((f"inner:{e.name}", decode(raw)))
+            if out:
+                break
+        return out
+
+    def test_password(self, archive: str | Path, password: str | None) -> bool:
+        """拿一个候选密码试包。图种/分卷的偏移和归一都在这儿处理好，
+        调用方不用知道包长什么样。"""
+        archive, det, _vol, error = self._resolve(Path(archive))
+        if error or _degraded_for(det):
+            return False
+        return any(b.test(archive, password, det) for b in self.candidates(det.format, archive))
 
     def inspect(self, archive: str | Path, password: str | None = None) -> dict:
         """解压计划用的只读检查：格式/后端/清单/是否加密/安全拦截原因。
@@ -353,9 +632,15 @@ class Scheduler:
         让用户在点执行前就看见会被拦、为什么被拦。
         """
         archive = Path(archive)
-        fmt = detect_format(archive)
+        archive, det, vol, volume_error = self._resolve(archive)
+        fmt = det.format
         base = {
             "format": fmt,
+            "container": det.container,
+            "offset": det.offset,
+            "detail": det.detail,
+            "resolved_archive": str(archive),
+            "suspect_truncated": bool(vol and vol.suspect_truncated),
             "backend": None,
             "entries": [],
             "total_bytes": 0,
@@ -365,14 +650,11 @@ class Scheduler:
             "degraded": None,
             "safety_error": None,
         }
-        if fmt == "unknown":
-            return {**base, "degraded": "未知格式，报告用户不硬猜"}
-        if fmt == "xp3":
-            return {
-                **base,
-                "degraded": "GARbro 无可调 CLI（spike-1 结论），xp3 待自研薄解析",
-            }
-        cands = self.candidates(fmt)
+        if volume_error:
+            return {**base, "degraded": volume_error}
+        if degraded := _degraded_for(det):
+            return {**base, "degraded": degraded}
+        cands = self.candidates(fmt, archive)
         if not cands:
             return {
                 **base,
@@ -381,7 +663,7 @@ class Scheduler:
         errors = []
         for cand in cands:
             try:
-                entries = cand.list(archive, password)
+                entries = cand.list(archive, password, det)
             except PasswordRequired:
                 # 头部加密（-mhe=on）时清单本身就读不了，这不是后端坏了
                 return {
@@ -421,7 +703,24 @@ class Scheduler:
                 "needs_password": encrypted and not password,
                 "safety_error": safety_error,
             }
-        return {**base, "degraded": "；".join(errors)}
+        return {**base, "degraded": self._explain(errors, vol)}
+
+    @staticmethod
+    def _explain(errors: list[str], vol) -> str:
+        text = "；".join(errors)
+        if vol and vol.suspect_truncated:
+            # 编号中间没缺，但每卷一样大。正常的最后一卷更小，
+            # 所以多半是尾巴还没下完——这话得说在后端报错前面。
+            return (
+                f"分卷编号没缺，但 {len(vol.present)} 卷一样大，最后一卷多半还没下完"
+                f"（正常的最后一卷更小）。后端报的是：{text}"
+            )
+        if "Overlapped entries" in text:
+            return (
+                "这个包的条目区间互相重叠（APK 的 zipalign 填充就长这样），"
+                f"Python 标准库会当 zip bomb 拒掉，装上 7-Zip 就能解。后端报的是：{text}"
+            )
+        return text
 
     def extract(
         self,
@@ -431,67 +730,61 @@ class Scheduler:
         budget: int | None = None,
     ) -> ExtractResult:
         archive, dest = Path(archive), Path(dest)
-        fmt = detect_format(archive)
-        if fmt == "unknown":
-            return ExtractResult(archive, fmt, "none", degraded="未知格式，报告用户不硬猜")
-        if fmt == "xp3":
-            return ExtractResult(
-                archive, fmt, "none", degraded="GARbro 无可调 CLI（spike-1 结论），xp3 待自研薄解析"
-            )
-        cands = self.candidates(fmt)
+        archive, det, vol, volume_error = self._resolve(archive)
+        fmt = det.format
+        if volume_error:
+            return ExtractResult(archive, fmt, "none", degraded=volume_error)
+        if degraded := _degraded_for(det):
+            return ExtractResult(archive, fmt, "none", degraded=degraded, container=det.container)
+        cands = self.candidates(fmt, archive)
         if not cands:
             return ExtractResult(
                 archive, fmt, "none", degraded=f"{fmt} 无可用后端（7-Zip/unrar 未装？见平台矩阵）"
             )
-        backend, entries, errors = None, None, []
-        for cand in cands:  # AES zip 标准库开不了，要能落到 7z（实测）
-            try:
-                entries = cand.list(archive, password)
-                backend = cand
-                break
-            except PasswordRequired:
-                raise
-            except Exception as e:
-                errors.append(f"{cand.name}: {type(e).__name__} {e}")
-        if backend is None:
-            return ExtractResult(archive, fmt, "none", degraded="；".join(errors))
-        validate_archive_entries(
-            [(e.name, e.size, e.is_link) for e in entries if not e.is_dir],
-            max_total_bytes=budget or self.max_total_bytes,
-        )
+        limit = budget or self.max_total_bytes
         staging = dest.parent / f".staging-{uuid.uuid4().hex[:8]}"
         staging.mkdir(parents=True)
+        errors: list[str] = []
         try:
-            try:
-                backend.extract(archive, staging, password)
-            except (NotImplementedError, RuntimeError) as e:
-                if isinstance(e, (PasswordRequired, SafetyError)):
-                    raise
-                nxt = [b for b in cands if b is not backend]
-                if not nxt:
-                    raise
-                backend = nxt[0]
-                backend.extract(archive, staging, password)
-            # 核对产物：不许有链接、不许超出清单字节预算
-            total = 0
-            files = []
-            for p in staging.rglob("*"):
-                if p.is_symlink():
-                    raise SafetyError(f"产物含链接: {p}")
-                if p.is_file():
-                    total += p.stat().st_size
-                    files.append(p)
-            if total > (budget or self.max_total_bytes):
-                raise SafetyError("产物总大小超预算")
-            dest.mkdir(parents=True, exist_ok=True)
-            moved = []
-            for p in files:
-                rel = p.relative_to(staging)
-                target = dest / rel
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(p), str(target))
-                moved.append(target)
-            return ExtractResult(archive, fmt, backend.name, moved)
+            for backend in cands:
+                # 每个后端一块干净的隔离目录：上一个解到一半崩了
+                # （APK 重叠、BCJ2），残留不能混进下一个的产物核对
+                attempt = staging / backend.name
+                attempt.mkdir()
+                try:
+                    entries = backend.list(archive, password, det)
+                    validate_archive_entries(
+                        [(e.name, e.size, e.is_link) for e in entries if not e.is_dir],
+                        max_total_bytes=limit,
+                    )
+                    backend.extract(archive, attempt, password, det)
+                except (PasswordRequired, SafetyError):
+                    raise  # 换后端解决不了，见模块 docstring
+                except Exception as e:
+                    errors.append(f"{backend.name}: {type(e).__name__} {e}")
+                    continue
+                # 核对产物：不许有链接、不许超出清单字节预算。
+                # 重叠条目那种"多条目共享一份数据"的包，清单总大小
+                # 已经把重复的都算进去了，所以预算这道门仍然管用。
+                total = 0
+                files = []
+                for p in attempt.rglob("*"):
+                    if p.is_symlink():
+                        raise SafetyError(f"产物含链接: {p}")
+                    if p.is_file():
+                        total += p.stat().st_size
+                        files.append(p)
+                if total > limit:
+                    raise SafetyError("产物总大小超预算")
+                dest.mkdir(parents=True, exist_ok=True)
+                moved = []
+                for p in files:
+                    target = dest / p.relative_to(attempt)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(p), str(target))
+                    moved.append(target)
+                return ExtractResult(archive, fmt, backend.name, moved, container=det.container)
+            return ExtractResult(archive, fmt, "none", degraded=self._explain(errors, vol))
         finally:
             if staging.exists():
                 # 隔离目录残留移入隔离区而非真删（红线1）

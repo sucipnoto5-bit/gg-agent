@@ -14,7 +14,9 @@ def fx(tmp_path_factory):
 def test_detect_disguised_and_formats(fx):
     assert detect_format(fx["disguised"]) == "zip"  # .jpg 后缀不信任
     assert detect_format(fx["volume"]) == "rar5"
-    assert detect_format(fx["sfx"]) == "sfx"
+    # 自解压报内层格式；以前 MZ 一律算 sfx，普通 exe 会被 7-Zip 解成节数据
+    assert detect_format(fx["sfx"]) == "zip"
+    assert detect_format(fx["plain_exe"]) == "pe"
     assert detect_format(fx["unknown"]) == "unknown"
 
 
