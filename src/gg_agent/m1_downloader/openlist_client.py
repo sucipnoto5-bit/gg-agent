@@ -36,12 +36,77 @@ def _safe_dest_name(name: str) -> str:
     return plan_names([base]).mapping[base]
 
 
+# 上游失效形态（布奇博士 2026-12-21 联网核验 OpenList 官方 FAQ/驱动文档/
+# issue 后归纳）：这些错误长得像「网络异常」，但用户能做的事完全不同——
+# 重新登录、等限流、换驱动、去 OpenList 里重登网盘。分类后 GUI 才能给对提示，
+# 而不是统一报一句看不懂的英文。
+_ERROR_KINDS: list[tuple[str, tuple[str, ...], str]] = [
+    (
+        "login_locked",
+        ("too many unsuccessful sign-in",),
+        "OpenList 登录已被锁定（连续输错密码），重启 OpenList 后再试",
+    ),
+    (
+        "auth_expired",
+        ("token is expired", "token is invalidated", "invalid token"),
+        "OpenList 登录已过期（默认 48 小时），请重新登录或刷新 token",
+    ),
+    (
+        "rate_limited",
+        ("too many requests",),
+        "OpenList/网盘限流中（请求太密），稍等一会儿再试，别连点刷新",
+    ),
+    (
+        "drive_invalid",
+        ("forbiddendrivenotvalid", "not valid driver"),
+        "OpenList 里的这个存储驱动已失效/被上游废弃，去 OpenList 里换新驱动重新挂载",
+    ),
+    (
+        "credential_expired",
+        ("securitytokenexpired", "invalidaccesskeyid"),
+        "网盘临时凭证已过期，去 OpenList 里重新登录该网盘账号后再试",
+    ),
+]
+
+
+def classify_error(code: int, message: str) -> tuple[str, str]:
+    """把上游 (code, message) 分成 (kind, 给用户看的中文提示)。
+
+    认不出的如实归 unknown、提示为空——不猜、不把真错误包装成假结论。
+    """
+    text = (message or "").lower()
+    for kind, needles, hint in _ERROR_KINDS:
+        if any(n in text for n in needles):
+            return kind, hint
+    if code == 401:
+        return "auth_expired", "OpenList 登录已过期或 token 无效，请重新登录"
+    if code == 429:
+        return "rate_limited", "OpenList/网盘限流中（请求太密），稍等一会儿再试"
+    return "unknown", ""
+
+
 class OpenListError(RuntimeError):
-    """OpenList API 错误（如实透传渠道侧信息，不吞不瞒）。"""
+    """OpenList API 错误（如实透传渠道侧信息，不吞不瞒）。
+
+    kind 是给 GUI 分流提示用的分类（见 classify_error），message 保留
+    上游原文并在认得出时附中文提示。
+    """
 
     def __init__(self, code: int, message: str):
-        super().__init__(message)
+        self.kind, hint = classify_error(code, message)
+        super().__init__(f"{message}（{hint}）" if hint else message)
         self.code = code
+
+
+def _http_error(e: urllib.error.HTTPError, what: str) -> OpenListError:
+    """HTTP 层错误也尽量读出上游 JSON message，别只剩一个状态码。"""
+    message = ""
+    try:
+        d = json.loads(e.read().decode("utf-8", "replace"))
+        message = str(d.get("message") or "")
+    except Exception:
+        message = ""
+    return OpenListError(e.code, message or f"{what}: HTTP {e.code}")
 
 
 def login(base_url: str, username: str, password: str) -> str:
@@ -55,7 +120,7 @@ def login(base_url: str, username: str, password: str) -> str:
         with urllib.request.urlopen(req, timeout=30) as r:
             d = json.load(r)
     except urllib.error.HTTPError as e:
-        raise OpenListError(e.code, f"OpenList 登录失败: HTTP {e.code}") from e
+        raise _http_error(e, "OpenList 登录失败") from e
     if d.get("code") != 200:
         raise OpenListError(d.get("code", 500), d.get("message", "登录失败"))
     return d["data"]["token"]
@@ -82,7 +147,7 @@ class OpenListClient:
             with urllib.request.urlopen(req, timeout=60) as r:
                 d = json.load(r)
         except urllib.error.HTTPError as e:
-            raise OpenListError(e.code, f"OpenList {api_path}: HTTP {e.code}") from e
+            raise _http_error(e, f"OpenList {api_path}") from e
         if d.get("code") != 200:
             raise OpenListError(d.get("code", 500), d.get("message", "未知错误"))
         return d.get("data") or {}
@@ -115,4 +180,16 @@ class OpenListClient:
         dest = (dest_dir / _safe_dest_name(name)).resolve()
         if dest.parent != dest_dir:  # 净化后的兜底门，理论上到不了这
             raise OpenListError(500, f"文件名净化后仍越出下载区：{name!r}")
-        return direct_download(raw_url, dest, on_progress=on_progress)
+        try:
+            return direct_download(raw_url, dest, on_progress=on_progress)
+        except urllib.error.HTTPError as e:
+            if e.code not in (401, 403):
+                raise
+            # raw_url 是带临时签名的直链，长任务/排队后可能已过期
+            # （上游实测 SecurityTokenExpired 形态）。重新 fs/get 拿新
+            # 直链重试一次；.part 续传在 direct_download 里，已下部分不丢。
+            # 只重试一次：新直链还 401/403 多半是凭证真失效，如实抛给用户。
+            fresh = self.raw_url(src_path)
+            if fresh == raw_url:
+                raise
+            return direct_download(fresh, dest, on_progress=on_progress)

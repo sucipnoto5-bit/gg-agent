@@ -177,3 +177,64 @@ def test_sidecar_list_honors_path_query(tmp_path):
     finally:
         srv.shutdown()
         upstream.shutdown()
+
+
+def test_error_kinds_classified():
+    """上游失效形态要分流：过期/限流/驱动废弃/凭证过期/锁定各有中文提示。"""
+    from gg_agent.m1_downloader.openlist_client import classify_error
+
+    assert classify_error(401, "Token is expired")[0] == "auth_expired"
+    assert classify_error(401, "token is invalidated")[0] == "auth_expired"
+    assert classify_error(429, "Too Many Requests")[0] == "rate_limited"
+    assert classify_error(500, "ForbiddenDriveNotValid: not valid driverId")[0] == "drive_invalid"
+    assert classify_error(403, "SecurityTokenExpired")[0] == "credential_expired"
+    assert classify_error(403, "InvalidAccessKeyId")[0] == "credential_expired"
+    assert classify_error(403, "Too many unsuccessful sign-in attempts")[0] == "login_locked"
+    kind, hint = classify_error(500, "record not found")
+    assert kind == "unknown" and hint == ""
+    err = OpenListError(401, "Token is expired")
+    assert err.kind == "auth_expired" and "重新登录" in str(err)
+
+
+def test_download_refreshes_expired_raw_url_once(tmp_path):
+    """直链签名过期（403）时重新 fs/get 拿新直链重试一次，只重试一次。"""
+    import urllib.error
+
+    import gg_agent.m1_downloader.openlist_client as oc
+
+    svc = FakeOpenList()
+    server = svc(0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        client = OpenListClient(base, TOKEN)
+        real_get = client.get
+        gets = {"n": 0}
+
+        def get_with_stale_first(p):
+            gets["n"] += 1
+            info = real_get(p)
+            if gets["n"] == 1:  # 第一次的直链是排队时拿的旧签名
+                info = {**info, "raw_url": f"{base}/p/stale-signature"}
+            return info
+
+        client.get = get_with_stale_first
+        real_dl = oc.direct_download
+        seen = []
+
+        def stub_dl(url, dest, on_progress=None):
+            seen.append(url)
+            if url.endswith("/p/stale-signature"):
+                raise urllib.error.HTTPError(url, 403, "Forbidden", None, None)
+            return real_dl(url, dest, on_progress=on_progress)
+
+        oc.direct_download = stub_dl
+        try:
+            dest = client.download("/local/游戏/game.exe", tmp_path)
+        finally:
+            oc.direct_download = real_dl
+        assert dest.read_bytes() == b"hello!"
+        assert gets["n"] == 2  # 刷新了一次 fs/get
+        assert len(seen) == 2 and seen[0].endswith("/p/stale-signature")
+    finally:
+        server.shutdown()
