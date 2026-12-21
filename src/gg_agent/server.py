@@ -66,6 +66,7 @@ from gg_agent.m2_extractor.volumes import apply_volume_repair, plan_volume_repai
 from gg_agent.m3_translator.find_cn import parse_share_text, search_localization
 from gg_agent.m3_translator.realtime import build_luna_config, detect_engine
 from gg_agent.m5_library.library import junk_candidates, scan_library, storage_report
+from gg_agent.m5_library.prelaunch import prelaunch_check
 from gg_agent.m5_library.uninstall import UninstallGate, build_uninstall_plan
 
 ZONES = ("downloads", "extracted", "games", "backups")
@@ -521,6 +522,27 @@ class SidecarApp:
                 raise ApiError(409, "deploy_conflict", str(e)) from e
         publish_event("library", {"stage": "deployed", "game": name.strip()})
         return {"path": self.rel(result["path"]), "operation_id": result["operation_id"]}
+
+    def prelaunch(self, body: dict) -> dict:
+        """启动前体检：只读，games 和 extracted 都能查（部署前预演也算数）。"""
+        game = self.zone_path(body.get("game"), ("games", "extracted"), field="game", kind="dir")
+        exe = body.get("exe")
+        target = body.get("target_path")
+        if exe is not None and (not isinstance(exe, str) or "\x00" in exe or len(exe) > 512):
+            raise _bad("invalid_exe", "exe 是游戏目录内的相对路径字符串")
+        if target is not None and (
+            not isinstance(target, str)
+            or not target.strip()
+            or "\x00" in target
+            or len(target) > 1024
+        ):
+            raise _bad("invalid_target_path", "target_path 是打算部署到的路径字符串")
+        report = prelaunch_check(game, exe=exe or None, target_path=target)
+        # API 认四区相对路径；checked_path 保留原样，因为体检结论就是
+        # 冲着那条真实路径说的（中文段、长度都得看得见）。
+        report["game"] = self.rel(game)
+        report["game_dir"] = self.rel(game)
+        return report
 
     # -- 解压 ---------------------------------------------------------------
     def extract_plan(self, body: dict) -> dict:
@@ -1216,6 +1238,7 @@ def make_server(
                     ("GET", "/api/library/storage"): lambda: (200, app.storage()),
                     ("GET", "/api/library/junk"): lambda: (200, {"junk": app.junk()}),
                     ("POST", "/api/library/deploy"): lambda: (200, app.deploy(body)),
+                    ("POST", "/api/library/prelaunch"): lambda: (200, app.prelaunch(body)),
                     ("POST", "/api/extract/plan"): lambda: (200, app.extract_plan(body)),
                     ("POST", "/api/extract/jobs"): lambda: (202, {"job": app.extract_job(body)}),
                     ("GET", "/api/passwords"): lambda: (200, app.passwords()),

@@ -771,6 +771,78 @@ function TranslatePage({ refreshKey }: any) {
   );
 }
 
+const SEVERITY_LABEL: Record<string, string> = {
+  error: "硬伤",
+  warning: "警告",
+  info: "提示",
+  ok: "没事",
+};
+
+function PrelaunchPanel({ report, onClose }: any) {
+  // 硬伤和警告排前面，没事的折起来——体检是来找问题的，不是来表扬的。
+  const order = ["error", "warning", "info"];
+  const shown = report.checks.filter((c: any) => c.severity !== "ok");
+  shown.sort((a: any, b: any) => order.indexOf(a.severity) - order.indexOf(b.severity));
+  const fine = report.checks.filter((c: any) => c.severity === "ok");
+  return (
+    <div className="plan">
+      <h3>
+        启动前体检：{report.game}
+        {report.main_exe && (
+          <span className="muted">
+            {" "}· {report.main_exe}
+            {report.bits ? ` · ${report.bits} 位` : ""} · {report.engine}
+          </span>
+        )}
+      </h3>
+      <p className={report.blockers.length ? "error" : report.counts.warning ? "warn-text" : "ok"}>
+        {report.summary}
+      </p>
+      <p className="muted mono">{report.checked_path}（只读检查，没动任何文件）</p>
+      {shown.length > 0 && (
+        <ul className="jobs">
+          {shown.map((c: any) => (
+            <li key={c.id}>
+              <span className={`badge ${c.severity === "error" ? "failed" : c.severity === "warning" ? "running" : ""}`}>
+                {SEVERITY_LABEL[c.severity]}
+              </span>{" "}
+              <strong>{c.title}</strong>
+              {!c.verified && <span className="muted">（这台机器上查不了）</span>}
+              <div>{c.message}</div>
+              {c.suggestion && <div className="muted">怎么办：{c.suggestion}</div>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {fine.length > 0 && (
+        <details>
+          <summary>没事的 {fine.length} 项</summary>
+          <ul className="jobs">
+            {fine.map((c: any) => (
+              <li key={c.id}>
+                <span className="ok">✓</span> <strong>{c.title}</strong>
+                <div className="muted">{c.message}</div>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      <details>
+        <summary>体检看不到、要真机确认的 {report.manual_checks.length} 项</summary>
+        <ul className="jobs">
+          {report.manual_checks.map((m: any) => (
+            <li key={m.title}>
+              <strong>{m.title}</strong>
+              <div className="muted">{m.detail}</div>
+            </li>
+          ))}
+        </ul>
+      </details>
+      <button className="ghost" onClick={onClose}>关闭体检</button>
+    </div>
+  );
+}
+
 function LibraryPage({ refreshKey }: any) {
   const [games, setGames] = useState<any[]>([]);
   const [storage, setStorage] = useState<any>(null);
@@ -781,6 +853,7 @@ function LibraryPage({ refreshKey }: any) {
   const [cleanup, setCleanup] = useState<any>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [uninstall, setUninstall] = useState<any>(null);
+  const [prelaunch, setPrelaunch] = useState<any>(null);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [localRefresh, setLocalRefresh] = useState(0);
@@ -835,6 +908,9 @@ function LibraryPage({ refreshKey }: any) {
                   <td>{formatBytes(g.size_bytes)}</td>
                   <td className="mono">{g.save_path ?? "—"}</td>
                   <td>
+                    <button disabled={!g.exists} onClick={() => run(async () => setPrelaunch(await api.prelaunch(g.path)))}>
+                      启动前体检
+                    </button>{" "}
                     <button disabled={!g.exists} onClick={() => run(async () => setUninstall(await api.uninstallPlan(g.path)))}>
                       卸载…
                     </button>
@@ -846,6 +922,7 @@ function LibraryPage({ refreshKey }: any) {
         ) : (
           <p className="muted">还没登记游戏。解压时填「部署为游戏名」，或把游戏放进 games 区后扫描。</p>
         )}
+        {prelaunch && <PrelaunchPanel report={prelaunch} onClose={() => setPrelaunch(null)} />}
         {uninstall && (
           <div className="plan">
             <h3>卸载计划：{uninstall.game}</h3>
