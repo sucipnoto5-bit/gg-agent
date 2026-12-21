@@ -1,13 +1,150 @@
-// Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
+// Tauri shell：spawn Python 侧车，把地址和 token 交给前端，退出时收掉子进程。
+//
+// ⚠️ 待 Windows 真机：这份代码在没有 Rust 工具链的 Linux 机器上写的，
+// 没 cargo check 过，更没真机跑过。Python 半边（GG_AGENT_EMIT_TOKEN=1
+// 从 stdout 报端口+token）有真进程测试覆盖（tests/test_sidecar_api.py），
+// Rust 半边请真机第一跑时重点看：spawn 命令、读 stdout 三行、退出收进程。
+//
+// 侧车怎么找，按优先级：
+//   1. GG_AGENT_SIDECAR_EXE：打包后的侧车可执行文件（PyInstaller/externalBin 还没做）
+//   2. GG_AGENT_PYTHON 或 PATH 里的 python，跑 -m gg_agent.server；
+//      仓库开发时再给 GG_AGENT_SRC=<repo>/src，我们会拼进 PYTHONPATH
+// 工作区走 GG_AGENT_WORKSPACE，不给就用 Python 侧默认（~/GG-Agent）。
+
+use std::io::{BufRead, BufReader};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use tauri::Manager;
+
+#[derive(Clone, serde::Serialize)]
+struct SidecarInfo {
+    base_url: String,
+    token: String,
+}
+
+struct SidecarState {
+    info: Result<SidecarInfo, String>,
+    child: Mutex<Option<Child>>,
+}
+
+fn sidecar_command() -> Command {
+    let mut cmd = if let Ok(exe) = std::env::var("GG_AGENT_SIDECAR_EXE") {
+        Command::new(exe)
+    } else {
+        let python = std::env::var("GG_AGENT_PYTHON").unwrap_or_else(|_| "python".into());
+        let mut c = Command::new(python);
+        c.args(["-m", "gg_agent.server"]);
+        if let Ok(src) = std::env::var("GG_AGENT_SRC") {
+            let sep = if cfg!(windows) { ";" } else { ":" };
+            let path = match std::env::var("PYTHONPATH") {
+                Ok(old) if !old.is_empty() => format!("{src}{sep}{old}"),
+                _ => src,
+            };
+            c.env("PYTHONPATH", path);
+        }
+        c
+    };
+    // token 只经这根父子管道传，不进命令行（进程列表看得见）、不落盘。
+    cmd.env("GG_AGENT_EMIT_TOKEN", "1")
+        .env("PYTHONIOENCODING", "utf-8")
+        .env_remove("GG_AGENT_TOKEN") // 每次启动现生成，不复用环境里的
+        .env_remove("GG_AGENT_PORT") // 随机端口，避免和开发侧车撞
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW：别弹黑框
+    }
+    cmd
+}
+
+fn spawn_sidecar() -> (Result<SidecarInfo, String>, Option<Child>) {
+    let mut child = match sidecar_command().spawn() {
+        Ok(c) => c,
+        Err(e) => return (Err(format!("侧车 spawn 失败：{e}（python 在 PATH 里吗？）")), None),
+    };
+    let Some(stdout) = child.stdout.take() else {
+        return (Err("侧车 stdout 管道没拿到".into()), Some(child));
+    };
+    // 读启动三行要有超时：侧车卡住不能把 GUI 启动也卡死。
+    let (tx, rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            match line {
+                Ok(l) => {
+                    if tx.send(l).is_err() {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    let (mut port, mut token) = (None::<String>, None::<String>);
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while (port.is_none() || token.is_none()) && std::time::Instant::now() < deadline {
+        let Ok(line) = rx.recv_timeout(Duration::from_millis(500)) else {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                return (Err("侧车启动后立刻退出了，看 stderr".into()), Some(child));
+            }
+            continue;
+        };
+        if let Some(v) = line.strip_prefix("GG_AGENT_PORT=") {
+            port = Some(v.trim().to_string());
+        } else if let Some(v) = line.strip_prefix("GG_AGENT_TOKEN=") {
+            token = Some(v.trim().to_string());
+        }
+    }
+    match (port, token) {
+        (Some(port), Some(token)) => (
+            Ok(SidecarInfo {
+                base_url: format!("http://127.0.0.1:{port}"),
+                token,
+            }),
+            Some(child),
+        ),
+        _ => (Err("等侧车报端口/token 超时（15s）".into()), Some(child)),
+    }
+}
+
+/// 前端启动时调一次。侧车没起来就把原因原样给 UI，不假装连上了。
 #[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
+fn sidecar_info(state: tauri::State<'_, SidecarState>) -> Result<SidecarInfo, String> {
+    state.info.clone()
 }
 
 fn main() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
-        .invoke_handler(tauri::generate_handler![greet])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .setup(|app| {
+            let (info, child) = spawn_sidecar();
+            if let Err(e) = &info {
+                eprintln!("gg-agent: {e}");
+            }
+            app.manage(SidecarState {
+                info,
+                child: Mutex::new(child),
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![sidecar_info])
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+    app.run(|handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            if let Some(state) = handle.try_state::<SidecarState>() {
+                if let Ok(mut child) = state.child.lock() {
+                    if let Some(mut c) = child.take() {
+                        let _ = c.kill();
+                        let _ = c.wait();
+                    }
+                }
+            }
+        }
+    });
 }
