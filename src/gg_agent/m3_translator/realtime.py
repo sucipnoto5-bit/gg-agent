@@ -52,11 +52,43 @@ LUNA_HOOK_TEMPLATE = {
 def build_luna_config(
     engine: str, *, ollama_model: str = "qwen2.5:7b", ollama_host: str = "http://127.0.0.1:11434"
 ) -> dict:
-    """生成 LunaTranslator 配置模板：HOOK 策略 + Ollama 翻译后端。"""
+    """生成 LunaTranslator 真实格式的配置片段（对齐上游 chatgpt-3rd-party schema）。
+
+    返回值里：
+    - fanyi_entry：并入 Luna 的 config.json → globalconfig["fanyi"]
+    - translatorsetting_entry：并入 Luna 的 translatorsetting.json
+    - hook/launch 是 GG-Agent 自用元数据，不写进 Luna 配置
+
+    字段名逐一对齐上游 files/defaultconfig/translatorsetting.json 的
+    chatgpt-3rd-party 条目（中文键名是 Luna 自己的 schema，不是打错字）。
+    Ollama 走 OpenAI 兼容端点 /v1/chat/completions。
+    """
     hook = LUNA_HOOK_TEMPLATE.get(engine, LUNA_HOOK_TEMPLATE["unknown"])
+    uid = "ggagent-ollama"
+    fanyi_entry = {"type": "chatgpt-3rd-party", "name": "GG-Agent 本地Ollama", "use": True}
+    translatorsetting_entry = {
+        "args": {
+            "API接口地址": f"{ollama_host.rstrip('/')}/v1/chat/completions",
+            "SECRET_KEY": "local-ollama",  # Ollama 不校验，但 Luna 要求非空
+            "model": ollama_model,
+            "流式输出": True,
+            "Temperature": 0,
+            "Temperature.use": True,
+            "max_tokens": 1024,
+            "附带上下文个数": 0,
+            "使用自定义promt": True,
+            "自定义promt": (
+                "你是翻译机。把下面的{srclang}文本翻译成{tgtlang}，"
+                "只输出译文，不要解释。"
+            ),
+        }
+    }
     return {
         "engine": engine,
         "hook": hook,
+        "fanyi_entry": fanyi_entry,
+        "fanyi_uid": uid,
+        "translatorsetting_entry": translatorsetting_entry,
         "translate": {
             "backend": "ollama",
             "host": ollama_host,
