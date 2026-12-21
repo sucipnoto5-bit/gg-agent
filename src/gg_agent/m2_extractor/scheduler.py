@@ -354,7 +354,9 @@ class UnrarBackend:
     formats = {"rar", "rar5"}
 
     def __init__(self, exe: str | None = None):
-        self.exe = exe or shutil.which("unrar") or shutil.which("UnRAR.exe")    @property
+        self.exe = exe or shutil.which("unrar") or shutil.which("UnRAR.exe")
+
+    @property
     def available(self):
         return bool(self.exe)
 
@@ -441,7 +443,6 @@ class UnrarBackend:
         r = self._run(["lt", str(archive)], stdin_text=f"{password}\n" if password else None)
         return self._parse_list(r.stdout), r.returncode, (r.stdout + r.stderr)[-2000:]
 
-    @staticmethod
     @staticmethod
     def _parse_list(stdout: str) -> list[Entry]:
         # Windows 中文版的键名是「名称/类型/大小」，Linux/英文版是 Name/Type/Size
