@@ -229,7 +229,9 @@ def from_os_error(e: OSError) -> Diagnosis:
         return diagnose("permission denied")
     if getattr(e, "winerror", None) in (225, 226):
         return antivirus(str(e))
-    if e.errno == errno.ENAMETOOLONG:
+    # Windows 长路径的 winerror 是 206（ERROR_FILENAME_EXCED_RANGE），
+    # errno 却常是 2/3 这类通用值，只认 ENAMETOOLONG 会漏判成损坏包
+    if e.errno == errno.ENAMETOOLONG or getattr(e, "winerror", None) == 206:
         return Diagnosis(
             "path_too_long",
             "路径太长，系统不收",
