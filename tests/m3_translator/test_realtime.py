@@ -46,7 +46,7 @@ def test_luna_config_template():
 def test_luna_config_matches_real_schema():
     """配置片段必须逐键对齐 LunaTranslator 上游 chatgpt-3rd-party schema。"""
     cfg = build_luna_config("rpgmaker", ollama_model="qwen2.5:7b")
-    assert cfg["fanyi_entry"]["type"] == "chatgpt-3rd-party"
+    assert cfg["fanyi_entry"]["copyfrom"] == "chatgpt-3rd-party"
     assert cfg["fanyi_entry"]["use"] is True
     args = cfg["translatorsetting_entry"]["args"]
     assert args["API接口地址"] == "http://127.0.0.1:11434/v1/chat/completions"
@@ -81,3 +81,14 @@ def test_launch_oneclick_spawns_both(tmp_path, monkeypatch):
     assert cfg["engine"] == "rpgmaker"
     assert cfg["hook"]["special_code"] == "LUNA-RPGMAKER"
     assert len(spawned) == 2 and spawned[0] != spawned[1]
+
+
+def test_luna_entry_is_copy_instance_with_full_args():
+    cfg = build_luna_config("unity")
+    e = cfg["fanyi_entry"]
+    assert e["type"] == "api" and e["copyfrom"] == "chatgpt-3rd-party"
+    assert e["is_gpt_like"] is True
+    args = cfg["translatorsetting_entry"]["args"]
+    assert len(args) == 26  # 上游 defaultconfig 全键，新 uid 不会被 syncconfig 补
+    for k in ("top_p", "customparams", "modellistcache", "use_max_completion_tokens"):
+        assert k in args
