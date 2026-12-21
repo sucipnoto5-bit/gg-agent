@@ -128,6 +128,7 @@ class SidecarApp:
         pan_cmd: list[str] | None = None,
         crypto=None,
         builtin_path: str | Path | None = None,
+        openlist_client=None,
     ):
         workspace.root = workspace.root.resolve()  # DB 路径与四区校验要同一个基准
         workspace.db_path = workspace.root / "gg_agent.db"
@@ -155,6 +156,7 @@ class SidecarApp:
             self._builtin = {}
             self._builtin_error = str(e)
         self._pan = None
+        self.openlist = openlist_client
         self._jobs: dict[str, dict] = {}
         self._cleanup_plans: dict[str, dict] = {}
         self._uninstall_plans: dict[str, dict] = {}
@@ -446,6 +448,14 @@ class SidecarApp:
                 "localization_search": {
                     "configured": False,
                     "detail": "没有资源站 fetch 源；文案解析与质量排序可用，在线搜索不假装有",
+                },
+                "openlist": {
+                    "configured": self.openlist is not None,
+                    "detail": (
+                        "OpenList 渠道就绪：枚举/下载可用"
+                        if self.openlist is not None
+                        else "未配置 GG_AGENT_OPENLIST_URL/TOKEN，OpenList 渠道不可用"
+                    ),
                 },
             },
             "user_notice": USER_NOTICE,
@@ -900,6 +910,55 @@ class SidecarApp:
             "user_notice": USER_NOTICE,
         }
 
+    # -- OpenList 渠道（网盘中转：迅雷/UC/115/飞猫等 81 驱动，见 docs/channel-roadmap.md）
+    def openlist_list(self, body: dict) -> dict:
+        if self.openlist is None:
+            raise _bad(
+                "openlist_not_configured",
+                "未配置 GG_AGENT_OPENLIST_URL/TOKEN，OpenList 渠道不可用",
+            )
+        path = body.get("path") or "/"
+        if not isinstance(path, str) or "\x00" in path:
+            raise _bad("invalid_path", "path 必须是非空字符串")
+        entries = self.openlist.list(path)
+        return {
+            "path": path,
+            "entries": [
+                {k: f.get(k) for k in ("name", "is_dir", "size")} for f in entries
+            ],
+        }
+
+    def openlist_download(self, body: dict) -> dict:
+        if self.openlist is None:
+            raise _bad(
+                "openlist_not_configured",
+                "未配置 GG_AGENT_OPENLIST_URL/TOKEN，OpenList 渠道不可用",
+            )
+        src = body.get("path") or ""
+        if not isinstance(src, str) or not src.strip() or "\x00" in src:
+            raise _bad("invalid_path", "path 必须是 OpenList 内的路径")
+        job = self._new_job("openlist", Path(src).name)
+
+        def work():
+            def progress(done, total):
+                self._update_job(
+                    job,
+                    progress=(done / total) if total else None,
+                    message=f"已下 {done} 字节" + (f" / {total}" if total else "（总长未知）"),
+                )
+
+            path = self.openlist.download(
+                src.strip(), self.ws.root / "downloads", on_progress=progress
+            )
+            return {
+                "route": "openlist",
+                "path": self.rel(path),
+                "size": path.stat().st_size,
+            }
+
+        self._run_job(job, work)
+        return job
+
     # -- 清理：计划 → 确认 → 执行 -------------------------------------------
     def _store_plan(self, store: dict, plan_id: str, plan) -> None:
         with self._lock:
@@ -1087,6 +1146,16 @@ def _pan_cmd_from_env() -> list[str] | None:
     return shlex.split(raw) if raw else None
 
 
+def _openlist_client_from_env():
+    url = os.environ.get("GG_AGENT_OPENLIST_URL", "").strip()
+    token = os.environ.get("GG_AGENT_OPENLIST_TOKEN", "").strip()
+    if not url or not token:
+        return None
+    from gg_agent.m1_downloader.openlist_client import OpenListClient
+
+    return OpenListClient(url, token)
+
+
 def make_server(
     port: int = 0,
     token: str | None = None,
@@ -1094,6 +1163,7 @@ def make_server(
     pan_cmd: list[str] | None = None,
     crypto=None,
     builtin_path: str | Path | None = None,
+    openlist_client=None,
 ) -> tuple[ThreadingHTTPServer, str]:
     """建服务，返回 (server, token)。port=0 随机端口，避免冲突。
 
@@ -1113,6 +1183,9 @@ def make_server(
             pan_cmd=pan_cmd if pan_cmd is not None else _pan_cmd_from_env(),
             crypto=crypto,
             builtin_path=builtin_path,
+            openlist_client=openlist_client
+            if openlist_client is not None
+            else _openlist_client_from_env(),
         )
 
     class Handler(BaseHTTPRequestHandler):
@@ -1264,6 +1337,14 @@ def make_server(
                     ("POST", "/api/translate/parse-share"): lambda: (200, app.parse_share(body)),
                     ("POST", "/api/translate/engine"): lambda: (200, app.engine(body)),
                     ("POST", "/api/translate/search"): _search_not_configured,
+                    ("GET", "/api/openlist/list"): lambda: (
+                        200,
+                        app.openlist_list({"path": (query.get("path") or ["/"])[0]}),
+                    ),
+                    ("POST", "/api/openlist/download"): lambda: (
+                        202,
+                        {"job": app.openlist_download(body)},
+                    ),
                 }
                 if method == "GET" and job_match:
                     return self._send(200, {"job": app.job(job_match.group(1))})
