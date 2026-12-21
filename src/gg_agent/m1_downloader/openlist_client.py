@@ -30,9 +30,9 @@ def _safe_dest_name(name: str) -> str:
     ``../escape.bin``、``C:\\evil.exe``、``CON.txt`` 这类名字绝不能原样拼路径——
     downloads 区是四区安全边界，文件名穿越就是越界写。
     """
-    base = str(name).replace(chr(92), '/').rstrip('/').split('/')[-1].strip()
-    if base in ('', '.', '..'):
-        base = 'download.bin'
+    base = str(name).replace(chr(92), "/").rstrip("/").split("/")[-1].strip()
+    if base in ("", ".", ".."):
+        base = "download.bin"
     return plan_names([base]).mapping[base]
 
 
@@ -114,5 +114,5 @@ class OpenListClient:
         dest_dir = Path(dest_dir).resolve()
         dest = (dest_dir / _safe_dest_name(name)).resolve()
         if dest.parent != dest_dir:  # 净化后的兜底门，理论上到不了这
-            raise OpenListError(500, f'文件名净化后仍越出下载区：{name!r}')
+            raise OpenListError(500, f"文件名净化后仍越出下载区：{name!r}")
         return direct_download(raw_url, dest, on_progress=on_progress)

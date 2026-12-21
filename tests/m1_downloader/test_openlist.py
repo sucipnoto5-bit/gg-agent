@@ -50,9 +50,7 @@ class FakeOpenList:
                             200,
                             {
                                 "code": 200,
-                                "data": {
-                                    "content": [{"name": "游戏", "is_dir": True, "size": 0}]
-                                },
+                                "data": {"content": [{"name": "游戏", "is_dir": True, "size": 0}]},
                             },
                         )
                     else:

@@ -923,9 +923,7 @@ class SidecarApp:
         entries = self.openlist.list(path)
         return {
             "path": path,
-            "entries": [
-                {k: f.get(k) for k in ("name", "is_dir", "size")} for f in entries
-            ],
+            "entries": [{k: f.get(k) for k in ("name", "is_dir", "size")} for f in entries],
         }
 
     def openlist_download(self, body: dict) -> dict:
