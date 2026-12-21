@@ -1,6 +1,6 @@
 # GG-Agent 交接文档（HANDOVER）
 
-> **最后更新**：2026-12-21（第二次：muse PR 链审查合并）
+> **最后更新**：2026-12-21（MVP v0.1.0 全量收编完成）
 > **写给**：下一个接手的会话 / 模型 / Agent
 > **本文档是进度的唯一权威来源。读完本文再动手，不要凭记忆猜。**
 
@@ -14,8 +14,8 @@ GG-Agent（GalGame Agent）——面向日式 galgame 玩家的 AI Agent 一站�
 - **仓库（公开·开发主仓）**：https://github.com/sucipnoto5-bit/gg-agent
 - **备份仓（私有·已归档）**：https://github.com/muzimu217/gg-agent-backup
 - **本地路径**：`E:\GG-Agent`
-- **当前进度**：Day 1~10 代码已全部进入 main（muse 的 D2-D10 stacked 链经主 agent 审查后合并，main = `9512e7e`，测试全绿）；issue #1/#3 已关闭
-- **下一步**：muse 两个 follow-up 修复（7z 密码 stdin 化、test_hardening 平台 skipif）→ Day 11 翻译路线A → 真机验证清单（见 §3）
+- **当前进度**：**MVP v0.1.0 全量收编**——D2~D15 全部代码在 main（main = `523d3f3`），包含侧车业务端点+GUI 真链路（#21）、Luna 配置对齐真实 schema+复核修复（#25）；CI 三 job 全绿；外部贡献者 Muse 的全部 PR 已审查合并
+- **下一步**：真机清单——百度扫码链路、Luna 真机验证（配置并入+拷模块文件后真游戏出不出中文）、Tauri 完整窗口启动、打包（PyInstaller/MSI）；打 tag v0.1.0 待真机清单清完
 - **完整规划**：`docs/dev-schedule.md`（15 天按天日程 + KPI）
 
 ---
