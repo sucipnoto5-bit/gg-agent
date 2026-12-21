@@ -28,6 +28,7 @@ import sys
 from pathlib import Path
 
 from gg_agent.m3_translator.realtime import detect_engine
+from gg_agent.m5_library.library import SAVE_DIR_NAMES as _SAVE_DIR_NAMES
 from gg_agent.m5_library.pe_inspect import PeError, PeInfo, inspect_pe
 
 SEVERITIES = ("ok", "info", "warning", "error")
@@ -45,16 +46,6 @@ _AUX_EXE = re.compile(
     r"directx|redist|autorun|7z|leproc|ntleas|locale|regedit|keygen|crack)"
 )
 _PATCH_HINT = re.compile(r"(?i)(_chs|_cht|_cn|chs\.exe|汉化|繁体|简体|中文)")
-_SAVE_DIR_NAMES = {
-    "save",
-    "saves",
-    "savedata",
-    "savefile",
-    "savefiles",
-    "sav",
-    "存档",
-    "save_data",
-}
 _SAVE_SUFFIXES = (".sav", ".rpgsave", ".rmmzsave", ".rvdata2", ".rvdata", ".rxdata", ".kdt", ".ksd")
 _PARTIAL_SUFFIXES = (
     ".part",

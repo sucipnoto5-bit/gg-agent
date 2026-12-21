@@ -20,6 +20,20 @@ JUNK_PATTERNS = [
 ]
 JUNK_NAMES = {"thumbs.db", ".ds_store", "desktop.ini"}
 
+# 游戏目录内的存档目录名（小写比对）。体检（prelaunch）与游戏库扫描共用
+# 同一份，避免一边认 savedata、另一边漏认。目录外存档（AppData/文档/
+# VirtualStore/Steam userdata）不在这里猜，见 issue #35 三期。
+SAVE_DIR_NAMES = {
+    "save",
+    "saves",
+    "savedata",
+    "savefile",
+    "savefiles",
+    "sav",
+    "存档",
+    "save_data",
+}
+
 
 def normalize_path(path: str | Path) -> Path:
     """长路径规范化层。Windows 超 240 字符加 \\\\?\\ 前缀，Linux 原样绝对化。
@@ -58,13 +72,14 @@ def scan_library(conn: sqlite3.Connection, games_dir: str | Path) -> list[dict]:
         if not exes:
             continue
         size = _dir_size(d)
-        saves = [
-            f for f in d.rglob("*") if f.is_dir() and f.name.lower() in ("save", "saves", "存档")
-        ]
+        saves = sorted(
+            (f for f in d.rglob("*") if f.is_dir() and f.name.lower() in SAVE_DIR_NAMES),
+            key=lambda f: (len(f.relative_to(d).parts), str(f).lower()),
+        )
         conn.execute(
             "INSERT INTO installed_games(name,path,size_mb,save_path) VALUES (?,?,?,?) "
             "ON CONFLICT(path) DO UPDATE SET size_mb=excluded.size_mb, "
-            "save_path=excluded.save_path",
+            "save_path=COALESCE(excluded.save_path, installed_games.save_path)",
             (d.name, str(d), size / 1e6, str(saves[0]) if saves else None),
         )
         out.append(
