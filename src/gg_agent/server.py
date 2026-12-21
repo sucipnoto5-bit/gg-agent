@@ -9,10 +9,20 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from gg_agent import __version__
+
+# SSE 订阅者：每个连接一个队列；publish_event 广播进度事件
+_SUBSCRIBERS: set[queue.Queue] = set()
+
+
+def publish_event(kind: str, data: dict) -> None:
+    """广播进度事件（下载/解压/翻译）给所有 SSE 订阅者；无订阅者时静默丢弃。"""
+    for q in list(_SUBSCRIBERS):
+        q.put({"kind": kind, "data": data})
 
 
 def make_server(port: int = 0, token: str | None = None) -> tuple[ThreadingHTTPServer, str]:
@@ -31,6 +41,31 @@ def make_server(port: int = 0, token: str | None = None) -> tuple[ThreadingHTTPS
             self.end_headers()
             self.wfile.write(body)
 
+        def _sse_stream(self) -> None:
+            """SSE 进度流：token 校验后持续推送事件直到客户端断开。"""
+            q: queue.Queue = queue.Queue(maxsize=256)
+            _SUBSCRIBERS.add(q)
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                self.wfile.write(b": connected\n\n")
+                self.wfile.flush()
+                while True:
+                    try:
+                        evt = q.get(timeout=15)
+                        body = json.dumps(evt, ensure_ascii=False)
+                        self.wfile.write(f"data: {body}\n\n".encode())
+                        self.wfile.flush()
+                    except queue.Empty:
+                        self.wfile.write(b": keepalive\n\n")  # 心跳防断链
+                        self.wfile.flush()
+            except (ConnectionError, BrokenPipeError, OSError):
+                pass
+            finally:
+                _SUBSCRIBERS.discard(q)
+
         def do_GET(self):  # noqa: N802
             if self.headers.get("X-GG-Token") != token:
                 return self._send(401, {"error": "unauthorized"})
@@ -38,6 +73,8 @@ def make_server(port: int = 0, token: str | None = None) -> tuple[ThreadingHTTPS
                 return self._send(200, {"ok": True, "version": __version__})
             if self.path == "/version":
                 return self._send(200, {"version": __version__})
+            if self.path == "/events":
+                return self._sse_stream()
             return self._send(404, {"error": "not found"})
 
     return ThreadingHTTPServer(("127.0.0.1", port), Handler), token
