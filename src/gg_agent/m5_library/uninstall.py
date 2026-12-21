@@ -30,13 +30,17 @@ def build_uninstall_plan(
 ) -> UninstallPlan:
     """生成卸载计划：明示范围与体积；存档目录只列出不删除。"""
     root = Path(game_dir)
+    if root.is_symlink():
+        raise ValueError(f"游戏目录是符号链接，拒绝卸载（请传真实目录）: {root}")
     if not root.is_dir():
         raise FileNotFoundError(f"游戏目录不存在: {root}")
     files = [f for f in root.rglob("*") if f.is_file()]
     size = sum(f.stat().st_size for f in files)
-    saves = [s for s in (save_dirs or []) if Path(s).exists()]
+    saves = sorted(str(Path(s).resolve()) for s in (save_dirs or []) if Path(s).exists())
+    # 存档清单必须进哈希：否则确认后清空 saves_kept 就能绕过存档保护（攻击用例实测）
     body = json.dumps(
-        {"game": str(root), "files": len(files), "size": size}, sort_keys=True
+        {"game": str(root), "files": len(files), "size": size, "saves": saves},
+        sort_keys=True,
     )
     return UninstallPlan(
         game_name=root.name,
@@ -66,10 +70,15 @@ class UninstallGate:
         rebuilt = build_uninstall_plan(plan.game_dir, save_dirs=plan.saves_kept)
         if rebuilt.plan_id != plan.plan_id:
             raise ValueError("卸载计划与确认时不一致（范围已变化），拒绝执行")
-        if self._tokens.pop(confirmation_token, None) != plan.plan_id:
+        if self._tokens.get(confirmation_token) != plan.plan_id:
             raise ValueError("卸载需要 CLI 生成的一次性确认 token")
-        if plan.saves_kept:
-            raise ValueError("存档目录在删除面内，请先手动确认存档处理方式")
+        # 只有落在游戏目录内的存档才挡；外部存档（文档/AppData）不在删除面，不该拒绝。
+        # 拒绝时不消耗 token，用户处理完存档还能用同一张确认。
+        root = plan.game_dir.resolve()
+        inside = [s for s in plan.saves_kept if Path(s).resolve().is_relative_to(root)]
+        if inside:
+            raise ValueError(f"存档目录在删除面内，请先手动确认存档处理方式: {inside}")
+        self._tokens.pop(confirmation_token, None)
         result = recycle(plan.game_dir, Path(quarantine_dir))
         return {
             "game": plan.game_name,
