@@ -42,7 +42,7 @@ Windows PowerShell 里环境变量要分开设：`$env:GG_AGENT_PORT="8765"` 这
 
 | 端点 | 说明 |
 |---|---|
-| `GET /health` `/version` `/events` | 探活、版本、SSE 事件流（job/extract/cleanup/uninstall/library/pan） |
+| `GET /health` `/version` `/events` | 探活、版本、SSE 事件流（job/extract/cleanup/uninstall/library/pan/passwords） |
 | `GET /api/status` | 版本、工作区、能力清单（没接的能力在这里明说） |
 | `GET /api/files?zone=downloads` | 列某个区的文件 |
 | `GET /api/library/games` · `POST /api/library/scan` | 游戏库列表、扫描登记 |
@@ -50,6 +50,11 @@ Windows PowerShell 里环境变量要分开设：`$env:GG_AGENT_PORT="8765"` 这
 | `POST /api/library/deploy` | extracted 目录部署到游戏区 |
 | `POST /api/extract/plan` | 只读检查：格式/后端/清单/加密/缺卷/安全拦截原因。`container` 说包藏在哪儿（图种/自解压），`password_hint_sources` 只报密码候选的来源不报值；可带 `share_text` |
 | `POST /api/extract/jobs` | 异步解压（可带密码、可 `deploy_as` 解完直接部署），202 + 任务 |
+| `GET /api/passwords` | 密码库元数据（id/站点模式/来源/备注/创建时间）+ 凭证后端与内置字典实情。**不解密**，连明文长度都没有 |
+| `POST /api/passwords` | 加一条（`site_pattern`/`password`/`note?`），201。凭证后端不可用时 503，不降级明文 |
+| `POST /api/passwords/<id>/reveal` | 唯一的明文出口，响应 `Cache-Control: no-store`，审计只记 id |
+| `POST /api/passwords/<id>/delete` | 真删这条；Linux 上先清系统钥匙串里的真值，清不掉如实回 `keyring_cleared: false` |
+| `POST /api/passwords/check` | 逐条试解密，只报哪几条读不了。显式的，因为解密可能弹钥匙串解锁 |
 | `GET /api/jobs` · `GET /api/jobs/<id>` | 任务表（内存只留最近 100 个，100 条以前的任务从 jobs 查询拿不到，完整历史在 op_log） |
 | `POST /api/downloads/detect` | 文案里识别直链和网盘链接+提取码 |
 | `POST /api/downloads` · `GET /api/downloads` | 直链下载任务（续传/校验/进度）、任务列表 |
@@ -66,6 +71,37 @@ Windows PowerShell 里环境变量要分开设：`$env:GG_AGENT_PORT="8765"` 这
 下载的进度是真字节数。解压的进度只到「第几层、哪个包」——7z 外部进程的百分比
 没接，UI 也就不编百分比。
 
+### 密码库
+
+解压页下面就是密码库，没另开一个 tab：加密包解不开的那个瞬间，人就在这一页，
+失败提示直接把他引到加密码表单。加完重新点解压，侧车会按文件名匹配站点模式
+自动试（命中的先试），同站的包以后不用再填。
+
+几个刻意的形状：
+
+- **列表不解密。** 打开页面不该弹钥匙串解锁，也不该把整库明文拉进浏览器内存。
+  明文长度也没存——存了就等于在密文旁边漏一小块信息（迁移 004 只加了备注列）。
+- **坏记录逐条跳过。** 重装系统后 DPAPI 密文会失效，钥匙串条目也可能被手动删掉。
+  以前 `candidates()` 逐行 decrypt 没 try，一条坏记录能让整库在解压时静默失效；
+  现在跳过它自己，条数记进 op_log 并带在 `password_required` 的 details 里，
+  GUI 里点「检查可读性」能把它们找出来删掉。
+- **删除是真删，而且删干净。** 密码条目不是文件，不走隔离区。Linux 上真值在
+  系统钥匙串、库里只有引用，所以删除会先 `secret-tool clear`，不然库里干净了、
+  钥匙串里还留着孤儿明文。
+- **明文只从 reveal 出，一次一条。** GUI 显示 20 秒自动藏起来，不进
+  localStorage、不打日志，也不提供复制按钮（剪贴板会被别的应用读到、还可能
+  同步出去；真要复制就自己选中复制）。
+- **内置字典接了线，但没放内容。** 侧车启动时读 `assets/pwd_dict/builtin.json`
+  （`GG_AGENT_BUILTIN_PWD_DICT` 可指别处），文件不在就是空字典，文件坏了按空
+  字典跑并在状态里报错，不拖垮解压。仓库里现在没有这个文件——具体资源站密码
+  要不要进公开仓库等 Sato 拍板。⚠️ wheel 本身不含仓库 `assets/`，将来打包真要
+  带字典时，得把文件放进包内 assets 或由启动方设那个环境变量，别指望它自己跟过去。
+- **没凭证后端就存不了。** Linux 没装 `secret-tool` 时加密码回 503 并说明原因，
+  密码只能每次填在解压表单里。我们不会退而求其次存明文。
+
+Windows DPAPI 的真存取、GNOME Keyring 的解锁提示和 `clear` 退出码都还没在真机
+上跑过；Linux 这边用假 `secret-tool` 验了完整协议链路（见下面的测试）。
+
 ## 还没接的，别误会
 
 - **网盘**：`GG_AGENT_PAN_ENGINE` 没配置时网盘链接直接 501 说明，不假装入队。
@@ -74,8 +110,8 @@ Windows PowerShell 里环境变量要分开设：`$env:GG_AGENT_PORT="8765"` 这
 - **LunaTranslator**：引擎检测和配置预览是真的，一键启动待 Windows 真机。
 - **在线搜汉化**：没有资源站 fetch 源，501。贴文案解析那半边是真的。
 - **M4 数据修改**：后端还没实现，这轮没放假页面。
-- **密码库**：解压没给密码时会试库里的候选，但 GUI 还没有往库里加密码的入口
-  （凭证存储要走 DPAPI/Secret Service，值得单独一轮）。
+- **内置密码字典的内容**：接线通了，仓库里没放密码，等 Sato 拍板要不要进公开仓库。
+  密码库本身（添加/列表/显示/删除/可读性检查）在解压页能用了。
 - **Tauri spawn**：Rust 代码写了（见下），没在 Windows 上跑过。
 
 ## Tauri
@@ -100,5 +136,10 @@ Windows PowerShell 里环境变量要分开设：`$env:GG_AGENT_PORT="8765"` 这
   mock pan 边界 + 存档门，再加一条真进程全链路：真 7z 头部加密包经 HTTP
   计划→解压→部署→扫描→引擎检测→清理计划/确认/隔离区，SSE 事件也断言。
   没装 7-Zip 时真包用例 skip，不假绿。
-- `frontend/tests/api.test.ts`（vitest）：SSE 分帧、错误形态、token 头。
-  页面渲染没测，没引 testing-library。
+- `tests/test_password_vault.py`：真 7z 头部加密包走完整条——没密码 422 →
+  API 加密码 → 塞一条坏记录 → 不带密码自动匹配解开，明文在任务/SSE/op_log/
+  数据库文件里都断言不存在。内置字典另有一条：测试现造的字典文件真能开包。
+  Linux 上还有一条不注入 crypto 的真进程用例，假 `secret-tool` 验默认后端
+  从 PATH 查找、引用落库到删除清钥匙串。真钥匙串和 DPAPI 待真机。
+- `frontend/tests/api.test.ts`（vitest）：SSE 分帧、错误形态、token 头、密码
+  只进 POST 请求体。页面渲染没测，没引 testing-library。

@@ -30,6 +30,7 @@
 - [ ] **spike-3 VNDB Kana API + Bangumi**：元数据免认证接口实测（限流 200/5min，批量排队缓存）；自己写薄客户端（第三方 Python 客户端均停更）
 - [ ] **spike-4 合成 fixture 库入库**：构造嵌套包/改后缀包/CP932 文件名包/加密分卷/路径穿越包/zip bomb（`tests/fixtures/`，CI 可跑；真实样本只做本地手动验收）
 - [x] **spike-5 pan-engine 网盘引擎实测**（issue #3 / ADR-0003，半天到一天）：✅ 2026-12-21 夸克主链路全过——detect 吃整段文案/扫码登录+DPAPI 保存（凭证不出本机）/勾选下载到指定目录/队列持久化+断点续传/重复去重/CRC64+7z 完整性校验/日志脱敏（stderr 0 字节）；适配层 PanEngineClient 对真引擎协议兼容。**百度扫码链路与验证码形态（pendingCaptchas）后置，Day 7 前补测**。过了 → Day 6-7 走 pan-engine 适配层主路
+- [x] **多网盘兼容性实测**（2026-12-21 补）：百度登录（App 扫码）+转存入队+下载启动验证（免费档限速 ~100KB/s，Owner 决定不跑完）；123 盘登录（App/微信扫码）+入队正常，下载受平台免费流量限制（5113 错误，平台限制非 bug）；Mega 免登录识别通过；123 出码需 1-2 分钟（qr_login 超时已放宽到 180s）。各 Provider 结论详见 issue #32 评论。待补：百度大文件完整下载、Luna 真机验证、打包
 
 ### Day 1：项目脚手架（已完成，欠账已清）
 - [x] `uv init` 初始化 Python 包（gg-agent）
@@ -91,7 +92,7 @@
 - [ ] 适配器接口定义（NetDiskDriver：detect/parse_url/extract_code/login/download，三路同接口；pan-engine 的 detect 吃整段分享文案→provider/分享id/提取码，不用自研正则）
 - [ ] 凭证管理：扫码登录（startQR/pollQR）+ DPAPI 加密账号（**spike-5 审计凭证不出本机+日志脱敏**；DPAPI 导出恢复设计：重装/重置密码场景恢复码导出，issue #1 架构风险）
 - [ ] **产品文案红线**：明说只登自己的账号、下自己有权利的文件、速度取决于自己的会员（账号风控/验证码真实存在）
-- [ ] UC/115/迅雷/飞猫后置（pan-engine 没有；阶段4+ 评估：自写 driver 或等上游或接 OpenList）
+- [ ] UC/115/迅雷/飞猫后置 → **接入方案已定：OpenList 本地桥接**（81 驱动全覆盖，AGPL 边界+日志要求见 docs/channel-roadmap.md；排 v0.2.x）
 - [ ] 长期方向记录：接用户自装的 OpenList（AGPL，GG-Agent 只连 127.0.0.1 不碰凭证）——排 MVP 后评估
 - **交付**：夸克/百度链接全流程（detect→登录→转存→下载→解压→入区）**或** 保底路监控目录全流程；三路至少一路通
 

@@ -147,7 +147,46 @@ export const api = {
   parseShare: (text: string, game_version?: string) =>
     request<Record<string, any>>("POST", "/api/translate/parse-share", { text, game_version }),
   engine: (game: string) => request<Record<string, any>>("POST", "/api/translate/engine", { game }),
+  // 密码库：列表后端就不解密，所以这里也拿不到明文；明文只有 reveal
+  // 一条路，密码只出现在 POST 请求体里，绝不拼进 URL（URL 会进各种日志）。
+  passwords: () => request<VaultState>("GET", "/api/passwords"),
+  addPassword: (site_pattern: string, password: string, note?: string) =>
+    request<{ entry: PasswordEntry }>("POST", "/api/passwords", { site_pattern, password, note }),
+  revealPassword: (id: number) =>
+    request<{ id: number; password: string }>("POST", `/api/passwords/${id}/reveal`),
+  deletePassword: (id: number) =>
+    request<{ deleted: number; keyring_cleared: boolean; detail: string }>(
+      "POST",
+      `/api/passwords/${id}/delete`,
+    ),
+  checkPasswords: () =>
+    request<{ total: number; readable: number; unreadable_ids: number[] }>(
+      "POST",
+      "/api/passwords/check",
+    ),
 };
+
+/** 密码条目的元数据。没有明文、没有长度——后端列表根本不解密。 */
+export interface PasswordEntry {
+  id: number;
+  site_pattern: string;
+  source: string;
+  note: string;
+  created_at: string;
+}
+
+export interface VaultState {
+  entries: PasswordEntry[];
+  backend: { name: string | null; available: boolean; detail: string };
+  builtin: { patterns: number; entries: number; path: string; error: string | null; detail: string };
+}
+
+/** 这次失败是不是「包加密了、库里没有」？是的话 UI 该把人引到加密码。 */
+export function passwordGuidance(e: unknown): { unreadable: number } | null {
+  if (!(e instanceof SidecarError) || e.code !== "password_required") return null;
+  const n = e.details.vault_unreadable;
+  return { unreadable: typeof n === "number" ? n : 0 };
+}
 
 /** 从 SSE 文本缓冲里切出完整帧。纯函数，单独测——分帧错一位进度就全乱。 */
 export function parseSseBuffer(buffer: string): { events: SidecarEvent[]; rest: string } {

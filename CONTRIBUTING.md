@@ -180,7 +180,7 @@ git push origin feat/m2-extractor-magic-db
 - `bug`：缺陷（附复现步骤+环境+日志）
 - `feature`：功能建议（说明动机+期望行为）
 - `good-first-issue`：新手友好（魔数表/密码字典/文档类）
-- `security`：**安全漏洞走私下披露**（security.md 邮箱，不公开 issue）
+- `security`：**安全漏洞走私下披露**（SECURITY.md 的 GitHub 私下漏洞报告，不公开 issue 细节）
 - `sample-help`：解压/翻译失败求助——**只收元数据**（游戏名/版本/引擎/文件结构/错误日志），**不收游戏本体**（版权）
 
 ### PR 准入

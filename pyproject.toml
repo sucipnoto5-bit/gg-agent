@@ -6,7 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }
 authors = [
-    { name = "muzimu217", email = "1278844978@qq.com" },
+    { name = "sucipnoto5-bit" },
 ]
 keywords = ["galgame", "translation", "agent", "game-tool"]
 classifiers = [
