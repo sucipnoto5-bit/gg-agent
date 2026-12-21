@@ -6,7 +6,7 @@ Day1 交付：可运行的 CLI + 版本号 + 子命令骨架。
 
 from __future__ import annotations
 
-__version__ = "0.1.0.dev0"
+__version__ = "0.1.0"
 
 __all__ = ["__version__", "main"]
 

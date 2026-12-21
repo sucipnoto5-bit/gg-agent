@@ -4,6 +4,7 @@ import io
 import json
 import os
 import stat
+import sys
 import threading
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -147,6 +148,7 @@ def test_mcp_malformed_and_unknown(tmp_path):
     assert lines[0]["error"]["code"] == -32700 and lines[1]["id"] == 3  # 坏行不杀 server
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="假 secret-tool 是 sh 脚本，仅 Linux 可执行")
 def test_linux_crypto_secret_service(tmp_path):
     # 用假 secret-tool 验协议形状；真钥匙串待 Linux 桌面真机
     store = tmp_path / "store"

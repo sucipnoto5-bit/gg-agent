@@ -1,6 +1,6 @@
 [project]
 name = "gg-agent"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "GG-Agent (GalGame Agent): AI Agent 一站式 galgame 工作台——找资源/下载/解压/汉化/改数据/清理全流程自动化"
 readme = "README.md"
 requires-python = ">=3.12"
