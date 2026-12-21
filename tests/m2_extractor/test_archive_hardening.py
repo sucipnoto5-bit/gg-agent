@@ -219,7 +219,12 @@ def run7z(src, out, *opts):
 
 def runrar(src, out, *opts):
     subprocess.run(
-        [RAR, "a", "-r", "-idq", *opts, str(out), "."], cwd=src, check=True, capture_output=True
+        # -rr- 关掉恢复记录：Windows 版 Rar.exe 默认带恢复记录，翻转
+        # 字节会被自动修好，损坏场景就测不出来了（Linux 默认不带）
+        [RAR, "a", "-r", "-idq", "-rr-", *opts, str(out), "."],
+        cwd=src,
+        check=True,
+        capture_output=True,
     )
     return out
 
@@ -593,7 +598,10 @@ def test_rar_damage_is_not_a_password_problem(src, tmp_path):
     """旧代码把 unrar rc=3（CRC）归成密码错误，损坏包永远在要密码。"""
     data = runrar(src, tmp_path / "g.rar").read_bytes()
     flip = bytearray(data)
-    flip[len(flip) // 2] ^= 0xFF
+    # 多点翻转：单点在 Windows 上可能落在恢复记录/服务块等未被 CRC
+    # 覆盖的区域（实测 WinRAR 7.23 翻中间字节 unrar rc=0），多点必然坏
+    for pct in (30, 50, 70):
+        flip[len(flip) * pct // 100] ^= 0xFF
     (tmp_path / "flip.rar").write_bytes(flip)
     r = Scheduler().extract(tmp_path / "flip.rar", tmp_path / "o1")
     assert r.diagnosis["code"] == "archive_corrupt", r.degraded
