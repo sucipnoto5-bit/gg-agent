@@ -32,7 +32,7 @@ def make_server(port: int = 0, token: str | None = None) -> tuple[ThreadingHTTPS
             self.wfile.write(body)
 
         def do_GET(self):  # noqa: N802
-            if self.headers.get("X-GG-Token") != token:
+            if not secrets.compare_digest(self.headers.get("X-GG-Token") or "", token):
                 return self._send(401, {"error": "unauthorized"})
             if self.path == "/health":
                 return self._send(200, {"ok": True, "version": __version__})

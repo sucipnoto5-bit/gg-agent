@@ -2,7 +2,8 @@
 
 流程写死：detect → list → 校验清单 → 解到隔离目录 → 核对产物 → 移入目标。
 内置 zip 后端（标准库）保证 CI 可验；7-Zip 外部进程后端在真机上接管
-rar/7z 等格式，密码经临时环境变量传递且不进日志（红线7），待 Windows 真机验。
+rar/7z 等格式。密码绝不进命令行（红线7）：不传 -p，让工具自己提示，再经 stdin 应答，
+Linux 上 7-Zip 26.06 / UnRAR 7.30 真加密包已验，Windows 待真机确认任务管理器不可见。
 """
 
 from __future__ import annotations
@@ -172,7 +173,14 @@ class ZipBackend:
 
 
 class SevenZipBackend:
-    """7z 外部进程。密码只经临时 env 占位说明：7z 实际需 -p，日志必须脱敏。"""
+    """7z 外部进程。密码不进 argv（红线7）。
+
+    实测（7-Zip 26.06）：7z 没有 stdin/env/密钥文件的正式密码接口，
+    `-p` 无参等于空密码；但完全不传 -p 时它会提示 Enter password，
+    应答可以走 stdin 管道，加密、文件名加密、AES zip 都通，错密码
+    直接报错不重试。所以这里不传 -p，密码只写进子进程 stdin。
+    没密码时 stdin 给空输入（EOF），工具立刻失败而不是挂死。
+    """
 
     name = "7zip"
     formats = {"zip", "rar", "rar5", "7z", "tar", "gzip", "bzip2", "xz", "zstd", "iso", "sfx"}
@@ -180,10 +188,11 @@ class SevenZipBackend:
     def __init__(self, exe: str | None = None):
         self.exe = exe or shutil.which("7z") or shutil.which("7zz") or shutil.which("7z.exe")
 
-    def _run(self, args: list[str], timeout: int = 600) -> subprocess.CompletedProcess:
+    def _run(self, args: list[str], password: str | None = None, timeout: int = 600):
         if not self.exe:
             raise BackendUnavailable("7-Zip 未安装（待真机/引导下载）")
-        # stdin 必须关掉：加密包没给密码时 7z 会在终端等输入，进程直接挂死（实测）
+        # 密码只进 stdin 应答提示，绝不进 argv/env（同机进程看得见命令行）。
+        # 没密码也给空 stdin：EOF 让工具立刻失败，在终端等输入才会挂死（实测）。
         return subprocess.run(
             [self.exe, *args],
             capture_output=True,
@@ -192,7 +201,7 @@ class SevenZipBackend:
             errors="replace",
             timeout=timeout,
             check=False,
-            stdin=subprocess.DEVNULL,
+            input=(password + "\n") if password else "",
             env={**os.environ, "LC_ALL": "C.UTF-8"},
         )
 
@@ -208,8 +217,7 @@ class SevenZipBackend:
 
     def list(self, archive, password=None):
         # -mcp=932 只对 zip 合法，对 7z/rar 直接 E_INVALIDARG（实测），所以不传
-        args = ["l", "-slt", "-y"] + ([f"-p{password}"] if password else []) + [str(archive)]
-        r = self._run(args)
+        r = self._run(["l", "-slt", "-y", str(archive)], password)
         self._check(r, "list")
         entries, cur = [], {}
         for line in r.stdout.splitlines():
@@ -235,18 +243,22 @@ class SevenZipBackend:
         ]
 
     def extract(self, archive, dest, password=None):
-        args = ["x", "-y", f"-o{dest}"] + ([f"-p{password}"] if password else []) + [str(archive)]
-        self._check(self._run(args), "extract")
+        self._check(self._run(["x", "-y", f"-o{dest}", str(archive)], password), "extract")
 
     def test(self, archive, password=None):
         if not self.exe:
             return False
-        args = ["t"] + ([f"-p{password}"] if password else []) + [str(archive)]
-        return self._run(args).returncode == 0
+        return self._run(["t", str(archive)], password).returncode == 0
 
 
 class UnrarBackend:
-    """unrar 外部进程（RAR5 加密/分卷）。Linux 已用官方 UnRAR 7.30 真包验过。"""
+    """unrar 外部进程（RAR5 加密/分卷）。密码不进 argv（红线7）。
+
+    实测（UnRAR 7.30）：同样没有正式 stdin/env 密码接口，`-p-` 是
+    "不询问密码"。不传 -p 时它提示 Enter password，应答可走 stdin，
+    加密和文件名加密都通。错密码它会再提示一次，然后读到 EOF 中止
+    （rc=12），不挂死，所以 stdin 只给一行、其余关闭。
+    """
 
     name = "unrar"
     formats = {"rar", "rar5"}
@@ -254,7 +266,7 @@ class UnrarBackend:
     def __init__(self, exe: str | None = None):
         self.exe = exe or shutil.which("unrar") or shutil.which("UnRAR.exe")
 
-    def _run(self, args):
+    def _run(self, args, password: str | None = None):
         if not self.exe:
             raise BackendUnavailable("unrar 未安装")
         return subprocess.run(
@@ -265,13 +277,13 @@ class UnrarBackend:
             errors="replace",
             timeout=600,
             check=False,
-            stdin=subprocess.DEVNULL,
+            input=(password + "\n") if password else "",
         )
 
     def list(self, archive, password=None):
-        r = self._run(["lt", "-p" + (password or "-"), str(archive)])
+        r = self._run(["lt", str(archive)], password)
         if r.returncode != 0:
-            if "password" in (r.stdout + r.stderr).lower() or r.returncode in (3, 11):
+            if "password" in (r.stdout + r.stderr).lower() or r.returncode in (3, 11, 12):
                 raise PasswordRequired("unrar: 密码错误或缺失")
             raise BackendUnavailable(
                 f"unrar list 失败 rc={r.returncode}: {(r.stderr or r.stdout)[-200:]}"
@@ -299,17 +311,14 @@ class UnrarBackend:
 
     def extract(self, archive, dest, password=None):
         dest.mkdir(parents=True, exist_ok=True)
-        r = self._run(["x", "-y", "-p" + (password or "-"), str(archive), str(dest) + "/"])
+        r = self._run(["x", "-y", str(archive), str(dest) + "/"], password)
         if r.returncode != 0:
-            if "password" in (r.stdout + r.stderr).lower() or r.returncode in (3, 11):
+            if "password" in (r.stdout + r.stderr).lower() or r.returncode in (3, 11, 12):
                 raise PasswordRequired("unrar: 密码错误或缺失")
             raise BackendUnavailable(f"unrar extract 失败 rc={r.returncode}")
 
     def test(self, archive, password=None):
-        return (
-            bool(self.exe)
-            and self._run(["t", "-p" + (password or "-"), str(archive)]).returncode == 0
-        )
+        return bool(self.exe) and self._run(["t", str(archive)], password).returncode == 0
 
 
 class Scheduler:

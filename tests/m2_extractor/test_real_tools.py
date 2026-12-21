@@ -166,3 +166,26 @@ def test_nested_real(src, tmp_path):
         z.write(inner, "inner.7z")
     r = extract_nested(outer, tmp_path / "out")
     assert any(f.name == "game.exe" for f in r.files) and r.layers >= 2
+
+
+@needs7z
+def test_password_never_in_argv(src, tmp_path, monkeypatch):
+    """红线7：真加密包解压时，密码只能进 stdin，同机进程在 argv 里看不到。"""
+    import gg_agent.m2_extractor.scheduler as sch
+
+    arc = make7z(src, tmp_path / "enc.7z", f"-p{PWD}", "-mhe=on")
+    seen = []
+    real_run = subprocess.run
+
+    def spy(cmd, **kw):
+        seen.append((list(cmd), kw.get("input")))
+        return real_run(cmd, **kw)
+
+    monkeypatch.setattr(sch.subprocess, "run", spy)
+    r = Scheduler().extract(arc, tmp_path / "out", password=PWD)
+    assert any(f.name == "game.exe" for f in r.files)
+    assert seen, "应真的调用外部进程"
+    for cmd, _inp in seen:
+        assert all(PWD not in a for a in cmd), f"密码进了命令行: {cmd}"
+        assert not any(a.startswith("-p") for a in cmd)
+    assert any(inp and PWD in inp for _, inp in seen)  # 确实走 stdin
