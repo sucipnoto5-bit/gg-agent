@@ -64,8 +64,8 @@
 | 阶段 | 内容 | 前置条件 |
 |---|---|---|
 | v0.1.0（当前） | pan-engine 9 渠道 + 直链 | ✅ 已完成 |
-| v0.2.x | OpenList 渠道接入（探测配置→枚举→下载→进度） | Owner 自装 OpenList |
-| v0.2.x | 迅雷/UC/115 经 OpenList 实测 + 文档 | 同上 |
+| v0.1.x | OpenList 渠道接入（适配层 `m1_downloader/openlist_client.py` + 侧车端点 `/api/openlist/list`、`/api/openlist/download`） | ✅ 已实现（真机验证：本地 OpenList v4.2.10 枚举/下载/zip 完整性 OK） |
+| v0.2.x | 迅雷/UC/115 经 OpenList 实测 + 文档 | Owner 在 OpenList UI 挂载对应网盘账号 |
 | 后续评估 | 自研迅雷/UC driver | OpenList 路线无法满足时 |
 
 > 需求来源：Owner 2026-12-21（「渠道都加上」「用现成项目不自研」「做好报告和日志」）。

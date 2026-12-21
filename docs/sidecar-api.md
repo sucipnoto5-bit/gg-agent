@@ -58,6 +58,8 @@ Windows PowerShell 里环境变量要分开设：`$env:GG_AGENT_PORT="8765"` 这
 | `POST /api/translate/parse-share` | 路线A 文案解析 + 候选质量排序 |
 | `POST /api/translate/engine` | 引擎检测 + Luna 配置预览 |
 | `POST /api/translate/search` | 501：在线搜汉化还没有资源站源 |
+| `GET /api/openlist/list?path=/` | OpenList 渠道枚举（挂载的网盘/目录，需配置环境变量） |
+| `POST /api/openlist/download` | OpenList 渠道下载（异步任务 + 进度），文件落在下载区 |
 
 长任务跑后台线程，进度经 SSE 推，任务表也能轮询。清理/卸载同步执行但发 SSE 事件：
 同盘移动通常瞬间完成，跨盘大游戏会占住那一个请求线程，其它请求不受影响。
@@ -71,6 +73,10 @@ Windows PowerShell 里环境变量要分开设：`$env:GG_AGENT_PORT="8765"` 这
 - **网盘**：`GG_AGENT_PAN_ENGINE` 没配置时网盘链接直接 501 说明，不假装入队。
   配置了就走既有 `PanEngineClient`，协议用 mock 引擎在测试里验过，
   真账号扫码和百度都待真机。任务结果说的是 `submitted`（交给了引擎），不是下好了。
+- **OpenList 渠道**：`GG_AGENT_OPENLIST_URL` + `GG_AGENT_OPENLIST_TOKEN`
+  （token 用 `openlist admin token` 命令查）都配置后，`/api/openlist/*` 端点可用。
+  用户在 OpenList 里自己登录迅雷/UC/115 等网盘，凭证只在 OpenList 内部；
+  GG-Agent 只凭 token 枚举与下载。两者都缺时端点 501/503 如实报错。
 - **LunaTranslator**：引擎检测和配置预览是真的，一键启动待 Windows 真机。
 - **在线搜汉化**：没有资源站 fetch 源，501。贴文案解析那半边是真的。
 - **M4 数据修改**：后端还没实现，这轮没放假页面。
