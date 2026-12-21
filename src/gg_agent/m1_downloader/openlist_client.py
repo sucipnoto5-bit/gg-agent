@@ -66,6 +66,13 @@ _ERROR_KINDS: list[tuple[str, tuple[str, ...], str]] = [
         ("securitytokenexpired", "invalidaccesskeyid"),
         "网盘临时凭证已过期，去 OpenList 里重新登录该网盘账号后再试",
     ),
+    (
+        # 松果 2026-12-21 对表实证：部分驱动改排序报 query fail [61008]。
+        # 这是驱动不支持该排序，不是网络异常——降级不排序即可，别重试轰炸。
+        "sort_unsupported",
+        ("[61008]", "query fail 61008"),
+        "该网盘驱动不支持当前排序方式，已按默认顺序显示（不是网络故障）",
+    ),
 ]
 
 
@@ -75,6 +82,8 @@ def classify_error(code: int, message: str) -> tuple[str, str]:
     认不出的如实归 unknown、提示为空——不猜、不把真错误包装成假结论。
     """
     text = (message or "").lower()
+    if code == 61008:  # 业务码直接给 61008 时同 sort_unsupported
+        return "sort_unsupported", "该网盘驱动不支持当前排序方式，已按默认顺序显示（不是网络故障）"
     for kind, needles, hint in _ERROR_KINDS:
         if any(n in text for n in needles):
             return kind, hint
@@ -152,10 +161,42 @@ class OpenListClient:
             raise OpenListError(d.get("code", 500), d.get("message", "未知错误"))
         return d.get("data") or {}
 
-    def list(self, path: str = "/") -> list[dict]:
-        """枚举目录。返回条目列表（name/is_dir/size）。"""
-        data = self._call("POST", "/api/fs/list", {"path": path})
-        return data.get("content") or []
+    def list(self, path: str = "/", refresh: bool = False) -> list[dict]:
+        """枚举目录。返回条目列表（name/is_dir/size）。
+
+        上游 fs/list 是分页接口（page/per_page/refresh，响应带 total）。
+        以前只传 path、不看 total：大目录若上游默认分页，会静默少条目。
+        现在显式分页拉全：以 total 为准（驱动可能把 per_page 截小，
+        短页不等于最后一页）；total 缺失时以短页/空页收尾。
+        refresh=True 时让上游绕过缓存重新枚举（只在第一页传，避免每页刷）。
+        """
+        per_page = 1000
+        entries: list[dict] = []
+        page = 1
+        while True:
+            data = self._call(
+                "POST",
+                "/api/fs/list",
+                {
+                    "path": path,
+                    "page": page,
+                    "per_page": per_page,
+                    "refresh": bool(refresh) and page == 1,
+                },
+            )
+            content = data.get("content") or []
+            entries.extend(content)
+            total = data.get("total")
+            if isinstance(total, int) and len(entries) >= total:
+                break
+            if not content:
+                break
+            if not isinstance(total, int) and len(content) < per_page:
+                break
+            page += 1
+            if page > 1000:  # 上游不认分页时防死循环，如实报错不静默截断
+                raise OpenListError(500, f"{path} 目录分页异常：超过 1000 页仍未拉全")
+        return entries
 
     def get(self, path: str) -> dict:
         """单文件信息（name/size/raw_url 等）。"""

@@ -19,6 +19,7 @@ class FakeOpenList:
     def __init__(self):
         self.seen_auth = None
         self.files = ["/local/游戏/game.exe"]
+        self.list_bodies = []
 
     def __call__(self, port=0):
         svc = self
@@ -43,8 +44,20 @@ class FakeOpenList:
                     else:
                         self._json(200, {"code": 401, "message": "Invalid username or password"})
                 elif self.path == "/api/fs/list":
+                    svc.list_bodies.append(body)
                     if svc.seen_auth != TOKEN:
                         self._json(200, {"code": 401, "message": "token is invalidated"})
+                    elif body.get("path") == "/big":
+                        # 模拟驱动把 per_page 截到 100：短页不是最后一页，要看 total
+                        total = 250
+                        per_page = min(int(body.get("per_page") or 100), 100)
+                        page = int(body.get("page") or 1)
+                        start = (page - 1) * per_page
+                        content = [
+                            {"name": f"f{i}.bin", "is_dir": False, "size": i}
+                            for i in range(start, min(start + per_page, total))
+                        ]
+                        self._json(200, {"code": 200, "data": {"content": content, "total": total}})
                     elif body.get("path") == "/local":
                         self._json(
                             200,
@@ -190,6 +203,10 @@ def test_error_kinds_classified():
     assert classify_error(403, "SecurityTokenExpired")[0] == "credential_expired"
     assert classify_error(403, "InvalidAccessKeyId")[0] == "credential_expired"
     assert classify_error(403, "Too many unsuccessful sign-in attempts")[0] == "login_locked"
+    assert classify_error(500, "query fail [61008]")[0] == "sort_unsupported"
+    assert classify_error(61008, "query fail")[0] == "sort_unsupported"
+    assert "61008" not in classify_error(500, "file 61008.bin not found")[1]
+    assert classify_error(500, "file 61008.bin not found")[0] == "unknown"
     kind, hint = classify_error(500, "record not found")
     assert kind == "unknown" and hint == ""
     err = OpenListError(401, "Token is expired")
@@ -236,5 +253,26 @@ def test_download_refreshes_expired_raw_url_once(tmp_path):
         assert dest.read_bytes() == b"hello!"
         assert gets["n"] == 2  # 刷新了一次 fs/get
         assert len(seen) == 2 and seen[0].endswith("/p/stale-signature")
+    finally:
+        server.shutdown()
+
+
+def test_list_paginates_until_total():
+    """fs/list 分页：显式传 page/per_page/refresh，按 total 拉全不静默少条目。"""
+    svc = FakeOpenList()
+    server = svc(0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        client = OpenListClient(f"http://127.0.0.1:{server.server_address[1]}", TOKEN)
+        entries = client.list("/big", refresh=True)
+        assert len(entries) == 250
+        assert entries[0]["name"] == "f0.bin" and entries[-1]["name"] == "f249.bin"
+        assert [b["page"] for b in svc.list_bodies] == [1, 2, 3]
+        assert all(b["per_page"] == 1000 for b in svc.list_bodies)
+        assert [b["refresh"] for b in svc.list_bodies] == [True, False, False]
+        # 小目录一页收尾（假服务 /local 不带 total，短页即末页）
+        svc.list_bodies.clear()
+        assert client.list("/local")[0]["name"] == "游戏"
+        assert len(svc.list_bodies) == 1
     finally:
         server.shutdown()
