@@ -7,6 +7,7 @@ Tauri spawn 那半边待 Windows 真机。
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import queue
@@ -22,7 +23,8 @@ _SUBSCRIBERS: set[queue.Queue] = set()
 def publish_event(kind: str, data: dict) -> None:
     """广播进度事件（下载/解压/翻译）给所有 SSE 订阅者；无订阅者时静默丢弃。"""
     for q in list(_SUBSCRIBERS):
-        q.put({"kind": kind, "data": data})
+        with contextlib.suppress(queue.Full):  # 慢订阅者丢事件，绝不堵住发布方
+            q.put_nowait({"kind": kind, "data": data})
 
 
 def make_server(port: int = 0, token: str | None = None) -> tuple[ThreadingHTTPServer, str]:
@@ -67,7 +69,7 @@ def make_server(port: int = 0, token: str | None = None) -> tuple[ThreadingHTTPS
                 _SUBSCRIBERS.discard(q)
 
         def do_GET(self):  # noqa: N802
-            if self.headers.get("X-GG-Token") != token:
+            if not secrets.compare_digest(self.headers.get("X-GG-Token") or "", token):
                 return self._send(401, {"error": "unauthorized"})
             if self.path == "/health":
                 return self._send(200, {"ok": True, "version": __version__})
