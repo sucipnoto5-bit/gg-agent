@@ -47,6 +47,7 @@ def test_launch_oneclick_spawns_both(tmp_path, monkeypatch):
     game_dir = make_game(tmp_path, ["Game.rgss3a", "Game.exe"])
     (game_dir / "Game.exe").write_bytes(b"MZ")
     spawned = []
+    (tmp_path / "LunaTranslator.exe").write_bytes(b"MZ")
 
     class FakePopen:
         def __init__(self, args, **kw):

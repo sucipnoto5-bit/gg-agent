@@ -30,12 +30,12 @@ def detect_engine(game_dir: str | Path) -> str:
         return "unity"
     if any(n.endswith(".rpa") for n in names):
         return "renpy"
-    if any(n in names for n in ("game.rgss3a", "rgss3a", "rgss2a", "rgssa")):
-        return "rpgmaker"
-    if "krkr.exe" in names or "data.xp3" in names:
-        return "kirikiri"
-    if (root / "Game.exe").exists() or "game.exe" in names:
-        return "rpgmaker"
+    if any(n.endswith((".rgss3a", ".rgss2a", ".rgssa")) for n in names) or "rpg_core.js" in names:
+        return "rpgmaker"  # VX Ace 及以前看封包，MV/MZ 看 rpg_core.js
+    if any(n.endswith(".xp3") for n in names):
+        return "kirikiri"  # 封包不一定叫 data.xp3（arc.xp3 等）
+    # 不拿 Game.exe 当兜底：Wolf/自制引擎/改名游戏全会被误判成 rpgmaker，
+    # unknown 让上层走自动 HOOK，比错的专用码强。
     return "unknown"
 
 
@@ -49,8 +49,9 @@ LUNA_HOOK_TEMPLATE = {
 }
 
 
-def build_luna_config(engine: str, *, ollama_model: str = "qwen2.5:7b",
-                      ollama_host: str = "http://127.0.0.1:11434") -> dict:
+def build_luna_config(
+    engine: str, *, ollama_model: str = "qwen2.5:7b", ollama_host: str = "http://127.0.0.1:11434"
+) -> dict:
     """生成 LunaTranslator 配置模板：HOOK 策略 + Ollama 翻译后端。"""
     hook = LUNA_HOOK_TEMPLATE.get(engine, LUNA_HOOK_TEMPLATE["unknown"])
     return {
@@ -100,6 +101,10 @@ def launch_oneclick(
     spawner=subprocess.Popen,
 ) -> tuple[subprocess.Popen, subprocess.Popen]:
     """一键启动：先拉起游戏，再拉起 LunaTranslator（外部进程，分离进程组）。"""
+    for exe, what in ((game_exe, "游戏"), (luna_exe, "LunaTranslator")):
+        if not Path(exe).exists():
+            raise FileNotFoundError(f"{what} 程序不存在: {exe}")
+    Path(config_dir).mkdir(parents=True, exist_ok=True)
     engine = engine or detect_engine(Path(game_exe).parent)
     cfg = build_luna_config(engine)
     (Path(config_dir) / "luna_ggagent.json").write_text(
