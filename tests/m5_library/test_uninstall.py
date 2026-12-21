@@ -58,9 +58,12 @@ def test_uninstall_zero_true_delete(game, tmp_path):
 
 
 def test_uninstall_with_saves_in_scope_refused(game, tmp_path):
-    """存档目录在删除面内：拒绝自动删，要求用户先自行确认。"""
+    """存档目录在删除面内：拒绝自动删，要求用户先自行确认。
+
+    原用例把存档放在游戏目录外也要求拒绝，那其实是 bug：外部存档不在删除面。
+    """
     gate = UninstallGate()
-    saves = tmp_path / "saves"
+    saves = game / "save"
     saves.mkdir()
     plan = build_uninstall_plan(game, save_dirs=[str(saves)])
     token = gate.issue_confirmation(plan)
