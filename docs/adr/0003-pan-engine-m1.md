@@ -42,7 +42,7 @@
 **结论：MVP 认夸克+百度（galgame 资源大头），123/Mega 可选支持，UC/115/迅雷/飞猫后置。**
 
 - pan-engine 现成 Provider：百度/夸克/123/Mega/PikPak/直链/Telegram/磁力——覆盖 galgame 资源大头
-- pan-engine 没有的：UC/115/迅雷/飞猫 → **后置到 MVP 之后**（阶段4+ 评估：自写 driver 或等上游支持或接 OpenList）
+- pan-engine 没有的：UC/115/迅雷/飞猫 → **后置到 MVP 之后**（阶段4+ 评估：自写 driver 或等上游支持或接 OpenList）→ **2026-12-21 已定接入方案：OpenList 本地桥接（81 驱动全覆盖，含迅雷/UC/115/飞猫），详见 docs/channel-roadmap.md**
 - 降级链：pan-engine（主路）→ 直链 aria2（保底1）→ 监控目录（保底2）——三路至少一路通，Day 8 输入不断档
 
 ## 风险与 spike（写入 dev-schedule 周1）
