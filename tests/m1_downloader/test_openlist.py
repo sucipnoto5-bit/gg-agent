@@ -289,3 +289,37 @@ def test_classify_403_without_message_is_ambiguous_not_unknown():
     assert classify_error(403, "ForbiddenDriveNotValid")[0] == "drive_invalid"
     assert classify_error(403, "SecurityTokenExpired")[0] == "credential_expired"
     assert classify_error(500, "")[0] == "unknown"
+
+
+def test_download_refetch_is_bounded(tmp_path):
+    """直链反复 403 且每次换新签名：最多重取 3 次就停，不无限循环。"""
+    import urllib.error
+
+    import gg_agent.m1_downloader.openlist_client as oc
+
+    client = OpenListClient("http://127.0.0.1:1", TOKEN)
+    client.get = lambda p: {"name": "game.exe", "raw_url": "http://x/p/0"}
+    n = {"i": 0}
+
+    def rotating(p):
+        n["i"] += 1
+        return f"http://x/p/{n['i']}"
+
+    client.raw_url = rotating
+    seen = []
+
+    def always_403(url, dest, on_progress=None):
+        seen.append(url)
+        raise urllib.error.HTTPError(url, 403, "Forbidden", None, None)
+
+    real = oc.direct_download
+    oc.direct_download = always_403
+    try:
+        try:
+            client.download("/local/game.exe", tmp_path)
+            raise AssertionError("should have raised")
+        except urllib.error.HTTPError as e:
+            assert e.code == 403
+    finally:
+        oc.direct_download = real
+    assert seen == ["http://x/p/0", "http://x/p/1", "http://x/p/2", "http://x/p/3"]

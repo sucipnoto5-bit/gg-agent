@@ -231,16 +231,20 @@ class OpenListClient:
         dest = (dest_dir / _safe_dest_name(name)).resolve()
         if dest.parent != dest_dir:  # 净化后的兜底门，理论上到不了这
             raise OpenListError(500, f"文件名净化后仍越出下载区：{name!r}")
-        try:
-            return direct_download(raw_url, dest, on_progress=on_progress)
-        except urllib.error.HTTPError as e:
-            if e.code not in (401, 403):
-                raise
-            # raw_url 是带临时签名的直链，长任务/排队后可能已过期
-            # （上游实测 SecurityTokenExpired 形态）。重新 fs/get 拿新
-            # 直链重试一次；.part 续传在 direct_download 里，已下部分不丢。
-            # 只重试一次：新直链还 401/403 多半是凭证真失效，如实抛给用户。
-            fresh = self.raw_url(src_path)
-            if fresh == raw_url:
-                raise
-            return direct_download(fresh, dest, on_progress=on_progress)
+        # raw_url 是带临时签名的直链，长任务/排队后可能已过期（上游实测
+        # SecurityTokenExpired，刷新后又可能转 InvalidAccessKeyId——松果
+        # 2026-12-21 对表差异 2）。401/403 时重新 fs/get 拿新直链重试，
+        # .part 续传在 direct_download 里，已下部分不丢。累计最多重取
+        # 3 次且每次直链必须换新：还失败就是凭证真失效，如实抛给用户，
+        # 不无限循环轰炸上游。
+        url = raw_url
+        for attempt in range(4):
+            try:
+                return direct_download(url, dest, on_progress=on_progress)
+            except urllib.error.HTTPError as e:
+                if e.code not in (401, 403) or attempt == 3:
+                    raise
+                fresh = self.raw_url(src_path)
+                if fresh == url:
+                    raise
+                url = fresh
