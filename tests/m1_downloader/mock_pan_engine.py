@@ -3,6 +3,11 @@
 import json
 import sys
 
+# protocol.json 是 UTF-8 JSON 行。Windows 管道默认 cp1252 时，
+# 父进程按 utf-8 发的中文文案在这里直接 UnicodeDecodeError（CI 红因之一）。
+sys.stdin.reconfigure(encoding="utf-8")
+sys.stdout.reconfigure(encoding="utf-8")
+
 for line in sys.stdin:
     req = json.loads(line)
     rid, m, p = req["id"], req["method"], req.get("params", {})

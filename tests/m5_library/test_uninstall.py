@@ -19,7 +19,7 @@ def test_plan_lists_scope_and_saves(game, tmp_path):
     saves.mkdir()
     plan = build_uninstall_plan(game, save_dirs=[str(saves)])
     assert plan.file_count == 2 and plan.size_bytes == 100 * 2 + 1000
-    assert plan.saves_kept == [str(saves)]
+    assert plan.saves_kept == [str(saves.resolve())]  # 计划里存 resolve 后的路径
     assert plan.plan_id
 
 
