@@ -64,3 +64,9 @@ class TaskQueue:
     def get(self, tid: str) -> dict:
         row = self.conn.execute("SELECT * FROM download_tasks WHERE id=?", (tid,)).fetchone()
         return dict(row)
+
+    def list(self, limit: int = 100) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT * FROM download_tasks ORDER BY created_at DESC LIMIT ?", (limit,)
+        ).fetchall()
+        return [dict(r) for r in rows]

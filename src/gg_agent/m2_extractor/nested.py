@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -57,10 +58,12 @@ def extract_nested(
     max_depth: int = 5,
     max_total_bytes: int = 50 << 30,
     password_for=None,
+    on_progress=None,
 ) -> NestedResult:
     """递归解压：产物里还有压缩包就继续，中间包进隔离区（红线1）。
 
     password_for(path)->str|None 由 D5 密码库注入。
+    on_progress(dict) 可选进度回调（侧车转 SSE）；回调抛错不能杀解压。
     """
     s = scheduler or Scheduler()
     result = NestedResult()
@@ -75,11 +78,26 @@ def extract_nested(
             result.reports.append(f"分卷缺卷 {vol.base}: 缺 {vol.missing}，不硬解压")
             return
         pwd = password_for(path) if password_for else None
+        if on_progress:
+            with contextlib.suppress(Exception):  # 进度回调不能杀正事
+                on_progress({"stage": "extracting", "archive": path.name, "depth": depth})
         r = s.extract(path, out, password=pwd, budget=budget[0])
         if r.degraded:
             result.reports.append(f"{path.name}: {r.degraded}")
             return
         result.layers = max(result.layers, depth)
+        if on_progress:
+            with contextlib.suppress(Exception):  # 进度回调不能杀正事
+                on_progress(
+                    {
+                        "stage": "layer_done",
+                        "archive": path.name,
+                        "depth": depth,
+                        "files": len(r.files),
+                        "backend": r.backend,
+                        "format": r.format,
+                    }
+                )
         for f in r.files:
             budget[0] -= f.stat().st_size
             if budget[0] < 0:

@@ -6,7 +6,7 @@ aria2 没装时标准库实现 Range 续传；aria2 在真机上可替换同一�
 
 from __future__ import annotations
 
-import shutil
+import contextlib
 import time
 import urllib.error
 import urllib.parse
@@ -41,9 +41,18 @@ def health_check(url: str, timeout: float = 10) -> dict:
 
 
 def direct_download(
-    url: str, dest: str | Path, *, expected_sha256: str | None = None, timeout: float = 60
+    url: str,
+    dest: str | Path,
+    *,
+    expected_sha256: str | None = None,
+    timeout: float = 60,
+    on_progress=None,
 ) -> Path:
-    """直链下载：.part 续传（Range），完成后 SHA256 校验再落名。"""
+    """直链下载：.part 续传（Range），完成后 SHA256 校验再落名。
+
+    on_progress(已下字节, 总字节|None) 每块回调；服务器没给长度时总字节为
+    None，GUI 显示已下量而不是编一个百分比。回调抛错不能杀下载。
+    """
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")
@@ -61,8 +70,16 @@ def direct_download(
         return dest
     with resp as r:
         mode = "ab" if have and r.status == 206 else "wb"
+        done = have if mode == "ab" else 0
+        length = r.headers.get("Content-Length")
+        total = done + int(length) if length and str(length).isdigit() else None
         with open(part, mode) as out:
-            shutil.copyfileobj(r, out)
+            while chunk := r.read(1 << 18):
+                out.write(chunk)
+                done += len(chunk)
+                if on_progress:
+                    with contextlib.suppress(Exception):  # 进度回调不能杀正事
+                        on_progress(done, total)
     if expected_sha256 and sha256_file(part) != expected_sha256:
         raise ValueError("SHA256 校验失败，保留 .part 供排查")
     part.replace(dest)

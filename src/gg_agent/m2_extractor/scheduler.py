@@ -27,6 +27,7 @@ class Entry:
     size: int
     is_link: bool = False
     is_dir: bool = False
+    encrypted: bool = False
 
 
 @dataclass
@@ -145,6 +146,7 @@ class ZipBackend:
                     i.file_size,
                     is_link=(i.external_attr >> 16) & 0o170000 == 0o120000,
                     is_dir=i.is_dir(),
+                    encrypted=bool(i.flag_bits & 1),
                 )
                 for i in z.infolist()
             ]
@@ -188,7 +190,7 @@ class SevenZipBackend:
         # stdin 必须关掉：加密包没给密码时 7z 会在终端等输入，进程直接挂死（实测）。
         # 密码经 stdin 喂入（红线：`-p密码` 不进进程命令行），空 -p 只在包真加密时才触发提示。
         return subprocess.run(
-            [self.exe, *args],
+            [self.exe, "-sccUTF-8", *args],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -236,6 +238,7 @@ class SevenZipBackend:
                 or e.get("Attributes", "").strip().endswith("l")
                 or " l" in e.get("Attributes", ""),
                 is_dir=e.get("Folder") == "+" or e.get("Attributes", "").startswith("D"),
+                encrypted=e.get("Encrypted") == "+",
             )
             for e in entries[1:]
             if "Path" in e
@@ -266,6 +269,8 @@ class UnrarBackend:
             raise BackendUnavailable("unrar 未安装")
         # 密码不进命令行：不带 -p 时 unrar 遇加密包会在 stdin 等输入，喂入即可
         return subprocess.run(
+            # unrar 没等价的控制台字符集开关（实测 -sccUTF-8 直接 Unknown option），
+            # Windows 上日文清单名可能花；解压落盘名不受影响，清单仅供展示/校验大小。
             [self.exe, *args],
             capture_output=True,
             text=True,
@@ -339,6 +344,84 @@ class Scheduler:
 
     def candidates(self, fmt: str):
         return [b for b in self.backends if fmt in b.formats and getattr(b, "exe", True)]
+
+    def inspect(self, archive: str | Path, password: str | None = None) -> dict:
+        """解压计划用的只读检查：格式/后端/清单/是否加密/安全拦截原因。
+
+        不写盘。密码缺失或错误不是异常，而是计划里 needs_password=True，
+        GUI 据此弹密码框；清单校验失败（穿越/炸弹）进 safety_error，
+        让用户在点执行前就看见会被拦、为什么被拦。
+        """
+        archive = Path(archive)
+        fmt = detect_format(archive)
+        base = {
+            "format": fmt,
+            "backend": None,
+            "entries": [],
+            "total_bytes": 0,
+            "encrypted": False,
+            "needs_password": False,
+            "password_rejected": False,
+            "degraded": None,
+            "safety_error": None,
+        }
+        if fmt == "unknown":
+            return {**base, "degraded": "未知格式，报告用户不硬猜"}
+        if fmt == "xp3":
+            return {
+                **base,
+                "degraded": "GARbro 无可调 CLI（spike-1 结论），xp3 待自研薄解析",
+            }
+        cands = self.candidates(fmt)
+        if not cands:
+            return {
+                **base,
+                "degraded": f"{fmt} 无可用后端（7-Zip/unrar 未装？见平台矩阵）",
+            }
+        errors = []
+        for cand in cands:
+            try:
+                entries = cand.list(archive, password)
+            except PasswordRequired:
+                # 头部加密（-mhe=on）时清单本身就读不了，这不是后端坏了
+                return {
+                    **base,
+                    "backend": cand.name,
+                    "encrypted": True,
+                    "needs_password": True,
+                    "password_rejected": bool(password),
+                }
+            except Exception as e:
+                errors.append(f"{cand.name}: {type(e).__name__} {e}")
+                continue
+            safety_error = None
+            try:
+                validate_archive_entries(
+                    [(e.name, e.size, e.is_link) for e in entries if not e.is_dir],
+                    max_total_bytes=self.max_total_bytes,
+                )
+            except SafetyError as e:
+                safety_error = str(e)
+            encrypted = any(e.encrypted for e in entries)
+            return {
+                **base,
+                "backend": cand.name,
+                "entries": [
+                    {
+                        "name": e.name,
+                        "size": e.size,
+                        "is_dir": e.is_dir,
+                        "is_link": e.is_link,
+                        "encrypted": e.encrypted,
+                    }
+                    for e in entries
+                ],
+                "total_bytes": sum(e.size for e in entries if not e.is_dir),
+                "encrypted": encrypted,
+                "needs_password": encrypted and not password,
+                "safety_error": safety_error,
+            }
+        return {**base, "degraded": "；".join(errors)}
 
     def extract(
         self,
