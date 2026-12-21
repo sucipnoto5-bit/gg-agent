@@ -1,6 +1,6 @@
 # GG-Agent 交接文档（HANDOVER）
 
-> **最后更新**：2026-12-21
+> **最后更新**：2026-12-21（第二次：muse PR 链审查合并）
 > **写给**：下一个接手的会话 / 模型 / Agent
 > **本文档是进度的唯一权威来源。读完本文再动手，不要凭记忆猜。**
 
@@ -14,8 +14,8 @@ GG-Agent（GalGame Agent）——面向日式 galgame 玩家的 AI Agent 一站�
 - **仓库（公开·开发主仓）**：https://github.com/sucipnoto5-bit/gg-agent
 - **备份仓（私有·已归档）**：https://github.com/muzimu217/gg-agent-backup
 - **本地路径**：`E:\GG-Agent`
-- **当前进度**：Day 1 完成（脚手架全绿）；issue #1/#3 已处理关闭
-- **下一步**：Day 2 —— core/safety.py 安全护栏 + GUI 轨道（sidecar HTTP）
+- **当前进度**：Day 1~10 代码已全部进入 main（muse 的 D2-D10 stacked 链经主 agent 审查后合并，main = `9512e7e`，测试全绿）；issue #1/#3 已关闭
+- **下一步**：muse 两个 follow-up 修复（7z 密码 stdin 化、test_hardening 平台 skipif）→ Day 11 翻译路线A → 真机验证清单（见 §3）
 - **完整规划**：`docs/dev-schedule.md`（15 天按天日程 + KPI）
 
 ---
@@ -61,7 +61,13 @@ galgame 玩家的痛点：找资源要翻网盘、下载要处理改后缀压缩
       引用清单许可证修正 / 六决策项拍板（ADR-0002）/ 15 天保质排法修订 / 新底座采纳
 - [x] issue #3（pan-engine）三决策拍板（ADR-0003）：外部进程 JSON 协议路线 / 联系作者 /
       MVP 夸克+百度，UC/115/迅雷/飞猫后置
-- [x] Day 1 已提交推送（`7071c19`），PR #4/#5 已 squash 合并（main = `1e499f6`，CI 全绿）
+- [x] Day 1 已提交推送（`7071c19`），PR #4/#5 已 squash 合并
+- [x] **Day 2~10 全部代码进入 main（2026-12-21）**：贡献者 muse 提交 D2~D10 stacked PR 链
+      （#7~#16：安全护栏/解压调度/嵌套解压/密码库/pan-engine 适配/三路降级/Agent 编排/MCP/
+      真机加固/游戏库），主 agent 逐个审查 diff + 本地实测全绿后整链合并（main = `9512e7e`）。
+      合并方式：整链快进推送（PR #9~#16 以 closed 方式收档，#7/#8 已 squash）
+- [x] 审核反馈已留（PR #7 评论 + issue #6）：muse 待修两项——
+      ① 7z/unrar 密码走命令行，需改 stdin/env（红线）；② test_hardening Linux-only 测试加 skipif
 
 ### GitHub issue / PR 状态
 
@@ -83,25 +89,14 @@ galgame 玩家的痛点：找资源要翻网盘、下载要处理改后缀压缩
 
 ---
 
-## 3. 下一步：Day 2（见 docs/dev-schedule.md）
+## 3. 下一步（见 docs/dev-schedule.md）
 
-**安全护栏内核（core/safety.py）——整个产品的信任基石，所有破坏性操作都要过它：**
+**先清 muse 的两个 follow-up（可由任一 agent 做）：**
+1. `m2_extractor/scheduler.py`：7z/unrar 密码经 `-p{password}` 命令行传递 → 改 stdin 或临时 env（红线：密码不进命令行）
+2. `tests/test_hardening.py::test_linux_crypto_secret_service`：加 `@pytest.mark.skipif(sys.platform != "linux", ...)`，Windows 本地跑测才绿
 
-1. 备份函数：写前 copy2 + SHA256 记录
-2. 校验函数：写后 SHA256 比对，不匹配自动回滚
-3. 软删除：**盘类型前置检查**（网络盘/USB/超配额 → 拒绝回收站，走**隔离区兜底**：
-   移动到 `隔离区/日期/` + 保留期 30 天 + op_log 记录路径，ADR-0002 决策四）
-4. op_log 落盘（append-only）+ **op_log 需 operation_id 字段**（schema 迁移：`core/migrations/NNN_*.py`）
-5. 解压不可信包安全：先 list 校验、拒链接(junction)、跨层字节预算（zip bomb 上限）、隔离目录核对、不自动执行产物
-6. op_log 卫生：`7z -p密码` 不进进程命令行记录（stdin 或临时 env 传递）
-
-**GUI 轨道（并行启动）**：
-
-- `gg_agent/server.py`：FastAPI localhost-only + token 握手（IPC=本地 HTTP，ADR-0002 决策一）
-- Tauri spawn 侧车 + 路由骨架
-
-**周1 spike（T-验证轨道，见 dev-schedule「周1 前置 spike」）**：
-GARbro CLI / LunaTranslator 自动化 API / VNDB+Bangumi / fixture 库 / **pan-engine（spike-5）**
+**Day 11（翻译路线A：找现成中文）** + **真机验证清单**：回收站真路径、GetDriveTypeW、
+Tauri spawn 侧车、真加密 RAR fixture、pan-engine 真账号 spike-5（详见 PR #7 描述）
 
 ---
 
