@@ -54,7 +54,10 @@ def test_symlink_game_dir_refused(tmp_path):
     real.mkdir()
     (real / "f").write_text("x")
     link = tmp_path / "link"
-    link.symlink_to(real, target_is_directory=True)
+    try:
+        link.symlink_to(real, target_is_directory=True)
+    except OSError:
+        pytest.skip("本机不能建 symlink（Windows 需开发者模式/管理员）")
     with pytest.raises(ValueError, match="符号链接"):
         build_uninstall_plan(link)
 

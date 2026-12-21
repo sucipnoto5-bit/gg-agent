@@ -97,6 +97,13 @@ def handle(reg: ToolRegistry, msg: dict) -> dict | None:
 def serve(reg: ToolRegistry, stdin=None, stdout=None) -> None:
     stdin = stdin or sys.stdin
     stdout = stdout or sys.stdout
+    # JSON-RPC 按协议就是 UTF-8。Windows runner 的管道默认 cp1252，
+    # 工具描述里的中文一写就 UnicodeEncodeError 杀掉 server（CI 红因之一，
+    # Linux 上用 PYTHONIOENCODING=cp1252 复现过）。真流才 reconfigure，
+    # 测试注入的 StringIO 没这方法就跳过。
+    for stream in (stdin, stdout):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     for line in stdin:
         if not line.strip():
             continue

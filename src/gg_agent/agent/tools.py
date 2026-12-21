@@ -86,11 +86,24 @@ class ToolRegistry:
         self.ws.log("m1", "download", op, "success" if r["route"] != "none" else "failed")
         return {**r, "operation_id": op}
 
-    def extract(self, archive: str, op: str | None = None) -> dict:
+    def extract(
+        self,
+        archive: str,
+        op: str | None = None,
+        *,
+        password: str | None = None,
+        password_for=None,
+        on_progress=None,
+    ) -> dict:
         op = op or uuid.uuid4().hex[:12]
         dest = self.ws.root / "extracted" / Path(archive).stem
         self.ws.log("m2", "extract", op, "started", archive)
-        r = extract_nested(archive, dest)
+        # 密码只在内存里传给后端，绝不进 op_log（红线7）。
+        # 嵌套包默认共用外层密码——资源站包通常如此；内层密码不同时
+        # 密码库回调 password_for 可以逐包给，侧车目前传的就是它。
+        if password_for is None and password:
+            password_for = lambda _p: password  # noqa: E731
+        r = extract_nested(archive, dest, password_for=password_for, on_progress=on_progress)
         self.ws.log("m2", "extract", op, "success", dest)
         return {
             "files": [str(p) for p in r.files],
@@ -127,12 +140,27 @@ class ToolRegistry:
         self.ws.log("m5", "deploy", op, "success", dest)
         return {"path": str(dest), "operation_id": op}
 
-    def cleanup_plan(self) -> dict:
+    def cleanup_plan(self, paths: list[str] | None = None) -> dict:
+        """清理计划。paths 为空 = 下载/解压区全部中间文件；给了就只计划勾选的那些。
+
+        勾选路径仍要落在下载/解压区内（调用方已做四区限定，这里再核一遍，
+        执行时 cleanup_execute 还会第三次核——删除面不靠单层把关）。
+        """
         items = []
-        for zone in ("downloads", "extracted"):
-            for p in (self.ws.root / zone).rglob("*"):
-                if p.is_file():
+        if paths:
+            for raw in paths:
+                p = Path(raw)
+                if not p.is_file() or not p.is_relative_to(self.ws.root):
+                    continue
+                zone = p.relative_to(self.ws.root).parts[0]
+                if zone in ("downloads", "extracted"):
                     items.append({"path": str(p), "size": p.stat().st_size, "zone": zone})
+        else:
+            for zone in ("downloads", "extracted"):
+                for p in (self.ws.root / zone).rglob("*"):
+                    if p.is_file():
+                        items.append({"path": str(p), "size": p.stat().st_size, "zone": zone})
+        items.sort(key=lambda i: i["path"])  # 计划哈希不能跟文件系统遍历顺序走
         plan = {"items": items, "created": time.time()}
         plan["plan_id"] = hashlib.sha256(json.dumps(items, sort_keys=True).encode()).hexdigest()[
             :16

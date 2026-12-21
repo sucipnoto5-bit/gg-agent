@@ -67,6 +67,7 @@
 | [docs/reference-projects.md](docs/reference-projects.md) | 各模块开源参考项目 + 许可证合规策略 |
 | [docs/dev-schedule.md](docs/dev-schedule.md) | MVP 15 天按天日程 + KPI 度量 |
 | [docs/git-workflow.md](docs/git-workflow.md) | 分支/commit/SemVer/PR/CI-CD/治理规范 |
+| [docs/sidecar-api.md](docs/sidecar-api.md) | 侧车业务 API、GUI 接线、开发模式与未接部分 |
 | [docs/adr/](docs/adr/) | 架构决策记录 |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 贡献指南 |
 
@@ -82,9 +83,12 @@ uv sync
 uv run pytest                    # 测试绿灯
 uv run gg-agent --help          # CLI 模式（db init / db selftest）
 
-# GUI + 侧车（Day 1 已落地，需 Rust + Node）
-cd src-tauri && cargo check    # Rust shell 编译验证
-uv run tauri dev                # 启动 GUI + Python 侧车
+# GUI 开发模式（纯浏览器 + 侧车，不需要 Rust）
+GG_AGENT_WORKSPACE=~/GG-Agent GG_AGENT_PORT=8765 GG_AGENT_TOKEN=<自己定一个> \
+  uv run python -m gg_agent.server     # 终端 1：侧车
+cd frontend && npm ci && npm run dev   # 终端 2：http://127.0.0.1:1420，页面里填 token
+# Tauri 桌面版：Rust shell 会自己 spawn 侧车，但还没在 Windows 真机跑过，
+# 见 docs/sidecar-api.md 的 Tauri 一节
 ```
 
 ## 许可证

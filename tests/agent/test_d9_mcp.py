@@ -15,7 +15,11 @@ class Client:
             f"serve(ToolRegistry(Workspace({str(root)!r})))"
         )
         self.p = subprocess.Popen(
-            [sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+            [sys.executable, "-c", code],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",  # 协议编码写死，不跟 Windows 控制台 cp1252 走
         )
         self.n = 0
 
