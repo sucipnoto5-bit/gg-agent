@@ -207,7 +207,7 @@ gg-agent-pwd-dict   ← 社区密码字典（众包，独立 repo+许可证）
 - Issue 模板：bug 报告（复现步骤+环境）/ 功能建议 / 样本求助（解压失败的游戏包，注意版权：只收元数据不收本体）
 - PR 准入：CI 全绿 + 审核通过 + 许可证合规（新增依赖过合规表）
 - 行为准则：Contributor Covenant（标准模板）
-- 安全漏洞：私下披露通道（security.md 给邮箱，不公开 issue）
+- 安全漏洞：私下披露通道（SECURITY.md 的 GitHub 私下漏洞报告，不公开 issue 细节）
 
 ### 版本支持策略
 - 只维护最新 minor（v0.2.x 发版后，v0.1.x 停止修复，安全红线类 bug 例外回移至 latest 3 个 minor）
