@@ -77,9 +77,10 @@ def test_scan_recognizes_engine_save_dirs_and_keeps_known_path(tmp_path):
             ("/manual/saves",),
         )
         conn.commit()
-        import shutil
-
-        shutil.rmtree(ws.root / "games" / "Kirikiri" / "savedata")
+        # 存档目录改名模拟「这次没扫到」，不用真删（红线扫描禁 rmtree）
+        (ws.root / "games" / "Kirikiri" / "savedata").rename(
+            ws.root / "games" / "Kirikiri" / "moved-away"
+        )
         scan_library(conn, ws.root / "games")
         row = conn.execute("SELECT save_path FROM installed_games WHERE name='Kirikiri'").fetchone()
         assert row[0] == "/manual/saves"
