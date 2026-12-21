@@ -2,7 +2,7 @@
 name = "gg-agent"
 version = "0.1.0"
 description = "GG-Agent (GalGame Agent): AI Agent 一站式 galgame 工作台"
-authors = ["muzimu217"]
+authors = ["sucipnoto5-bit"]
 edition = "2021"
 rust-version = "1.77"
 

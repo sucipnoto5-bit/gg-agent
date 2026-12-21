@@ -12,8 +12,7 @@ GG-Agent（GalGame Agent）——面向日式 galgame 玩家的 AI Agent 一站�
 找资源 → 下载 → 解压 → 汉化 → 部署 → 改数据 → 清理，全流程自动化。
 
 - **仓库（公开·开发主仓）**：https://github.com/sucipnoto5-bit/gg-agent
-- **备份仓（私有·已归档）**：https://github.com/muzimu217/gg-agent-backup
-- **本地路径**：`E:\GG-Agent`
+- **本地路径**：clone 到任意目录即可；下文命令一律以仓库根目录为当前目录，不写本机绝对路径
 - **当前进度**：**MVP v0.1.0 全量收编**——D2~D15 全部代码在 main（main = `523d3f3`），包含侧车业务端点+GUI 真链路（#21）、Luna 配置对齐真实 schema+复核修复（#25）；CI 三 job 全绿；外部贡献者 Muse 的全部 PR 已审查合并
 - **下一步**：真机清单——百度扫码链路、Luna 真机验证（配置并入+拷模块文件后真游戏出不出中文）、Tauri 完整窗口启动、打包（PyInstaller/MSI）；打 tag v0.1.0 待真机清单清完
 - **完整规划**：`docs/dev-schedule.md`（15 天按天日程 + KPI）
@@ -105,17 +104,17 @@ Tauri spawn 侧车、真加密 RAR fixture、pan-engine 真账号 spike-5（详�
 | 工具 | 位置/版本 | 备注 |
 |---|---|---|
 | Python | 3.12.6 | |
-| uv | `C:\Users\cheng\.local\bin\uv.exe` | **不在 PATH**，用全路径或先 export |
-| Node / npm | v22.14.0 / 10.9.2 | npm 默认 harmonyos 镜像缺 @tauri-apps，**须加 `--registry=https://registry.npmjs.org`** |
+| uv | 用户目录下 `.local/bin/`（如 `%USERPROFILE%\.local\bin\uv.exe`） | 可能**不在 PATH**，用全路径或先加进 PATH |
+| Node / npm | v22.14.0 / 10.9.2 | 若本机 npm 镜像缺 @tauri-apps，安装时加 `--registry=https://registry.npmjs.org` |
 | Rust | 1.100.1（`~/.cargo/bin`） | |
-| MSVC | VS2022 Build Tools 已装（MSVC+Windows SDK） | Tauri 编译硬依赖，agent 无法自装（token 422），**Owner 已手动装** |
+| MSVC | VS2022 Build Tools 已装（MSVC+Windows SDK） | Tauri 编译硬依赖，需手动安装 |
 | Ollama | 已装，qwen2.5:7b 已下载 | 翻译后端 |
 
 常用命令：
 
 ```bash
-# Python 测试（必须全绿）
-cd E:/GG-Agent && uv run pytest tests/ -q
+# Python 测试（必须全绿；在仓库根目录执行）
+uv run pytest tests/ -q
 # lint/format
 uv run ruff check src/ tests/ scripts/ && uv run ruff format --check src/ tests/ scripts/
 # safety-scan（退出0=通过）
@@ -128,16 +127,12 @@ cd src-tauri && cargo check
 
 ---
 
-## 5. GitHub 推送流程（凭证规则，重要）
+## 5. GitHub 协作与凭证原则
 
-- 开发账号：**sucipnoto5-bit**（Owner 小号）；主号 muzimu217/gg-agent-backup 是私有归档仓
-- **PAT 不写入任何文件/记忆/配置**：需要推送时向 Owner 索取 token，
-  用一次性 URL 推送并**脱敏输出**（`sed 's/ghp_[A-Za-z0-9]*/[REDACTED]/g'`），推完即弃
-- remote origin 已是干净 URL：`https://github.com/sucipnoto5-bit/gg-agent.git`
-- 全局 `credential.helper=manager-core` 已损坏（Git for Windows 的坑），
-  已为 github.com 单独配置 `credential.https://github.com.helper=!gh auth git-credential`
-- 分支保护 ruleset：**agent 无法创建**（fine-grained token 调 rulesets API 持续 422），
-  需 Owner 网页手动开——完整步骤在 `docs/git-workflow.md` §7「⚠ 待 Owner 操作」
+- 本仓库是公开仓库：**任何本机信息都不进仓库**——本机绝对路径、系统用户名、账号对应关系、磁盘/加密状态、个人邮箱、凭证操作细节，一律不写进文档、commit message 或 PR 描述；命令示例用相对路径或占位符。
+- **凭证不入文件**：token 不写入任何文件、记忆、配置、日志或 remote URL；只通过各自环境的安全凭证存储使用，推完不留痕。
+- **最小权限**：开发凭证只给干活必需的范围，不带管理类权限；权限不够的事（分支保护 ruleset 等）由 Owner 在 GitHub 网页手动完成，步骤见 `docs/git-workflow.md` 的「待 Owner 操作」节。
+- 多 agent 共用同一 GitHub 身份：走分支 + PR，不直推 main；身份写进 PR 标题/trailer（见 §9）。
 
 ## 6. 用户偏好与红线（必须遵守，违反即返工）
 
@@ -147,8 +142,7 @@ cd src-tauri && cargo check
 4. **M4 边界**：MVP 内只读解析+备份，内存修改后置（ADR-0002 决策三）
 5. **凭证零上传**：DPAPI 本地加密，不写入文件/记忆/配置
 6. **版权边界**：资源库只存元数据，不分发游戏本体；GPL/AGPL 组件外部进程调用（不链接不注入 DLL）
-7. **E 盘 BitLocker**：已加密+保护关闭状态，**保持现状不解密不折腾**（Owner 决策 2026-12-21），锁+感叹号图标为虚警忽略
-8. **交流语言**：中文
+7. **交流语言**：中文
 
 ---
 
@@ -156,7 +150,6 @@ cd src-tauri && cargo check
 
 - 「天川纱雪与屋敷的九怪奇」游戏汉化项目：**已用社区汉化版（v1.3.1）部署完结**，
   自翻成果（3699处替换）与中间产物已清理，存档已保留
-- E 盘加密/解密决策：已终结（保持现状）
 - Unity IL2CPP 写回技术路线：已验证（lz4hc 分块重压缩），结论沉淀在 m3_translator/README.md
 - Google/MyMemory 在线翻译：因网络环境不可用（速率限制+连接重置），本地 Ollama 是已验证替代
 

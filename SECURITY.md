@@ -11,8 +11,8 @@
 
 ## 披露方式
 
-- 邮件：1278844978@qq.com（标题注明 `[GG-Agent Security]`）
-- 或 GitHub 私下联系维护者（muzimu217）
+- 首选 GitHub 私下漏洞报告（Private Vulnerability Reporting）：仓库 **Security → Advisories → Report a vulnerability**，或直接打开 https://github.com/sucipnoto5-bit/gg-agent/security/advisories/new
+- 若该入口不可用，请开一个**不含漏洞细节**的 issue（标题注明 `[GG-Agent Security] 需要私下渠道`），维护者会回你私下沟通方式；细节在私下渠道建立前不要贴进公开 issue
 
 ## 我们承诺
 
