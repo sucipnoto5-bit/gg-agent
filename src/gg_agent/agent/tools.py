@@ -94,6 +94,7 @@ class ToolRegistry:
         password: str | None = None,
         password_for=None,
         on_progress=None,
+        recover: bool = False,
     ) -> dict:
         op = op or uuid.uuid4().hex[:12]
         dest = self.ws.root / "extracted" / Path(archive).stem
@@ -103,12 +104,15 @@ class ToolRegistry:
         # 密码库回调 password_for 可以逐包给，侧车目前传的就是它。
         if password_for is None and password:
             password_for = lambda _p: password  # noqa: E731
-        r = extract_nested(archive, dest, password_for=password_for, on_progress=on_progress)
+        r = extract_nested(
+            archive, dest, password_for=password_for, on_progress=on_progress, recover=recover
+        )
         self.ws.log("m2", "extract", op, "success", dest)
         return {
             "files": [str(p) for p in r.files],
             "layers": r.layers,
             "reports": r.reports,
+            "details": r.details,
             "dest": str(dest),
             "operation_id": op,
         }

@@ -52,6 +52,7 @@ from gg_agent.core.crypto import CryptoUnavailable, default_crypto
 from gg_agent.core.safety import SafetyError
 from gg_agent.m1_downloader.driver import USER_NOTICE, TaskQueue
 from gg_agent.m1_downloader.fallback import direct_download, health_check, safe_filename
+from gg_agent.m2_extractor import diagnose as extract_diag
 from gg_agent.m2_extractor.nested import check_volumes
 from gg_agent.m2_extractor.password_harvest import harvest_passwords
 from gg_agent.m2_extractor.passwords import (
@@ -61,6 +62,7 @@ from gg_agent.m2_extractor.passwords import (
     try_passwords,
 )
 from gg_agent.m2_extractor.scheduler import PasswordRequired, Scheduler
+from gg_agent.m2_extractor.volumes import apply_volume_repair, plan_volume_repair
 from gg_agent.m3_translator.find_cn import parse_share_text, search_localization
 from gg_agent.m3_translator.realtime import build_luna_config, detect_engine
 from gg_agent.m5_library.library import junk_candidates, scan_library, storage_report
@@ -239,10 +241,24 @@ class SidecarApp:
             try:
                 result = fn()
             except ApiError as e:
-                self._update_job(job, status="failed", error={"code": e.code, "message": e.message})
+                self._update_job(
+                    job,
+                    status="failed",
+                    error={"code": e.code, "message": e.message, "details": e.details},
+                )
             except PasswordRequired as e:
                 self._update_job(
-                    job, status="failed", error={"code": "password_required", "message": str(e)}
+                    job,
+                    status="failed",
+                    error={
+                        "code": "password_required",
+                        "message": str(e),
+                        "details": {
+                            "diagnosis": extract_diag.diagnose(
+                                "wrong password", password_supplied=True
+                            ).as_dict()
+                        },
+                    },
                 )
             except SafetyError as e:
                 self._update_job(
@@ -512,7 +528,8 @@ class SidecarApp:
             body.get("archive"), ("downloads", "extracted"), field="archive", kind="file"
         )
         password = body.get("password") or None
-        plan = self.scheduler.inspect(archive, password)
+        dest = self.ws.root / "extracted" / archive.stem
+        plan = self.scheduler.inspect(archive, password, dest=dest)
         plan["resolved_archive"] = self.rel(plan["resolved_archive"]) or plan["resolved_archive"]
         hints = []
         if plan["needs_password"]:
@@ -523,7 +540,6 @@ class SidecarApp:
             )
             hints = sorted({c.source for c in found})
         vol = check_volumes(archive)
-        dest = self.ws.root / "extracted" / archive.stem
         return {
             "archive": self.rel(archive),
             "dest": self.rel(dest) or f"extracted/{archive.stem}",
@@ -542,6 +558,47 @@ class SidecarApp:
             "password_supplied": bool(password),
             "password_hint_sources": hints,
             **plan,
+        }
+
+    def repair_volumes(self, body: dict) -> dict:
+        """执行用户确认过的分卷改名计划。
+
+        GUI 把计划里的 renames 原样带回来，服务端重算一遍对得上才动
+        文件——磁盘在计划之后变过（又下完一卷、用户自己改过名）就
+        409 让它重新计划，不拿过期计划改现在的文件。改名只在包所在
+        目录内、绝不覆盖，apply 那边两阶段加回滚。
+        """
+        archive = self.zone_path(
+            body.get("archive"), ("downloads", "extracted"), field="archive", kind="file"
+        )
+        wanted = body.get("renames")
+        if not isinstance(wanted, list) or not wanted:
+            raise _bad("invalid_repair", "renames 要带计划里的改名清单，空清单没什么可执行的")
+        plan = plan_volume_repair(archive)
+        current = [(r["from"], r["to"]) for r in (plan.renames if plan else [])]
+        asked = [(str(r.get("from")), str(r.get("to"))) for r in wanted if isinstance(r, dict)]
+        if sorted(current) != sorted(asked):
+            raise ApiError(
+                409,
+                "repair_plan_stale",
+                "磁盘在计划之后变过了，重新计划一次再确认",
+                {"volume_repair": plan.as_dict() if plan else None},
+            )
+        renamed = apply_volume_repair(archive.parent, plan.renames)
+        publish_event(
+            "extract", {"stage": "volumes_repaired", "archive": archive.name, "renamed": renamed}
+        )
+        after = plan_volume_repair(archive.parent / renamed[0]["to"]) if renamed else None
+        return {
+            "renamed": renamed,
+            "volume_repair": after.as_dict() if after else None,
+            "plan": self.extract_plan(
+                {
+                    "archive": self.rel(
+                        archive.parent / (renamed[0]["to"] if renamed else archive.name)
+                    )
+                }
+            ),
         }
 
     def _find_password(self, archive: Path, share_text: str | None = None):
@@ -598,16 +655,30 @@ class SidecarApp:
         )
         password = body.get("password") or None
         plan = self.extract_plan({**body, "archive": self.rel(archive)})
+        recover = bool(body.get("recover"))
         if plan["volumes"] and plan["volumes"]["missing"]:
             raise _bad(
                 "volumes_missing",
                 f"分卷不完整：缺 {plan['volumes']['missing']}，补齐再解",
-                {"volumes": plan["volumes"]},
+                {
+                    "volumes": plan["volumes"],
+                    "volume_repair": plan.get("volume_repair"),
+                    "diagnosis": plan.get("diagnosis"),
+                },
             )
-        if plan["degraded"]:
-            raise _bad("archive_unsupported", plan["degraded"], {"format": plan["format"]})
+        # 损坏包默认拒绝，调用方明确 recover=True 才逐文件救援：
+        # 残缺的游戏不该在用户没点头时落进目标目录
+        if plan["degraded"] and not (recover and (plan.get("diagnosis") or {}).get("recoverable")):
+            d = plan.get("diagnosis") or {}
+            raise _bad(
+                d.get("code") or "archive_unsupported",
+                plan["degraded"],
+                {"format": plan["format"], "diagnosis": plan.get("diagnosis")},
+            )
         if plan["safety_error"]:
-            raise _bad("safety_blocked", plan["safety_error"])
+            raise _bad("safety_blocked", plan["safety_error"], {"diagnosis": plan.get("diagnosis")})
+        if (plan.get("diagnosis") or {}).get("code") == "disk_full":
+            raise _bad("disk_full", plan["diagnosis"]["message"], {"diagnosis": plan["diagnosis"]})
         if plan["dest_exists"]:
             raise ApiError(
                 409,
@@ -660,13 +731,16 @@ class SidecarApp:
                 found, _source, _skipped = self._find_password(Path(path))
                 return found or password
 
-            result = self.reg.extract(str(archive), password_for=password_for, on_progress=progress)
+            result = self.reg.extract(
+                str(archive), password_for=password_for, on_progress=progress, recover=recover
+            )
             out = {
                 "archive": self.rel(archive),
                 "dest": self.rel(result["dest"]),
                 "files": [self.rel(f) or f for f in result["files"]],
                 "layers": result["layers"],
                 "reports": result["reports"],
+                "details": result.get("details", []),
                 "operation_id": result["operation_id"],
                 "password_source": password_source,
                 "deployed": None,
@@ -1147,6 +1221,10 @@ def make_server(
                     ("GET", "/api/passwords"): lambda: (200, app.passwords()),
                     ("POST", "/api/passwords"): lambda: (201, app.password_add(body)),
                     ("POST", "/api/passwords/check"): lambda: (200, app.password_check()),
+                    ("POST", "/api/extract/volumes/repair"): lambda: (
+                        200,
+                        app.repair_volumes(body),
+                    ),
                     ("GET", "/api/jobs"): lambda: (200, {"jobs": app.jobs()}),
                     ("POST", "/api/downloads/detect"): lambda: (
                         200,

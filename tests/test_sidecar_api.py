@@ -541,3 +541,70 @@ def test_picture_archive_plan_and_plain_exe(api):
     (ws / "downloads" / "game.exe").write_bytes(bytes(stub) + b"PE\x00\x00" + os.urandom(4000))
     code, plan = c.post("/api/extract/plan", {"archive": "downloads/game.exe"})
     assert plan["format"] == "pe" and "普通可执行文件" in plan["degraded"]
+
+
+def test_corrupt_archive_diagnosis_and_opt_in_recovery(api):
+    """损坏包默认拒绝并说清怎么回事，明确 recover 才逐文件救援。"""
+    c, ws = api
+    (ws / "downloads").mkdir(parents=True, exist_ok=True)
+    good = make_zip(
+        ws / "downloads" / "tmp.zip",
+        {"a.txt": b"a" * 20000, "b.bin": os.urandom(30000), "game.exe": os.urandom(30000)},
+    )
+    data = good.read_bytes()
+    (ws / "downloads" / "broken.zip").write_bytes(data[: len(data) * 2 // 3])
+    code, plan = c.post("/api/extract/plan", {"archive": "downloads/broken.zip"})
+    assert code == 200 and plan["diagnosis"]["code"] == "archive_corrupt", plan
+    assert plan["diagnosis"]["recoverable"] is True and plan["diagnosis"]["suggestion"]
+    code, data = c.post("/api/extract/jobs", {"archive": "downloads/broken.zip"})
+    assert code == 422 and data["error"]["code"] == "archive_corrupt"
+    assert data["error"]["details"]["diagnosis"]["detail"]  # 后端原文留着
+    code, data = c.post("/api/extract/jobs", {"archive": "downloads/broken.zip", "recover": True})
+    assert code == 202, data
+    job = c.wait_job(data["job"]["id"])
+    assert job["status"] == "done", job
+    details = job["result"]["details"]
+    assert details and details[0]["recovery"]["recovered"]
+    assert any("救援" in r for r in job["result"]["reports"])  # 不冒充完整解压
+    assert (ws / "extracted" / "broken" / "a.txt").exists()
+
+
+def test_volume_repair_plan_confirm_and_stale(api):
+    """网盘改名的分卷：计划里给修复清单，确认了才改，过期计划 409。"""
+    c, ws = api
+    down = ws / "downloads"
+    down.mkdir(parents=True, exist_ok=True)
+    data = make_zip(ws / "tmp.zip", {"game.exe": os.urandom(60000), "a.txt": b"hi"}).read_bytes()
+    third = len(data) // 3
+    (down / "g.001").write_bytes(data[:third])
+    (down / "g.002 (1)").write_bytes(data[third : 2 * third])  # 浏览器重名下载
+    (down / "g.003").write_bytes(data[2 * third :])
+    code, plan = c.post("/api/extract/plan", {"archive": "downloads/g.001"})
+    assert code == 200 and plan["volumes"]["missing"] == [2], plan
+    repair = plan["volume_repair"]
+    assert [(r["from"], r["to"]) for r in repair["renames"]] == [("g.002 (1)", "g.002")]
+    assert (down / "g.002 (1)").exists()  # 计划不改文件
+    code, data = c.post(
+        "/api/extract/volumes/repair",
+        {"archive": "downloads/g.001", "renames": [{"from": "g.002 (1)", "to": "g.999"}]},
+    )
+    assert code == 409 and data["error"]["code"] == "repair_plan_stale"
+    code, data = c.post(
+        "/api/extract/volumes/repair", {"archive": "downloads/g.001", "renames": repair["renames"]}
+    )
+    assert code == 200, data
+    assert (down / "g.002").exists() and data["plan"]["format"] == "zip"
+    code, data = c.post("/api/extract/jobs", {"archive": "downloads/g.001"})
+    assert code == 202, data
+    job = c.wait_job(data["job"]["id"])
+    assert job["status"] == "done" and (ws / "extracted" / "g" / "game.exe").exists()
+
+
+def test_windows_names_in_plan(api):
+    c, ws = api
+    (ws / "downloads").mkdir(parents=True, exist_ok=True)
+    make_zip(ws / "downloads" / "g.zip", {"标题:副标题?.txt": "x", "CON.txt": "y"})
+    code, plan = c.post("/api/extract/plan", {"archive": "downloads/g.zip"})
+    assert code == 200 and not plan["safety_error"]
+    assert {e["mapped_name"] for e in plan["entries"]} == {"标题：副标题？.txt", "CON_.txt"}
+    assert plan["name_changes"]

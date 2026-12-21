@@ -21,6 +21,7 @@ class NestedResult:
     files: list[Path] = field(default_factory=list)
     layers: int = 0
     reports: list[str] = field(default_factory=list)
+    details: list[dict] = field(default_factory=list)  # 逐包诊断/救援/改名，侧车透传
 
 
 def extract_nested(
@@ -32,6 +33,7 @@ def extract_nested(
     max_total_bytes: int = 50 << 30,
     password_for=None,
     on_progress=None,
+    recover: bool = False,
 ) -> NestedResult:
     """递归解压：产物里还有压缩包就继续，中间包进隔离区（红线1）。
 
@@ -54,7 +56,23 @@ def extract_nested(
         if on_progress:
             with contextlib.suppress(Exception):  # 进度回调不能杀正事
                 on_progress({"stage": "extracting", "archive": path.name, "depth": depth})
-        r = s.extract(path, out, password=pwd, budget=budget[0])
+        r = s.extract(path, out, password=pwd, budget=budget[0], recover=recover)
+        if r.diagnosis or r.recovery or r.name_changes or r.warnings:
+            result.details.append(
+                {
+                    "archive": path.name,
+                    "diagnosis": r.diagnosis,
+                    "recovery": r.recovery,
+                    "name_changes": r.name_changes,
+                    "warnings": r.warnings,
+                }
+            )
+        if r.recovery:
+            # 救援产物照常往下走（内层包还能继续解），但报告必须
+            # 明说这是残的，不能和完整解压一个样子
+            result.reports.append(f"{path.name}: 包已损坏，救援结果——{r.recovery['summary']}")
+        for w in r.warnings:
+            result.reports.append(f"{path.name}: {w['message']}。{w['suggestion']}")
         if r.degraded:
             result.reports.append(f"{path.name}: {r.degraded}")
             return

@@ -10,12 +10,19 @@ list 一切正常、解到一半才抛 BadZipFile（issue #27），当时 extrac
 只接 NotImplementedError/RuntimeError，于是整个任务崩掉。现在每个
 后端用自己的隔离目录，失败就换下一个；密码错误和安全拦截不换，
 换后端解决不了这两件事，只会把错误说得更含糊。
+
+清单到手后先算 Windows 名字映射（winpaths），计划和落盘用同一份；
+全部后端都失败时不把报错原文甩给用户，走 diagnose 归类，调用方
+明确要求的话再走 recover 逐文件救援。拼包的偏移太大时外部工具
+自己找不到包（实测 unrar 10MB 前缀就说 not RAR archive，7z 同样
+有扫描上限），那种情况把内嵌段物化成临时文件再喂，见 _Source。
 """
 
 from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import tarfile
@@ -27,8 +34,15 @@ from pathlib import Path
 from typing import Protocol
 
 from gg_agent.core.safety import SafetyError, validate_archive_entries
+from gg_agent.m2_extractor import diagnose as diag
 from gg_agent.m2_extractor.detect import Detection, probe
-from gg_agent.m2_extractor.volumes import check_volumes, open_archive_stream
+from gg_agent.m2_extractor.recover import reconcile, recover_zip
+from gg_agent.m2_extractor.volumes import check_volumes, open_archive_stream, plan_volume_repair
+from gg_agent.m2_extractor.winpaths import fix_name, guess_encoding, plan_names
+
+__all__ = ["BackendUnavailable", "Entry", "ExtractResult", "PasswordRequired",
+           "Py7zrBackend", "Scheduler", "SevenZipBackend", "TarBackend",
+           "UnrarBackend", "ZipBackend", "fix_name", "guess_encoding"]  # fmt: skip
 
 
 @dataclass
@@ -47,7 +61,11 @@ class ExtractResult:
     backend: str
     files: list[Path] = field(default_factory=list)
     degraded: str | None = None
-    container: str | None = None  # sfx / jpeg / png…，包藏在哪儿
+    container: str | None = None  # sfx / jpeg / mp4…，包藏在哪儿
+    diagnosis: dict | None = None  # diagnose.Diagnosis.as_dict()，GUI 分支用
+    recovery: dict | None = None  # 救援报告：救回/残缺/丢失清单
+    name_changes: list[dict] = field(default_factory=list)  # Windows 名字映射改了什么
+    warnings: list[dict] = field(default_factory=list)  # 成功了但有话要说（文件消失之类）
 
 
 class BackendUnavailable(RuntimeError):
@@ -65,32 +83,6 @@ class ExtractorBackend(Protocol):
     def list(self, archive: Path, password: str | None = None) -> list[Entry]: ...
     def extract(self, archive: Path, dest: Path, password: str | None = None) -> None: ...
     def test(self, archive: Path, password: str | None = None) -> bool: ...
-
-
-def guess_encoding(names: list[str]) -> str:
-    """整包聚合判定文件名编码：cp932 字节被 cp437 误读的特征检测。"""
-    score = 0
-    for n in names:
-        try:
-            raw = n.encode("cp437")
-        except UnicodeEncodeError:
-            continue
-        try:
-            decoded = raw.decode("cp932")
-        except UnicodeDecodeError:
-            continue
-        if any("\u3040" <= c <= "\u30ff" or "\u4e00" <= c <= "\u9fff" for c in decoded):
-            score += 1
-    return "cp932" if score else "utf-8"
-
-
-def fix_name(name: str, encoding: str) -> str:
-    if encoding == "cp932":
-        try:
-            return name.encode("cp437").decode("cp932")
-        except (UnicodeEncodeError, UnicodeDecodeError):
-            return name
-    return name
 
 
 def _zip_test_pwd(z, password):
@@ -123,16 +115,17 @@ class TarBackend:
         except tarfile.TarError as e:
             raise BackendUnavailable(f"tar 解析失败: {e}") from e
 
-    def extract(self, archive, dest, password=None, det=None):
+    def extract(self, archive, dest, password=None, det=None, names=None):
         with tarfile.open(archive) as t:
             for m in t.getmembers():
                 if m.islnk() or m.issym():
                     raise SafetyError(f"拒绝链接条目: {m.name}")
+                rel = names.apply(m.name) if names else m.name
                 if m.isdir():
-                    (dest / m.name).mkdir(parents=True, exist_ok=True)
+                    (dest / rel).mkdir(parents=True, exist_ok=True)
                 elif m.isfile():
                     src = t.extractfile(m)
-                    target = dest / m.name
+                    target = dest / rel
                     target.parent.mkdir(parents=True, exist_ok=True)
                     with open(target, "wb") as out:
                         shutil.copyfileobj(src, out)
@@ -168,13 +161,15 @@ class ZipBackend:
                 for i in z.infolist()
             ]
 
-    def extract(self, archive, dest, password=None, det=None):
+    def extract(self, archive, dest, password=None, det=None, names=None):
         pwd = password.encode() if password else None
         with self._open(archive, det) as stream, zipfile.ZipFile(stream) as z:
             enc = guess_encoding([i.filename for i in z.infolist()])
             for i in z.infolist():
                 name = fix_name(i.filename, enc)
-                target = dest / name
+                # 名字在写盘前就映射好：Windows 上冒号和保留名等不到
+                # 产物核对那步，open() 自己就先抛了
+                target = dest / (names.apply(name) if names else name)
                 if i.is_dir():
                     target.mkdir(parents=True, exist_ok=True)
                     continue
@@ -206,6 +201,7 @@ class SevenZipBackend:
     """
 
     name = "7zip"
+    needs_file = True  # 吃路径不吃流，大偏移要 _Source 物化
     formats = {
         "zip", "rar", "rar5", "7z", "tar", "gzip", "bzip2", "xz", "zstd",
         "iso", "nsis", "cab",
@@ -274,10 +270,20 @@ class SevenZipBackend:
         args = ["l", "-slt", "-y"] + ([f"-p{password}"] if password else []) + [str(archive)]
         r = self._run(args)
         self._check(r, "list")
+        return self._parse_list(r.stdout)
+
+    def list_tolerant(self, archive, password=None, det=None):
+        """救援用清单：退出码非零也把列出来的条目拿回来，附报错原文。"""
+        args = ["l", "-slt", "-y"] + ([f"-p{password}"] if password else []) + [str(archive)]
+        r = self._run(args)
+        return self._parse_list(r.stdout), r.returncode, (r.stdout + r.stderr)[-2000:]
+
+    @staticmethod
+    def _parse_list(stdout: str) -> list[Entry]:
         # 条目在 "----------" 之后。前面是包头，分卷时有两段（Split +
         # 内层包），以前按"跳过第一段"解析，分卷清单里会混进两个幽灵
         # 条目——压缩包自己也算进了解压预算（实测 split.7z.001）。
-        _, sep, body = r.stdout.partition("\n----------\n")
+        _, sep, body = stdout.partition("\n----------\n")
         if not sep:
             return []
         entries, cur = [], {}
@@ -304,9 +310,26 @@ class SevenZipBackend:
             if "Path" in e
         ]
 
-    def extract(self, archive, dest, password=None, det=None):
+    def extract(self, archive, dest, password=None, det=None, names=None):
+        # names 用不上：7-Zip 没有改名钩子，产物在调度器移动时再映射
         args = ["x", "-y", f"-o{dest}"] + ([f"-p{password}"] if password else []) + [str(archive)]
         self._check(self._run(args), "extract")
+
+    def extract_best_effort(self, archive, dest, password=None):
+        """救援：7z 本来就逐文件报错继续解，退出码 2 时产物已经在盘上。
+        回 (点名报错的文件, 原文)。"""
+        args = ["x", "-y", f"-o{dest}"] + ([f"-p{password}"] if password else []) + [str(archive)]
+        r = self._run(args)
+        text = r.stdout + r.stderr
+        errored = {
+            m.group(2).strip(): m.group(1)
+            for m in re.finditer(
+                r"ERROR:\s*(Data Error|CRC Failed|Unsupported Method|Headers Error)"
+                r"[^:\n]*:\s*(.+)",
+                text,
+            )
+        }
+        return errored, text[-2000:]
 
     def test(self, archive, password=None, det=None):
         if not self.exe:
@@ -319,6 +342,7 @@ class UnrarBackend:
     """unrar 外部进程（RAR5 加密/分卷）。Linux 已用官方 UnRAR 7.30 真包验过。"""
 
     name = "unrar"
+    needs_file = True
     formats = {"rar", "rar5"}
 
     def __init__(self, exe: str | None = None):
@@ -373,13 +397,24 @@ class UnrarBackend:
     def list(self, archive, password=None, det=None):
         r = self._run(["lt", str(archive)], stdin_text=f"{password}\n" if password else None)
         if r.returncode != 0:
-            if "password" in (r.stdout + r.stderr).lower() or r.returncode in (3, 11):
+            # rc=3 是 CRC 错误，不是密码。旧代码把 3 和 11 一起归成
+            # 密码错误，损坏的包于是永远在要密码（UnRAR 7.30 实测：
+            # 3=CRC、6=缺卷、12=密码提示读不到中止）
+            if "password" in (r.stdout + r.stderr).lower():
                 raise PasswordRequired("unrar: 密码错误或缺失")
             raise BackendUnavailable(
                 f"unrar list 失败 rc={r.returncode}: {(r.stderr or r.stdout)[-200:]}"
             )
+        return self._parse_list(r.stdout)
+
+    def list_tolerant(self, archive, password=None, det=None):
+        r = self._run(["lt", str(archive)], stdin_text=f"{password}\n" if password else None)
+        return self._parse_list(r.stdout), r.returncode, (r.stdout + r.stderr)[-2000:]
+
+    @staticmethod
+    def _parse_list(stdout: str) -> list[Entry]:
         out, cur = [], {}
-        for line in r.stdout.splitlines():
+        for line in stdout.splitlines():
             line = line.strip()
             for key in ("Name", "Type", "Size"):
                 if line.startswith(key + ":"):
@@ -399,16 +434,34 @@ class UnrarBackend:
             for c in out
         ]
 
-    def extract(self, archive, dest, password=None, det=None):
+    def extract(self, archive, dest, password=None, det=None, names=None):
         dest.mkdir(parents=True, exist_ok=True)
         r = self._run(
             ["x", "-y", str(archive), str(dest) + "/"],
             stdin_text=f"{password}\n" if password else None,
         )
         if r.returncode != 0:
-            if "password" in (r.stdout + r.stderr).lower() or r.returncode in (3, 11):
+            if "password" in (r.stdout + r.stderr).lower():
                 raise PasswordRequired("unrar: 密码错误或缺失")
-            raise BackendUnavailable(f"unrar extract 失败 rc={r.returncode}")
+            tail = (r.stdout + r.stderr).strip().splitlines()
+            raise BackendUnavailable(
+                f"unrar extract 失败 rc={r.returncode}: {' / '.join(tail[-3:])}"
+            )
+
+    def extract_best_effort(self, archive, dest, password=None):
+        """救援：-kb 让 unrar 把 CRC 对不上和截断的残文件留在盘上，
+        不加这个开关它会自己删掉，我们连残文件都拿不到。"""
+        dest.mkdir(parents=True, exist_ok=True)
+        r = self._run(
+            ["x", "-y", "-kb", str(archive), str(dest) + "/"],
+            stdin_text=f"{password}\n" if password else None,
+        )
+        text = r.stdout + r.stderr
+        errored = {
+            m.group(1).strip(): "checksum error"
+            for m in re.finditer(r"(?m)^(.+?)\s+- checksum error", text)
+        }
+        return errored, text[-2000:]
 
     def test(self, archive, password=None, det=None):
         if not self.exe:
@@ -471,7 +524,7 @@ class Py7zrBackend:
                 for f in z.list()
             ]
 
-    def extract(self, archive, dest, password=None, det=None):
+    def extract(self, archive, dest, password=None, det=None, names=None):
         import lzma
 
         from py7zr.exceptions import PasswordRequired as Py7zrPasswordRequired
@@ -532,9 +585,54 @@ def _degraded_for(det: Detection) -> str | None:
         )
     if det.format == "unknown":
         if det.container:
-            return "看起来就是一张图片，后面没拼压缩包（扫过内嵌签名，都没过结构校验）"
-        return "未知格式，报告用户不硬猜"
+            noun = {
+                "jpeg": "一张图片",
+                "png": "一张图片",
+                "gif": "一张图片",
+                "bmp": "一张图片",
+                "webp": "一张图片",
+                "mp4": "一个视频",
+                "mov": "一个视频",
+                "avi": "一个视频",
+                "mp3": "一段音频",
+                "wav": "一段音频",
+                "pdf": "一份 PDF",
+            }.get(det.container, det.container)
+            return f"看起来就是{noun}（{det.container}），后面没拼压缩包"
+        return "认不出这是什么格式，尾巴上也没找到压缩包。确认文件下完整了，或者换个源"
     return None
+
+
+class _Source:
+    """给吃路径的外部后端备文件。小偏移它们自己认（SFX 扫描），
+    大偏移认不了：实测 unrar 面对 10MB 前缀直接说 not RAR archive，
+    7-Zip 的扫描同样有上限，140MB 的 MP4 拼包两个都打不开。那种
+    情况把内嵌段（分卷的话连各卷一起）流式物化成临时文件再喂，
+    懒加载——标准库/py7zr 先解开的话，这份拷贝根本不会发生。
+    """
+
+    LIMIT = 1 << 20
+
+    def __init__(self, archive: Path, det: Detection):
+        self.archive, self.det = archive, det
+        self._tmp: tempfile.TemporaryDirectory | None = None
+        self._path: Path | None = None
+
+    def path(self, backend) -> Path:
+        if not getattr(backend, "needs_file", False) or self.det.offset <= self.LIMIT:
+            return self.archive
+        if self._path is None:
+            self._tmp = tempfile.TemporaryDirectory(prefix="gg-embedded-")
+            self._path = Path(self._tmp.name) / f"archive.{self.det.format}"
+            with open_archive_stream(self.archive, self.det.offset) as src, \
+                    open(self._path, "wb") as out:  # fmt: skip
+                shutil.copyfileobj(src, out, 1 << 20)
+        return self._path
+
+    def close(self):
+        if self._tmp:
+            self._tmp.cleanup()
+            self._tmp = None
 
 
 class Scheduler:
@@ -586,7 +684,16 @@ class Scheduler:
         只列一次清单，只读名字像说明的小 txt。任何失败都回已拿到的部分。
         """
         out: list[tuple[str, str]] = []
+        source = _Source(Path(archive), det)
+        try:
+            return self._comment_and_readmes(source, det, wanted, limit, decode, out)
+        finally:
+            source.close()
+
+    def _comment_and_readmes(self, source, det, wanted, limit, decode, out):
+        archive = source.archive
         for backend in self.candidates(det.format, archive):
+            archive = source.path(backend)
             comment = getattr(backend, "comment", None)
             if comment:
                 try:
@@ -622,25 +729,39 @@ class Scheduler:
         archive, det, _vol, error = self._resolve(Path(archive))
         if error or _degraded_for(det):
             return False
-        return any(b.test(archive, password, det) for b in self.candidates(det.format, archive))
+        source = _Source(archive, det)
+        try:
+            return any(
+                b.test(source.path(b), password, det) for b in self.candidates(det.format, archive)
+            )
+        finally:
+            source.close()
 
-    def inspect(self, archive: str | Path, password: str | None = None) -> dict:
-        """解压计划用的只读检查：格式/后端/清单/是否加密/安全拦截原因。
+    def inspect(
+        self, archive: str | Path, password: str | None = None, dest: str | Path | None = None
+    ) -> dict:
+        """解压计划用的只读检查：格式/后端/清单/加密/安全拦截/诊断。
 
-        不写盘。密码缺失或错误不是异常，而是计划里 needs_password=True，
-        GUI 据此弹密码框；清单校验失败（穿越/炸弹）进 safety_error，
-        让用户在点执行前就看见会被拦、为什么被拦。
+        密码缺失或错误不是异常，而是计划里 needs_password=True，GUI
+        据此弹密码框；清单校验失败进 safety_error；Windows 名字映射
+        和分卷修复建议也在计划里，用户点执行前就看得见会改什么。
+        失败一律带 diagnosis（稳定 code + 人话 + 下一步），degraded
+        保留整句文本给不认识 diagnosis 的界面。唯一的写盘例外是
+        大偏移拼包要物化临时文件才能让外部工具读清单，用完即清。
         """
-        archive = Path(archive)
-        archive, det, vol, volume_error = self._resolve(archive)
+        original = Path(archive)
+        archive, det, vol, volume_error = self._resolve(original)
         fmt = det.format
+        repair = plan_volume_repair(original)
         base = {
             "format": fmt,
             "container": det.container,
+            "container_end": det.container_end,
             "offset": det.offset,
             "detail": det.detail,
             "resolved_archive": str(archive),
             "suspect_truncated": bool(vol and vol.suspect_truncated),
+            "volume_repair": repair.as_dict() if repair else None,
             "backend": None,
             "entries": [],
             "total_bytes": 0,
@@ -648,79 +769,116 @@ class Scheduler:
             "needs_password": False,
             "password_rejected": False,
             "degraded": None,
+            "diagnosis": None,
             "safety_error": None,
+            "name_changes": [],
         }
         if volume_error:
-            return {**base, "degraded": volume_error}
+            d = diag.missing_volumes(vol)
+            return {**base, "degraded": d.text, "diagnosis": d.as_dict()}
         if degraded := _degraded_for(det):
-            return {**base, "degraded": degraded}
+            d = diag.unsupported(degraded, fmt)
+            return {**base, "degraded": degraded, "diagnosis": d.as_dict()}
         cands = self.candidates(fmt, archive)
         if not cands:
-            return {
-                **base,
-                "degraded": f"{fmt} 无可用后端（7-Zip/unrar 未装？见平台矩阵）",
-            }
+            d = diag.diagnose(f"{fmt} 无可用后端", fmt=fmt)
+            return {**base, "degraded": d.text, "diagnosis": d.as_dict()}
         errors = []
-        for cand in cands:
-            try:
-                entries = cand.list(archive, password, det)
-            except PasswordRequired:
-                # 头部加密（-mhe=on）时清单本身就读不了，这不是后端坏了
+        source = _Source(archive, det)
+        try:
+            for cand in cands:
+                try:
+                    entries = cand.list(source.path(cand), password, det)
+                except PasswordRequired:
+                    # 头部加密（-mhe=on）时清单本身就读不了，这不是后端坏了
+                    d = diag.diagnose("wrong password", password_supplied=bool(password))
+                    return {
+                        **base, "backend": cand.name, "encrypted": True,
+                        "needs_password": True, "password_rejected": bool(password),
+                        "diagnosis": d.as_dict(),
+                    }  # fmt: skip
+                except Exception as e:
+                    errors.append(f"{cand.name}: {type(e).__name__} {e}")
+                    continue
+                safety_error = None
+                try:
+                    validate_archive_entries(
+                        [(e.name, e.size, e.is_link) for e in entries if not e.is_dir],
+                        max_total_bytes=self.max_total_bytes,
+                    )
+                except SafetyError as e:
+                    safety_error = str(e)
+                names = plan_names([e.name for e in entries], str(dest or ""))
+                encrypted = any(e.encrypted for e in entries)
+                total = sum(e.size for e in entries if not e.is_dir)
+                d = None
+                if safety_error:
+                    d = diag.Diagnosis(
+                        "safety_blocked",
+                        safety_error,
+                        "这个包我不会解。穿越路径或超预算的条目不是误报能解释的，换个源",
+                    )
+                elif dest:
+                    d = diag.space_check(dest, total)
                 return {
                     **base,
                     "backend": cand.name,
-                    "encrypted": True,
-                    "needs_password": True,
-                    "password_rejected": bool(password),
-                }
-            except Exception as e:
-                errors.append(f"{cand.name}: {type(e).__name__} {e}")
-                continue
-            safety_error = None
-            try:
-                validate_archive_entries(
-                    [(e.name, e.size, e.is_link) for e in entries if not e.is_dir],
-                    max_total_bytes=self.max_total_bytes,
-                )
-            except SafetyError as e:
-                safety_error = str(e)
-            encrypted = any(e.encrypted for e in entries)
-            return {
-                **base,
-                "backend": cand.name,
-                "entries": [
-                    {
-                        "name": e.name,
-                        "size": e.size,
-                        "is_dir": e.is_dir,
-                        "is_link": e.is_link,
-                        "encrypted": e.encrypted,
-                    }
-                    for e in entries
-                ],
-                "total_bytes": sum(e.size for e in entries if not e.is_dir),
-                "encrypted": encrypted,
-                "needs_password": encrypted and not password,
-                "safety_error": safety_error,
-            }
-        return {**base, "degraded": self._explain(errors, vol)}
+                    "entries": [
+                        {"name": e.name, "mapped_name": names.apply(e.name), "size": e.size,
+                         "is_dir": e.is_dir, "is_link": e.is_link, "encrypted": e.encrypted}
+                        for e in entries
+                    ],
+                    "total_bytes": total,
+                    "encrypted": encrypted,
+                    "needs_password": encrypted and not password,
+                    "safety_error": safety_error,
+                    "name_changes": names.changes,
+                    "diagnosis": d.as_dict() if d else None,
+                }  # fmt: skip
+        finally:
+            source.close()
+        d = diag.diagnose(errors, fmt=fmt, volume=vol, password_supplied=bool(password))
+        return {**base, "degraded": d.text, "diagnosis": d.as_dict()}
+
+    # -- 解压 ---------------------------------------------------------------
+
+    def _move_products(self, attempt: Path, dest: Path, limit: int):
+        """核对产物再移入目标：不许有链接、不许超预算，名字过一遍
+        Windows 映射。标准库后端写盘时已经映射过，映射幂等所以
+        这遍无事发生；外部工具没改名钩子，靠这遍兜底。"""
+        total, files = 0, []
+        for p in attempt.rglob("*"):
+            if p.is_symlink():
+                raise SafetyError(f"产物含链接: {p}")
+            if p.is_file():
+                total += p.stat().st_size
+                files.append(p)
+        if total > limit:
+            raise SafetyError("产物总大小超预算")
+        rels = [p.relative_to(attempt).as_posix() for p in files]
+        plan = plan_names(rels, str(dest))
+        dest.mkdir(parents=True, exist_ok=True)
+        moved = []
+        for p, rel in zip(files, rels, strict=True):
+            target = dest / plan.apply(rel)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(p), str(target))
+            moved.append(target)
+        return moved, plan
 
     @staticmethod
-    def _explain(errors: list[str], vol) -> str:
-        text = "；".join(errors)
-        if vol and vol.suspect_truncated:
-            # 编号中间没缺，但每卷一样大。正常的最后一卷更小，
-            # 所以多半是尾巴还没下完——这话得说在后端报错前面。
-            return (
-                f"分卷编号没缺，但 {len(vol.present)} 卷一样大，最后一卷多半还没下完"
-                f"（正常的最后一卷更小）。后端报的是：{text}"
-            )
-        if "Overlapped entries" in text:
-            return (
-                "这个包的条目区间互相重叠（APK 的 zipalign 填充就长这样），"
-                f"Python 标准库会当 zip bomb 拒掉，装上 7-Zip 就能解。后端报的是：{text}"
-            )
-        return text
+    def _vanished(entries, names, dest: Path, moved: list[Path]) -> list[dict]:
+        """清单里的 exe/dll 解完不见了，多半是杀毒扣的。只提醒、
+        不下结论——汉化补丁被误报常见，真带毒的包也长这样。"""
+        have = {p.relative_to(dest).as_posix() for p in moved}
+        gone = [
+            names.apply(e.name)
+            for e in entries
+            if not e.is_dir
+            and e.name.lower().endswith((".exe", ".dll", ".sys", ".ocx"))
+            and names.apply(e.name) not in have
+        ]
+        return [diag.antivirus(vanished=gone).as_dict()] if gone else []
 
     def extract(
         self,
@@ -728,23 +886,37 @@ class Scheduler:
         dest: str | Path,
         password: str | None = None,
         budget: int | None = None,
+        recover: bool = False,
     ) -> ExtractResult:
+        """recover=True 时，全部后端都失败就逐文件救援（见 recover.py）。
+
+        默认关：残缺的游戏不该在用户没点头时落进目标目录。密码错误
+        和安全拦截永远不救援——前者救出来是垃圾，后者是门本身。
+        """
         archive, dest = Path(archive), Path(dest)
         archive, det, vol, volume_error = self._resolve(archive)
         fmt = det.format
         if volume_error:
-            return ExtractResult(archive, fmt, "none", degraded=volume_error)
+            d = diag.missing_volumes(vol)
+            return ExtractResult(archive, fmt, "none", degraded=d.text, diagnosis=d.as_dict())
         if degraded := _degraded_for(det):
-            return ExtractResult(archive, fmt, "none", degraded=degraded, container=det.container)
-        cands = self.candidates(fmt, archive)
-        if not cands:
             return ExtractResult(
-                archive, fmt, "none", degraded=f"{fmt} 无可用后端（7-Zip/unrar 未装？见平台矩阵）"
+                archive,
+                fmt,
+                "none",
+                degraded=degraded,
+                container=det.container,
+                diagnosis=diag.unsupported(degraded, fmt).as_dict(),
             )
+        cands = self.candidates(fmt, archive)
+        if not cands and not recover:
+            d = diag.diagnose(f"{fmt} 无可用后端", fmt=fmt)
+            return ExtractResult(archive, fmt, "none", degraded=d.text, diagnosis=d.as_dict())
         limit = budget or self.max_total_bytes
         staging = dest.parent / f".staging-{uuid.uuid4().hex[:8]}"
         staging.mkdir(parents=True)
         errors: list[str] = []
+        source = _Source(archive, det)
         try:
             for backend in cands:
                 # 每个后端一块干净的隔离目录：上一个解到一半崩了
@@ -752,42 +924,152 @@ class Scheduler:
                 attempt = staging / backend.name
                 attempt.mkdir()
                 try:
-                    entries = backend.list(archive, password, det)
+                    entries = backend.list(source.path(backend), password, det)
                     validate_archive_entries(
                         [(e.name, e.size, e.is_link) for e in entries if not e.is_dir],
                         max_total_bytes=limit,
                     )
-                    backend.extract(archive, attempt, password, det)
+                    if d := diag.space_check(dest, sum(e.size for e in entries if not e.is_dir)):
+                        return ExtractResult(
+                            archive,
+                            fmt,
+                            "none",
+                            degraded=d.text,
+                            container=det.container,
+                            diagnosis=d.as_dict(),
+                        )
+                    names = plan_names([e.name for e in entries], str(dest))
+                    backend.extract(source.path(backend), attempt, password, det, names=names)
                 except (PasswordRequired, SafetyError):
                     raise  # 换后端解决不了，见模块 docstring
+                except OSError as e:
+                    d = diag.from_os_error(e)
+                    if d.code in (
+                        "disk_full",
+                        "permission_denied",
+                        "antivirus_suspected",
+                        "path_too_long",
+                    ):
+                        return ExtractResult(
+                            archive,
+                            fmt,
+                            "none",
+                            degraded=d.text,
+                            container=det.container,
+                            diagnosis=d.as_dict(),
+                        )
+                    errors.append(f"{backend.name}: {type(e).__name__} {e}")
+                    continue
                 except Exception as e:
                     errors.append(f"{backend.name}: {type(e).__name__} {e}")
                     continue
-                # 核对产物：不许有链接、不许超出清单字节预算。
-                # 重叠条目那种"多条目共享一份数据"的包，清单总大小
-                # 已经把重复的都算进去了，所以预算这道门仍然管用。
-                total = 0
-                files = []
-                for p in attempt.rglob("*"):
-                    if p.is_symlink():
-                        raise SafetyError(f"产物含链接: {p}")
-                    if p.is_file():
-                        total += p.stat().st_size
-                        files.append(p)
-                if total > limit:
-                    raise SafetyError("产物总大小超预算")
-                dest.mkdir(parents=True, exist_ok=True)
-                moved = []
-                for p in files:
-                    target = dest / p.relative_to(attempt)
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.move(str(p), str(target))
-                    moved.append(target)
-                return ExtractResult(archive, fmt, backend.name, moved, container=det.container)
-            return ExtractResult(archive, fmt, "none", degraded=self._explain(errors, vol))
+                moved, product_plan = self._move_products(attempt, dest, limit)
+                return ExtractResult(
+                    archive,
+                    fmt,
+                    backend.name,
+                    moved,
+                    container=det.container,
+                    name_changes=names.changes or product_plan.changes,
+                    warnings=self._vanished(entries, names, dest, moved),
+                )
+            d = diag.diagnose(errors, fmt=fmt, volume=vol, password_supplied=bool(password))
+            if recover and d.recoverable:
+                got = self._recover(archive, det, source, staging, dest, password, limit, d)
+                if got is not None:
+                    return got
+            return ExtractResult(
+                archive,
+                fmt,
+                "none",
+                degraded=d.text,
+                container=det.container,
+                diagnosis=d.as_dict(),
+            )
         finally:
+            source.close()
             if staging.exists():
                 # 隔离目录残留移入隔离区而非真删（红线1）
                 from gg_agent.core.safety import recycle
 
                 recycle(staging, dest.parent / ".quarantine")
+
+    def _recover(self, archive, det, source, staging, dest, password, limit, d):
+        attempt = staging / "recovery"
+        attempt.mkdir()
+        if det.format == "zip":
+            report = recover_zip(archive, det, attempt, password, limit, str(dest))
+            backend = "zip-recovery"
+        else:
+            want = "unrar" if det.format in ("rar", "rar5") else "7zip"
+            backend_obj = next(
+                (b for b in self.candidates(det.format, archive) if b.name == want), None
+            )
+            if backend_obj is None:
+                return None
+            path = source.path(backend_obj)
+            entries, rc, text = backend_obj.list_tolerant(path, password, det)
+            if not entries:
+                # 7z 的头在文件尾，截断了工具连清单都列不出来；
+                # 没清单就没法先过安全门，这条路到此为止
+                d2 = diag.Diagnosis(
+                    "archive_corrupt",
+                    "包的头读不了，清单都列不出来，没法安全地救援"
+                    + ("（7z 的头在文件尾，尾部截断基本救不回）" if det.format == "7z" else ""),
+                    "只能重新下载这一份",
+                    text[-400:],
+                )
+                return ExtractResult(
+                    archive,
+                    det.format,
+                    "none",
+                    degraded=d2.text,
+                    container=det.container,
+                    diagnosis=d2.as_dict(),
+                )
+            try:
+                validate_archive_entries(
+                    [(e.name, e.size, e.is_link) for e in entries if not e.is_dir],
+                    max_total_bytes=limit,
+                )
+            except SafetyError as e:
+                d2 = diag.Diagnosis("safety_blocked", str(e), "救援也不绕安全门，这个包我不会碰")
+                return ExtractResult(
+                    archive,
+                    det.format,
+                    "none",
+                    degraded=d2.text,
+                    container=det.container,
+                    diagnosis=d2.as_dict(),
+                )
+            errored, text2 = backend_obj.extract_best_effort(path, attempt, password)
+            tail = rc != 0 or "unexpected end" in (text + text2).lower()
+            report = reconcile(
+                entries,
+                attempt,
+                errored,
+                tail_unknown=tail,
+                note=f"{want} 尽力解压后拿清单对产物；清单本身可能不全",
+            )
+            backend = f"{want}-recovery"
+        moved, plan = self._move_products(attempt, dest, limit)
+        if not moved:
+            return ExtractResult(
+                archive,
+                det.format,
+                "none",
+                degraded=d.text,
+                container=det.container,
+                diagnosis=d.as_dict(),
+                recovery=report,
+            )
+        return ExtractResult(
+            archive,
+            det.format,
+            backend,
+            moved,
+            container=det.container,
+            diagnosis=d.as_dict(),
+            recovery=report,
+            name_changes=plan.changes,
+        )
