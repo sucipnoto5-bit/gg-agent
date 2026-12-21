@@ -6,13 +6,16 @@ import {
   getBase,
   getToken,
   initSidecar,
+  passwordGuidance,
   setToken,
   SidecarError,
   SidecarUnreachable,
   subscribeEvents,
   type Job,
+  type PasswordEntry,
   type SidecarEvent,
   type StreamState,
+  type VaultState,
 } from "./api";
 import "./App.css";
 
@@ -139,7 +142,7 @@ export default function App() {
             setRefreshKey((k) => k + 1); // 任务落地后各页列表重新拉
           }
         }
-        if (["cleanup", "uninstall", "library"].includes(evt.kind)) {
+        if (["cleanup", "uninstall", "library", "passwords"].includes(evt.kind)) {
           setRefreshKey((k) => k + 1);
         }
       },
@@ -338,6 +341,9 @@ function ExtractPage({ jobs, refreshKey }: any) {
   const [deployAs, setDeployAs] = useState("");
   const [plan, setPlan] = useState<any>(null);
   const [error, setError] = useState("");
+  // 「加密了且库里没有」的失败单独记：它有明确的下一步（加密码），
+  // 不该和别的错误一样只剩一行红字。
+  const [needPassword, setNeedPassword] = useState<{ archive: string; unreadable: number } | null>(null);
 
   useEffect(() => {
     Promise.all([api.files("downloads"), api.files("extracted")])
@@ -353,6 +359,31 @@ function ExtractPage({ jobs, refreshKey }: any) {
       setError(errorText(e));
     }
   };
+
+  const goAddPassword = (forArchive: string, unreadable = 0) => {
+    setNeedPassword({ archive: forArchive, unreadable });
+    document.getElementById("password-vault")?.scrollIntoView({ behavior: "smooth" });
+    // 等滚动起步再聚焦，不然浏览器会把焦点又拽回去
+    setTimeout(() => document.getElementById("vault-site-pattern")?.focus(), 350);
+  };
+
+  const startExtract = async () => {
+    setError("");
+    setNeedPassword(null);
+    try {
+      await api.extractJob(archive, password || undefined, deployAs.trim() || undefined);
+      setPassword(""); // 提交完就忘掉，不在页面状态里久留
+    } catch (e) {
+      setError(errorText(e));
+      const guidance = passwordGuidance(e);
+      if (guidance) setNeedPassword({ archive, unreadable: guidance.unreadable });
+    }
+  };
+
+  // 内层包要密码是任务跑起来之后才知道的，那种失败也要有下一步
+  const failedForPassword = jobs.find(
+    (j: Job) => j.kind === "extract" && j.status === "failed" && j.error?.code === "password_required",
+  );
 
   return (
     <>
@@ -387,18 +418,24 @@ function ExtractPage({ jobs, refreshKey }: any) {
             value={deployAs}
             onChange={(e) => setDeployAs(e.target.value)}
           />
-          <button
-            disabled={!archive}
-            onClick={() =>
-              run(async () => {
-                await api.extractJob(archive, password || undefined, deployAs.trim() || undefined);
-              })
-            }
-          >
+          <button disabled={!archive} onClick={startExtract}>
             开始解压
           </button>
         </div>
         <ErrorBox error={error} />
+        {needPassword && (
+          <div className="plan">
+            <p>
+              <code>{needPassword.archive}</code> 需要密码。把密码加进下面的密码库，
+              以后同站的包会自动试，不用每个包填一次。
+              {needPassword.unreadable > 0 &&
+                `另外库里有 ${needPassword.unreadable} 条记录根本读不了（钥匙串条目没了或不是这台机器存的），在密码库里点「检查可读性」能找出来删掉。`}
+            </p>
+            <button onClick={() => goAddPassword(needPassword.archive, needPassword.unreadable)}>
+              去密码库添加
+            </button>
+          </div>
+        )}
         {plan && (
           <div>
             <p>
@@ -409,7 +446,13 @@ function ExtractPage({ jobs, refreshKey }: any) {
             {plan.safety_error && <p className="error">安全拦截：{plan.safety_error}</p>}
             {plan.password_rejected && <p className="error">密码错误，清单都读不了（头部加密）。</p>}
             {plan.needs_password && !plan.password_rejected && (
-              <p className="warn-text">这个包加密了。填密码（或让密码库试），再点开始解压。</p>
+              <p className="warn-text">
+                这个包加密了。直接点开始解压会先让密码库试；知道密码的话先{" "}
+                <button className="linklike" onClick={() => goAddPassword(plan.archive)}>
+                  加进密码库
+                </button>{" "}
+                更省事，以后同站的包不用再填。
+              </p>
             )}
             {plan.volumes?.missing?.length > 0 && (
               <p className="error">分卷不完整：缺 {plan.volumes.missing.join(", ")}</p>
@@ -433,11 +476,233 @@ function ExtractPage({ jobs, refreshKey }: any) {
           </div>
         )}
       </section>
+      <PasswordVaultCard
+        refreshKey={refreshKey}
+        forArchive={needPassword?.archive ?? ""}
+        onAdded={() => setNeedPassword(null)}
+      />
       <section className="card">
         <h2>解压任务</h2>
+        {failedForPassword && (
+          <p className="warn-text">
+            有个解压任务卡在密码上（{failedForPassword.label}，可能是内层包用了另一个密码）。
+            <button className="linklike" onClick={() => goAddPassword(failedForPassword.label)}>
+              把密码加进密码库
+            </button>
+            再重新解压。
+          </p>
+        )}
         <JobList jobs={jobs} kind="extract" />
       </section>
     </>
+  );
+}
+
+const REVEAL_SECONDS = 20;
+
+/**
+ * 密码库。列表拿不到明文（后端就不解密），明文只在你点「显示」那一次
+ * 进这个组件的状态，20 秒后自己藏起来，切页/卸载也随状态一起没了。
+ * 密码不进 localStorage、不打日志、不提供复制按钮——剪贴板会被别的应用
+ * 读到、还可能同步到别的设备，真要复制你自己选中复制，那是你的决定。
+ */
+function PasswordVaultCard({ refreshKey, forArchive, onAdded }: any) {
+  const [vault, setVault] = useState<VaultState | null>(null);
+  const [sitePattern, setSitePattern] = useState("");
+  const [password, setPassword] = useState("");
+  const [note, setNote] = useState("");
+  const [revealed, setRevealed] = useState<{ id: number; value: string; left: number } | null>(null);
+  const [confirming, setConfirming] = useState<number | null>(null);
+  const [unreadable, setUnreadable] = useState<number[] | null>(null);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [localRefresh, setLocalRefresh] = useState(0);
+
+  useEffect(() => {
+    api.passwords().then(setVault).catch((e) => setError(errorText(e)));
+  }, [refreshKey, localRefresh]);
+
+  // 自动隐藏：每秒数一格，数完清掉明文。依赖里只放 id，
+  // 不然每次 setRevealed 都会重起定时器。
+  const revealedId = revealed?.id ?? null;
+  useEffect(() => {
+    if (revealedId === null) return;
+    const timer = setInterval(
+      () => setRevealed((r) => (r && r.left > 1 ? { ...r, left: r.left - 1 } : null)),
+      1000,
+    );
+    return () => clearInterval(timer);
+  }, [revealedId]);
+
+  const run = async (fn: () => Promise<void>) => {
+    setError("");
+    setBusy(true);
+    try {
+      await fn();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const reload = () => setLocalRefresh((k) => k + 1);
+  const backend = vault?.backend;
+  const builtin = vault?.builtin;
+
+  return (
+    <section className="card" id="password-vault">
+      <h2>密码库</h2>
+      <p className="muted">
+        解压没填密码时，侧车会按文件名匹配站点模式自动试这里的密码（命中的先试）。
+        {backend && `凭证后端：${backend.name ?? "无"} — ${backend.detail}。`}
+      </p>
+      {backend && !backend.available && (
+        <p className="error">
+          这台机器存不了凭证：{backend.detail}。我们不会退而求其次存明文，
+          装好钥匙串之前，密码只能每次填在上面的解压表单里。
+        </p>
+      )}
+      {builtin && (
+        <p className={builtin.error ? "error" : "muted"}>
+          内置字典：{builtin.patterns} 个站点 / {builtin.entries} 条。{builtin.detail}
+          {builtin.error && `（${builtin.error}）`}
+        </p>
+      )}
+      {forArchive && (
+        <p className="warn-text">
+          正在给 <code>{forArchive}</code> 加密码：站点模式填资源站名字（比如 vikacg.com），
+          文件名里带这个词的包以后都会优先试它。
+        </p>
+      )}
+      <div className="row">
+        <input
+          id="vault-site-pattern"
+          placeholder="站点/来源模式（如 vikacg.com）"
+          value={sitePattern}
+          onChange={(e) => setSitePattern(e.target.value)}
+        />
+        <input
+          type="password"
+          autoComplete="off"
+          placeholder="解压密码"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+        />
+        <input placeholder="备注（可选，给自己认的）" value={note} onChange={(e) => setNote(e.target.value)} />
+        <button
+          disabled={busy || !sitePattern.trim() || !password || backend?.available === false}
+          onClick={() =>
+            run(async () => {
+              const { entry } = await api.addPassword(sitePattern.trim(), password, note.trim() || undefined);
+              setPassword(""); // 存进去了就忘掉
+              setNote("");
+              setUnreadable(null);
+              setNotice(`已保存 ${entry.site_pattern} 的密码（#${entry.id}）。回到上面重新点开始解压就行，不用再填密码。`);
+              onAdded();
+              reload();
+            })
+          }
+        >
+          保存密码
+        </button>
+      </div>
+      <ErrorBox error={error} />
+      {notice && <p className="ok">{notice}</p>}
+
+      {vault && vault.entries.length === 0 && (
+        <p className="muted">库还是空的。加密包解不开时，把密码加到这里，下次就不用找了。</p>
+      )}
+      {vault && vault.entries.length > 0 && (
+        <>
+          <div className="row">
+            <button
+              className="ghost"
+              disabled={busy}
+              onClick={() =>
+                run(async () => {
+                  const r = await api.checkPasswords();
+                  setUnreadable(r.unreadable_ids);
+                  setNotice(
+                    r.unreadable_ids.length
+                      ? `${r.total} 条里有 ${r.unreadable_ids.length} 条读不了（已标出来）。解压时它们会被跳过，不影响其它条目；删掉重新添加最干净。`
+                      : `${r.total} 条全都读得出来。`,
+                  );
+                })
+              }
+            >
+              检查可读性
+            </button>
+            <span className="muted">打开页面不会偷偷解密整库；检查和显示都得你点。</span>
+          </div>
+          <table>
+            <thead>
+              <tr><th>站点模式</th><th>备注</th><th>来源</th><th>保存于</th><th>密码</th><th></th></tr>
+            </thead>
+            <tbody>
+              {vault.entries.map((entry: PasswordEntry) => (
+                <tr key={entry.id}>
+                  <td className="mono">
+                    {entry.site_pattern}
+                    {unreadable?.includes(entry.id) && <span className="error">（读不了）</span>}
+                  </td>
+                  <td>{entry.note || "—"}</td>
+                  <td>{entry.source === "user" ? "你存的" : entry.source}</td>
+                  <td className="muted">{entry.created_at}</td>
+                  <td>
+                    {revealed?.id === entry.id ? (
+                      <span>
+                        <code>{revealed.value}</code>{" "}
+                        <span className="muted">{revealed.left} 秒后自动隐藏</span>{" "}
+                        <button className="ghost" onClick={() => setRevealed(null)}>现在隐藏</button>
+                      </span>
+                    ) : (
+                      <button
+                        className="ghost"
+                        disabled={busy}
+                        onClick={() =>
+                          run(async () => {
+                            const r = await api.revealPassword(entry.id);
+                            setRevealed({ id: entry.id, value: r.password, left: REVEAL_SECONDS });
+                          })
+                        }
+                      >
+                        显示
+                      </button>
+                    )}
+                  </td>
+                  <td>
+                    {confirming === entry.id ? (
+                      <span>
+                        真删这条？删了找不回来。{" "}
+                        <button
+                          disabled={busy}
+                          onClick={() =>
+                            run(async () => {
+                              const r = await api.deletePassword(entry.id);
+                              setConfirming(null);
+                              if (revealed?.id === entry.id) setRevealed(null);
+                              setUnreadable((u) => (u ? u.filter((i) => i !== entry.id) : u));
+                              setNotice(r.detail);
+                              reload();
+                            })
+                          }
+                        >
+                          确认删除
+                        </button>{" "}
+                        <button className="ghost" onClick={() => setConfirming(null)}>取消</button>
+                      </span>
+                    ) : (
+                      <button className="ghost" onClick={() => setConfirming(entry.id)}>删除…</button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+    </section>
   );
 }
 
