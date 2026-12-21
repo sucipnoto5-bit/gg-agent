@@ -164,6 +164,11 @@ export const api = {
       "POST",
       "/api/passwords/check",
     ),
+  prelaunch: (game: string, target_path?: string) =>
+    request<Record<string, any>>("POST", "/api/library/prelaunch", {
+      game,
+      ...(target_path ? { target_path } : {}),
+    }),
 };
 
 /** 密码条目的元数据。没有明文、没有长度——后端列表根本不解密。 */
