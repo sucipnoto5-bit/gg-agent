@@ -134,11 +134,11 @@ def test_migration_004_adds_note_to_old_db(tmp_path):
     conn.commit()
     conn.close()
     with db.connect(path) as conn:  # 旧库打开即迁移，老行还在、note 为空
-        assert db.get_schema_version(conn) == 4
+        assert db.get_schema_version(conn) >= 4  # 004 已应用（后续迁移只会更高）
         v = PasswordVault(conn, FakeCrypto())
         assert v.entries()[0]["note"] == "" and v.candidates("a.7z") == [PWD]
     with db.connect(path) as conn:  # 幂等
-        assert db.get_schema_version(conn) == 4
+        assert db.get_schema_version(conn) >= 4  # 004 已应用（后续迁移只会更高）
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="假 secret-tool 是 sh 脚本，仅 Linux 可执行")

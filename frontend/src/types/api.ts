@@ -43,7 +43,48 @@ type GameEntry = {
   save_path: string | null;
 };
 
-export type Game = GameEntry & { version: string | null; exists: boolean };
+/** 游戏资料（issue #58）：只存本机库，null 表示没填。 */
+export interface GameMeta {
+  maker: string | null;
+  title: string | null;
+  release_date: string | null;
+  tags: string[];
+  memo: string | null;
+}
+
+/** 封面三档：用户手选 > 游戏目录识别 > 占位信号（前端生成占位图）。
+ * data_url 只在单款 meta 接口里有，列表里为 null（不撑爆响应）。 */
+export interface GameCover {
+  source: "user" | "directory" | "placeholder";
+  path: string | null;
+  data_url: string | null;
+  format: string | null;
+  width: number | null;
+  height: number | null;
+  aspect_ratio: number | null;
+  size_bytes: number | null;
+}
+
+export interface GameMetaResult {
+  name: string;
+  path: string;
+  exists: boolean;
+  meta: GameMeta;
+  cover: GameCover;
+}
+
+/** PATCH 部分更新：只给要改的字段，null/"" 清除。手选封面二选一：
+ * cover_path 是四区相对路径，cover_data_url 是缩小后的图片 data URL。 */
+export type GameMetaPatch = Partial<GameMeta> & {
+  cover_path?: string | null;
+  cover_data_url?: string | null;
+};
+
+export type Game = GameEntry & GameMeta & {
+  version: string | null;
+  exists: boolean;
+  cover: GameCover;
+};
 export type ScannedGame = GameEntry & { executables: string[] };
 
 export interface StorageReport {
@@ -277,6 +318,8 @@ export interface ApiEndpoints {
   files: Endpoint<{ zone?: Zone }, { files: WorkspaceFile[] }>;
   games: Endpoint<void, { games: Game[] }>;
   scan: Endpoint<void, { games: ScannedGame[] }>;
+  gameMeta: Endpoint<{ name: string }, GameMetaResult>;
+  updateGameMeta: Endpoint<{ name: string; patch: GameMetaPatch }, GameMetaResult>;
   storage: Endpoint<void, StorageReport>;
   junk: Endpoint<void, { junk: JunkCandidate[] }>;
   deploy: Endpoint<{ extracted: string; game_name: string }, DeployResult>;

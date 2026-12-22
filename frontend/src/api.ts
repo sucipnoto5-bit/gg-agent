@@ -53,7 +53,9 @@ export async function initSidecar(): Promise<"tauri" | "browser"> {
   return "tauri";
 }
 
-export async function request<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+export async function request<T>(
+  method: "GET" | "POST" | "PATCH", path: string, body?: unknown,
+): Promise<T> {
   let resp: Response;
   try {
     resp = await fetch(base + path, {
@@ -62,7 +64,7 @@ export async function request<T>(method: "GET" | "POST", path: string, body?: un
         "Content-Type": "application/json",
         "X-GG-Token": getToken(),
       },
-      ...(method === "POST" ? { body: JSON.stringify(body ?? {}) } : {}),
+      ...(method !== "GET" ? { body: JSON.stringify(body ?? {}) } : {}),
     });
   } catch (e) {
     throw new SidecarUnreachable(e instanceof Error ? e.message : String(e));
@@ -89,6 +91,13 @@ export const api = {
   files: (zone: Zone = "downloads") => request<ApiResponse<"files">>("GET", `/api/files?zone=${zone}`),
   games: () => request<ApiResponse<"games">>("GET", "/api/library/games"),
   scan: () => request<ApiResponse<"scan">>("POST", "/api/library/scan"),
+  // 游戏资料与封面（issue #58）：单款取图数据，PATCH 只改给出的字段。
+  gameMeta: (name: string) =>
+    request<ApiResponse<"gameMeta">>(
+      "GET", `/api/library/games/${encodeURIComponent(name)}/meta`),
+  updateGameMeta: (name: string, patch: ApiRequest<"updateGameMeta">["patch"]) =>
+    request<ApiResponse<"updateGameMeta">>(
+      "PATCH", `/api/library/games/${encodeURIComponent(name)}/meta`, patch),
   storage: () => request<ApiResponse<"storage">>("GET", "/api/library/storage"),
   junk: () => request<ApiResponse<"junk">>("GET", "/api/library/junk"),
   deploy: (extracted: string, game_name: string) =>

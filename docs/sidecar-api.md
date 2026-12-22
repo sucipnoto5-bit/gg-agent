@@ -54,7 +54,8 @@ Windows PowerShell 里环境变量要分开设：`$env:GG_AGENT_PORT="8765"` 这
 | `GET /health` `/version` `/events` | 探活、版本、SSE 事件流（job/extract/cleanup/uninstall/library/pan/passwords） |
 | `GET /api/status` | 版本、工作区、能力清单（没接的能力在这里明说） |
 | `GET /api/files?zone=downloads` | 列某个区的文件 |
-| `GET /api/library/games` · `POST /api/library/scan` | 游戏库列表、扫描登记 |
+| `GET /api/library/games` · `POST /api/library/scan` | 游戏库列表（含资料字段与封面来源/尺寸，不带图数据）、扫描登记 |
+| `GET`/`PATCH /api/library/games/<name>/meta` | 游戏资料与封面（issue #58）。字段 `maker`/`title`/`release_date`（YYYY-MM-DD）/`tags`/`memo` 只存本机库，PATCH 部分更新、未知字段与超限 422、`null` 清除。封面三档：用户手选 > 游戏目录 `cover.*`/`title.*` 等规则识别（文件名+尺寸规则，文件头验真不看后缀）> `source: "placeholder"` 占位信号。返回 `cover.data_url` 给 `<img src>` 直接用（前端只对 data:/blob: 取色，本地路径在浏览器/Tauri 里也加载不了），`width`/`height`/`aspect_ratio` 决定卡片宽高比。手选两种传法：`cover_path` 四区相对路径，或 `cover_data_url` 上传（解码 ≤700KB，前端先缩小）落工作区 `.covers/`；穿越/符号链接逃逸一律拒绝。不联网、不抓元数据 |
 | `GET /api/library/storage` · `GET /api/library/junk` | 四区占用、垃圾候选（只列不删） |
 | `POST /api/library/deploy` | extracted 目录部署到游戏区 |
 | `POST /api/library/prelaunch` | 启动前体检（只读）：路径形状/权限/主程序挑选/PE 位数与导入表/引擎文件/存档/磁盘，每项严重度+人话+建议；可带 `exe` 指定主程序、`target_path` 预演部署路径。杀软隔离、运行库安装状态等真机项在 `manual_checks` 里如实列着，不给假绿 |

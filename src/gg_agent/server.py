@@ -80,6 +80,7 @@ from gg_agent.m2_extractor.volume_hash import verify_checklist
 from gg_agent.m2_extractor.volumes import apply_volume_repair, plan_volume_repair
 from gg_agent.m3_translator.find_cn import parse_share_text, search_localization
 from gg_agent.m3_translator.realtime import build_luna_config, detect_engine
+from gg_agent.m5_library import meta as library_meta
 from gg_agent.m5_library.library import junk_candidates, scan_library, storage_report
 from gg_agent.m5_library.prelaunch import prelaunch_check
 from gg_agent.m5_library.uninstall import UninstallGate, build_uninstall_plan
@@ -592,7 +593,8 @@ class SidecarApp:
     def games(self) -> list[dict]:
         with db.connect(self.ws.db_path) as conn:
             rows = conn.execute(
-                "SELECT name,path,size_mb,save_path,version FROM installed_games ORDER BY name"
+                "SELECT id,name,path,size_mb,save_path,version,maker,title,release_date,"
+                "tags,memo,cover_path FROM installed_games ORDER BY name"
             ).fetchall()
         return [
             {
@@ -602,9 +604,222 @@ class SidecarApp:
                 "save_path": self.rel(r["save_path"]) if r["save_path"] else None,
                 "version": r["version"],
                 "exists": Path(r["path"]).is_dir(),
+                **self._meta_dict(r),
+                # 列表只报封面来源/尺寸不带图数据，图走单款 meta 接口，
+                # 不然每款游戏的 data URL 会把列表响应撑爆。
+                "cover": self._cover_for(r, with_data=False),
             }
             for r in rows
         ]
+
+    # -- 游戏资料与封面（issue #58）-----------------------------------------
+    @staticmethod
+    def _meta_dict(row) -> dict:
+        try:
+            tags = json.loads(row["tags"]) if row["tags"] else []
+        except (ValueError, TypeError):
+            tags = []  # 库里 tags 坏了不拖死列表，PATCH 一次就修好
+        if not isinstance(tags, list):
+            tags = []
+        return {
+            "maker": row["maker"],
+            "title": row["title"],
+            "release_date": row["release_date"],
+            "tags": [t for t in tags if isinstance(t, str)],
+            "memo": row["memo"],
+        }
+
+    def _game_row(self, conn, raw_name: str):
+        try:
+            name = library_meta.validate_game_name(raw_name)
+        except library_meta.MetaValidationError as e:
+            raise _bad(e.code, e.message) from e
+        rows = conn.execute(
+            "SELECT id,name,path,size_mb,save_path,version,maker,title,release_date,"
+            "tags,memo,cover_path FROM installed_games WHERE name=? ORDER BY path",
+            (name,),
+        ).fetchall()
+        if not rows:
+            raise ApiError(
+                404, "game_not_found", f"游戏库里没有「{name}」，先扫描游戏区登记再改资料"
+            )
+        if len(rows) > 1:
+            raise ApiError(
+                409,
+                "game_name_ambiguous",
+                f"游戏库里有 {len(rows)} 款同名游戏，meta 接口按名字分不清是哪款",
+                {"paths": [self.rel(r["path"]) or r["path"] for r in rows]},
+            )
+        return rows[0]
+
+    def _resolve_stored_cover(self, stored: str) -> Path | None:
+        """库里存的 cover_path 重新钉回工作区内：四区文件或 .covers/ 上传件。
+
+        库是本机的，但路径字段可能被旧版本/手工改过，读的时候照样核
+        穿越与符号链接，不因为「自己存的」就免检。
+        """
+        parts = [p for p in stored.replace("\\", "/").split("/") if p not in ("", ".")]
+        if len(parts) < 2 or ".." in parts or parts[0] not in (*ZONES, ".covers"):
+            return None
+        probe = self.ws.root
+        for part in parts:
+            probe = probe / part
+            if probe.is_symlink():
+                return None
+        resolved = self.ws.root.joinpath(*parts).resolve()
+        base = (self.ws.root / parts[0]).resolve()
+        if not resolved.is_relative_to(base) or resolved == base or not resolved.is_file():
+            return None
+        return resolved
+
+    def _read_cover_file(self, path: Path, *, with_data: bool):
+        """读封面文件并按文件头验真；不合规返回 None 让上层降级。"""
+        try:
+            size = path.stat().st_size
+            if not 0 < size <= library_meta.MAX_COVER_BYTES:
+                return None
+            data = path.read_bytes()
+        except OSError:
+            return None
+        info = library_meta.sniff_image(data)
+        if (
+            info is None
+            or info.width < library_meta.MIN_USER_DIM
+            or info.height < library_meta.MIN_USER_DIM
+        ):
+            return None
+        return info, size, data if with_data else None
+
+    def _cover_for(self, row, *, with_data: bool) -> dict:
+        # 第一档：用户手选。文件没了/坏了就降级到目录识别，不报错堵列表。
+        if row["cover_path"]:
+            path = self._resolve_stored_cover(row["cover_path"])
+            if path is not None:
+                got = self._read_cover_file(path, with_data=with_data)
+                if got is not None:
+                    info, size, data = got
+                    return library_meta.cover_payload(
+                        "user", self.rel(path) or row["cover_path"], info, size, data
+                    )
+        # 第二档：游戏目录规则识别。只认工作区 games 区内的目录，
+        # 库里 path 指到区外时不顺着它去读任意目录。
+        game_dir = Path(row["path"])
+        rel = self.rel(game_dir)
+        if rel and rel.split("/")[0] == "games" and game_dir.is_dir():
+            probe = self.ws.root
+            linked = False
+            for part in rel.split("/"):
+                probe = probe / part
+                if probe.is_symlink():
+                    linked = True
+                    break
+            if not linked:
+                found = library_meta.discover_cover(game_dir)
+                if found is not None:
+                    path, info, size = found
+                    data = None
+                    if with_data:
+                        try:
+                            data = path.read_bytes()
+                        except OSError:
+                            data = None
+                    if not with_data or data is not None:
+                        return library_meta.cover_payload(
+                            "directory", self.rel(path) or str(path), info, size, data
+                        )
+        # 第三档：占位信号，前端继续用标题生成占位图。
+        return library_meta.placeholder_cover()
+
+    def game_meta(self, raw_name: str) -> dict:
+        with db.connect(self.ws.db_path) as conn:
+            row = self._game_row(conn, raw_name)
+        return {
+            "name": row["name"],
+            "path": self.rel(row["path"]) or row["path"],
+            "exists": Path(row["path"]).is_dir(),
+            "meta": self._meta_dict(row),
+            "cover": self._cover_for(row, with_data=True),
+        }
+
+    def update_game_meta(self, raw_name: str, body: dict) -> dict:
+        try:
+            patch = library_meta.validate_meta_patch(body)
+        except library_meta.MetaValidationError as e:
+            raise _bad(e.code, e.message) from e
+        with db.connect(self.ws.db_path) as conn:
+            row = self._game_row(conn, raw_name)
+            updates: dict[str, object] = {}
+            for field in library_meta.META_FIELDS:
+                if field in patch:
+                    updates[field] = (
+                        json.dumps(patch[field], ensure_ascii=False)
+                        if field == "tags"
+                        else patch[field]
+                    )
+            if "cover_path" in patch:
+                value = patch["cover_path"]
+                if value is None or value == "":
+                    updates["cover_path"] = None
+                else:
+                    # 现有文件机制：四区相对路径，zone_path 钉死穿越/链接。
+                    path = self.zone_path(value, ZONES, field="cover_path", kind="file")
+                    if self._read_cover_file(path, with_data=False) is None:
+                        raise _bad(
+                            "invalid_cover",
+                            "cover_path 不是可用的图片（按文件头验，"
+                            f"≤{library_meta.MAX_COVER_BYTES} 字节、"
+                            f"宽高≥{library_meta.MIN_USER_DIM}px）",
+                        )
+                    updates["cover_path"] = self.rel(path)
+            if "cover_data_url" in patch:
+                value = patch["cover_data_url"]
+                if value is None or value == "":
+                    updates["cover_path"] = None
+                else:
+                    try:
+                        data, _info = library_meta.decode_cover_data_url(value)
+                    except library_meta.MetaValidationError as e:
+                        raise _bad(e.code, e.message) from e
+                    updates["cover_path"] = self._store_uploaded_cover(row["id"], data)
+            if updates:
+                assignments = ", ".join(f"{field}=?" for field in updates)
+                conn.execute(
+                    f"UPDATE installed_games SET {assignments} WHERE id=?",
+                    (*updates.values(), row["id"]),
+                )
+                conn.commit()
+                db.log_op(
+                    conn,
+                    "m5",
+                    "game_meta_update",
+                    target=row["name"],
+                    status="success",
+                    detail=",".join(sorted(updates)),
+                )
+        publish_event("library", {"stage": "meta_updated", "game": row["name"]})
+        return self.game_meta(raw_name)
+
+    def _store_uploaded_cover(self, game_id: int, data: bytes) -> str:
+        """手选上传落工作区 .covers/<id>.img（内部目录，不进四区列表）。
+
+        固定文件名覆盖旧图，不需要删文件；.covers 是符号链接就拒绝，
+        免得上传顺着链接写到工作区外。
+        """
+        covers = self.ws.root / ".covers"
+        if covers.is_symlink() or (covers.exists() and not covers.is_dir()):
+            raise _bad("invalid_cover", ".covers 不是正常目录，拒绝写入手选封面")
+        covers.mkdir(exist_ok=True)
+        if covers.is_symlink() or covers.resolve() != covers:
+            raise _bad("invalid_cover", ".covers 解析后不在工作区内，拒绝写入")
+        target = covers / f"{game_id}.img"
+        if target.is_symlink():
+            raise _bad("invalid_cover", "手选封面目标是符号链接，拒绝写入")
+        tmp = covers / f"{game_id}.img.tmp"
+        if tmp.is_symlink():
+            raise _bad("invalid_cover", "手选封面暂存文件是符号链接，拒绝写入")
+        tmp.write_bytes(data)
+        os.replace(tmp, target)
+        return f".covers/{game_id}.img"
 
     def storage(self) -> dict:
         return storage_report(self.ws.root)
@@ -1811,7 +2026,7 @@ def make_server(
             # 预检请求带不了 X-GG-Token，这是浏览器规矩；真正的门在实际请求上
             self.send_response(204)
             self._cors()
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "X-GG-Token, Content-Type")
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -1835,12 +2050,22 @@ def make_server(
                         "workspace_not_configured",
                         "侧车没配置工作区（GG_AGENT_WORKSPACE），业务端点不可用",
                     )
-                body = self._body() if method == "POST" else {}
+                body = self._body() if method in ("POST", "PATCH") else {}
                 job_match = re.fullmatch(r"/api/jobs/([0-9a-f]+)", path)
+                meta_match = re.fullmatch(r"/api/library/games/(.+)/meta", path)
+                if meta_match:
+                    # <name> 是单个目录名（URL 编码）；解码后含分隔符等
+                    # 由 validate_game_name 拒绝，%2F 也逃不出去。
+                    game_name = urllib.parse.unquote(meta_match.group(1))
+                    if method == "GET":
+                        return self._send(200, app.game_meta(game_name))
+                    if method == "PATCH":
+                        return self._send(200, app.update_game_meta(game_name, body))
+                    raise ApiError(405, "method_not_allowed", f"{path} 不支持 {method}")
                 pwd_match = re.fullmatch(r"/api/passwords/([0-9]+)/(reveal|delete)", path)
                 if pwd_match:
-                    # 删除也走 POST：这套 API 只有 GET/POST，CORS 预检也只
-                    # 放行这两个，为一个端点开 DELETE 不值当。
+                    # 删除也走 POST：PATCH 只为 meta 的部分更新开，
+                    # 为一个端点再开 DELETE 不值当。
                     if method != "POST":
                         raise ApiError(405, "method_not_allowed", f"{path} 不支持 {method}")
                     if pwd_match.group(2) == "reveal":
@@ -1948,6 +2173,9 @@ def make_server(
 
         def do_POST(self):  # noqa: N802
             self._dispatch("POST")
+
+        def do_PATCH(self):  # noqa: N802
+            self._dispatch("PATCH")
 
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.daemon_threads = True  # SSE 长连接不能拖住进程退出
