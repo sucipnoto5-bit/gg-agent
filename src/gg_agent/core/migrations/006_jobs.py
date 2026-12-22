@@ -1,4 +1,4 @@
-"""迁移 005：jobs 任务历史（issue #57）。
+"""迁移 006：jobs 任务历史（issue #57）。
 
 以前任务表只在侧车进程内存里，重启即空。现在落 SQLite：状态、进度、
 结果、错误、重试来源都持久化，GET /api/jobs 可筛选分页，重启后历史还在。
@@ -12,7 +12,7 @@ params_json 只存重试需要的非敏感参数（四区相对路径、直链 U
 
 import sqlite3
 
-VERSION = 5
+VERSION = 6
 
 
 def apply(conn: sqlite3.Connection) -> None:
