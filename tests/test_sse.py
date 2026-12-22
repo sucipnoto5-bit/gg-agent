@@ -25,15 +25,18 @@ def test_sse_stream_receives_published_events():
         def reader():
             with _get(f"http://127.0.0.1:{port}/events", token) as resp:
                 got_response.set()
-                # 读到第一条事件为止（SSE 按 \n\n 分帧）
+                # 读到 download 事件为止（SSE 按 \n\n 分帧；监控目录等
+                # 其它 kind 的事件可能先到，不是这条测试要验的）
                 buf = b""
                 while len(chunks) < 1:
                     chunk = resp.read1(4096) if hasattr(resp, "read1") else resp.read(1)
                     if not chunk:
                         break
                     buf += chunk
-                    if b"data: " in buf:
-                        chunks.append(buf)
+                    while b"\n\n" in buf:
+                        frame, buf = buf.split(b"\n\n", 1)
+                        if b"data: " in frame and b'"kind": "download"' in frame:
+                            chunks.append(frame)
 
         t = threading.Thread(target=reader, daemon=True)
         t.start()

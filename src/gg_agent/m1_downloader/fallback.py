@@ -7,6 +7,9 @@ aria2 没装时标准库实现 Range 续传；aria2 在真机上可替换同一�
 from __future__ import annotations
 
 import contextlib
+import os
+import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -86,31 +89,171 @@ def direct_download(
     return dest
 
 
-class DirectoryWatcher:
-    """监控目录降级：新文件稳定（大小不变）后入队。轮询实现，无第三方依赖。"""
+# 下载工具的「还没下完」标记。只认 .part 会把暂停/限速中的
+# Chrome、qBittorrent、MEGA 下载误判成新包（issue #37 评论）。
+# .aria2 是 aria2 的同名控制文件：本体是最终名，控制文件在 = 没下完，
+# aria2 完成时自删，所以它既是临时后缀、也是同名文件的未完成信号。
+_TEMP_SUFFIXES = (
+    ".part",
+    ".partial",
+    ".crdownload",
+    ".download",
+    ".opdownload",
+    ".tmp",
+    ".temp",
+    ".!qb",
+    ".bc!",
+    ".mega",
+    ".aria2",
+)
 
-    def __init__(self, root: str | Path, stable_seconds: float = 2.0):
+# 可解压形态的后缀快路，和 m2 的入口判定对齐：常规包 + 分卷首/尾卷。
+# 后缀不在表里的（图种、拼包、改名包）稳定后交给 m2 的 probe 认，
+# 认不出（unknown / 普通 PE）就不报，免得 .txt、存档、截图也弹提示。
+_ARCHIVE_SUFFIXES = (
+    ".zip",
+    ".7z",
+    ".rar",
+    ".iso",
+    ".tar",
+    ".tgz",
+    ".tar.gz",
+    ".gz",
+    ".bz2",
+    ".xz",
+    ".zst",
+    ".cab",
+    ".apk",
+    ".xp3",
+)
+_VOLUME_SUFFIX = re.compile(r"\.(?:\d{3}|r\d{2}|z\d{2})$")
+# probe 会扫内嵌签名窗口；超大未知类型文件不值得为一次提示扫上百 MB，
+# 这种文件用户手动去解压页选，入口判定不受影响。
+_PROBE_MAX_BYTES = 256 << 20
+
+
+def _is_temp_name(name: str) -> bool:
+    return name.lower().endswith(_TEMP_SUFFIXES)
+
+
+def _looks_extractable(p: Path, size: int) -> bool:
+    name = p.name.lower()
+    if name.endswith(_ARCHIVE_SUFFIXES) or _VOLUME_SUFFIX.search(name):
+        return True
+    if size > _PROBE_MAX_BYTES:
+        return False
+    # 延迟导入：m2 形态识别不依赖 m1，但别让下载模块的导入面无谓变宽。
+    from gg_agent.m2_extractor.detect import probe
+
+    try:
+        return probe(p).format not in ("unknown", "pe")
+    except OSError:
+        return False  # 探测中途文件没了/读不了，这轮不报，下轮重判
+
+
+class DirectoryWatcher:
+    """监控目录：新包落稳后入队。轮询实现，无第三方依赖。
+
+    完成判定是四件事叠加，单靠任何一件都会误报（issue #37）：
+    临时后缀黑名单（含同名 .aria2 控制文件）、启动基线（已有文件
+    不当新文件报）、(路径, 大小, mtime) 判定键（同名换版能重报）、
+    大小+mtime 稳定窗口。只报可解压形态，默认只看顶层——「扔进
+    downloads 区」的用户心智就是顶层，子目录递归要显式开。
+    """
+
+    def __init__(
+        self,
+        root: str | Path,
+        stable_seconds: float = 10.0,
+        *,
+        recursive: bool = False,
+        baseline: bool = True,
+    ):
         self.root = Path(root)
         self.stable = stable_seconds
-        self._seen: dict[Path, tuple[int, float]] = {}
-        self._done: set[Path] = set()
+        self.recursive = recursive
+        self._lock = threading.Lock()
+        # _seen: 路径 -> ((大小, mtime_ns), 首次见到这个版本的时刻)
+        self._seen: dict[Path, tuple[tuple[int, int], float]] = {}
+        # _done/_rejected 记判定键而不是路径：同名换版是新键，能重报。
+        self._done: set[tuple[Path, int, int]] = set()
+        self._rejected: set[tuple[Path, int, int]] = set()
+        if baseline:
+            # 启动基线：现在已经躺在目录里的都算旧文件。侧车重启后
+            # 不会把整个 downloads 区重新弹一遍；基线之后新增/换版才报。
+            for p, size, mtime_ns in self._scan():
+                if size > 0 and not _is_temp_name(p.name):
+                    self._done.add((p, size, mtime_ns))
+
+    def _scan(self) -> list[tuple[Path, int, int]]:
+        """列出当前文件 (路径, 大小, mtime_ns)。逐项容错：
+
+        列目录和 stat 之间文件被删/被下载工具改名是常态，任何一项
+        抛 OSError 只跳过它自己，不能杀掉整轮 poll。符号链接跳过——
+        指向区外的链接报出去，解压入口的四区校验也会拒。
+        """
+        out: list[tuple[Path, int, int]] = []
+        stack = [self.root]
+        while stack:
+            current = stack.pop()
+            try:
+                with os.scandir(current) as it:
+                    entries = list(it)
+            except OSError:
+                continue
+            for entry in entries:
+                try:
+                    if entry.is_symlink():
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        if self.recursive:
+                            stack.append(Path(entry.path))
+                        continue
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                out.append((Path(entry.path), st.st_size, st.st_mtime_ns))
+        return out
 
     def poll(self, now: float | None = None) -> list[Path]:
-        now = now or time.time()
-        ready = []
-        if not self.root.exists():
-            return ready
-        for p in self.root.rglob("*"):
-            if not p.is_file() or p in self._done or p.suffix == ".part":
-                continue
-            size = p.stat().st_size
-            prev = self._seen.get(p)
-            if prev is None or prev[0] != size:
-                self._seen[p] = (size, now)
-            elif now - prev[1] >= self.stable:
-                self._done.add(p)
-                ready.append(p)
-        return ready
+        now = time.time() if now is None else now
+        with self._lock:
+            if not self.root.is_dir():
+                # 目录暂时不在（未建/盘没挂上）不清理状态，免得它
+                # 回来时把旧文件全当新文件重报。
+                return []
+            entries = self._scan()
+            present = {p for p, _, _ in entries}
+            # 清掉已消失路径的状态：长跑不泄漏，删掉再下同名也能重报。
+            self._seen = {p: v for p, v in self._seen.items() if p in present}
+            self._done = {k for k in self._done if k[0] in present}
+            self._rejected = {k for k in self._rejected if k[0] in present}
+
+            ready: list[Path] = []
+            for p, size, mtime_ns in entries:
+                if size == 0 or _is_temp_name(p.name):
+                    continue
+                key = (p, size, mtime_ns)
+                if key in self._done or key in self._rejected:
+                    continue
+                if p.with_name(f"{p.name}.aria2") in present:
+                    # aria2 还在下：重置稳定计时，控制文件删掉后
+                    # 还要再稳一个窗口才报，不抢跑。
+                    self._seen[p] = ((size, mtime_ns), now)
+                    continue
+                prev = self._seen.get(p)
+                if prev is None or prev[0] != (size, mtime_ns):
+                    self._seen[p] = ((size, mtime_ns), now)
+                elif now - prev[1] >= self.stable:
+                    self._seen.pop(p, None)
+                    if _looks_extractable(p, size):
+                        self._done.add(key)
+                        ready.append(p)
+                    else:
+                        self._rejected.add(key)
+            return sorted(ready)
 
 
 def download_with_fallbacks(
