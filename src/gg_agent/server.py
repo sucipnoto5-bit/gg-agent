@@ -536,7 +536,11 @@ class SidecarApp:
         if zone not in ZONES:
             raise _bad("invalid_zone", f"zone 必须是 {'/'.join(ZONES)} 之一")
         out = []
-        for p in sorted((self.ws.root / zone).rglob("*")):
+        base = self.ws.root / zone
+        for p in sorted(base.rglob("*")):
+            # 隔离区/暂存等点目录是内部状态，不进文件列表（issue #53）
+            if any(part.startswith(".") for part in p.relative_to(base).parts):
+                continue
             if p.is_file() and not p.is_symlink():
                 out.append(
                     {
@@ -587,7 +591,9 @@ class SidecarApp:
         out = []
         for item in junk_candidates(self.ws.root):
             rel = self.rel(item["path"])
-            if rel and rel.split("/")[0] in ZONES:  # 隔离区里的不算新垃圾
+            if rel and rel.split("/")[0] in ZONES and not any(
+                part.startswith(".") for part in rel.split("/")[1:]
+            ):  # 隔离区里的不算新垃圾
                 out.append({**item, "path": rel})
         return out
 
@@ -1063,10 +1069,17 @@ class SidecarApp:
         if paths is not None:
             if not isinstance(paths, list) or not paths:
                 raise _bad("invalid_paths", "paths 要么不给（全部中间文件），要么是非空列表")
-            absolute = [
-                str(self.zone_path(p, ("downloads", "extracted"), field="paths", kind="file"))
-                for p in paths
-            ]
+            absolute = []
+            for p in paths:
+                resolved = self.zone_path(
+                    p, ("downloads", "extracted"), field="paths", kind="file"
+                )
+                if any(
+                    part.startswith(".")
+                    for part in resolved.relative_to(self.ws.root.resolve()).parts[1:]
+                ):
+                    raise _bad("invalid_paths", "隔离区/隐藏路径不在清理面内")
+                absolute.append(str(resolved))
         plan = self.reg.cleanup_plan(absolute)
         self._store_plan(self._cleanup_plans, plan["plan_id"], plan)
         return {
