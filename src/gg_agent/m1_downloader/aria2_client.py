@@ -70,8 +70,10 @@ def download_url(
     两边完成即落最终名；expected_sha256 不匹配抛 ValueError，坏文件
     保留供排查（标准库留 .part，aria2 留原名，见各自实现）。
     """
-    if aria2_available():
-        dest = Path(dest)
+    dest = Path(dest)
+    # 已有 .part（取消/中断留下的）走标准库 Range 续传：aria2 无控制文件时
+    # 对已有 .part 的续传语义不稳（视服务器 Range 实现而定），不冒险。
+    if aria2_available() and not dest.with_name(dest.name + ".part").exists():
         return download(
             url,
             dest.parent,
@@ -113,16 +115,19 @@ def download(
     dest_dir = Path(dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
     out = safe_filename(filename or _url_filename(url))
+    part_name = out + ".part"  # 与标准库路径一致：取消保留 .part 续传，完成才落最终名
 
     proc, port, secret, conf = _spawn(dest_dir, extra_conf=["--continue=true"])
     try:
-        gid = _rpc_add(proc, port, secret, url, out, connections, bt=False)
+        gid = _rpc_add(proc, port, secret, url, part_name, connections, bt=False)
         st = _wait_complete(proc, port, secret, gid, on_progress, timeout, should_cancel)
-        path = Path(st["files"][0]["path"]) if st.get("files") else dest_dir / out
-        if not path.exists():
-            raise Aria2Error(f"aria2 报完成但产物缺失：{path}")
-        if expected_sha256 and sha256_file(path).lower() != expected_sha256.lower():
-            raise ValueError("SHA256 校验失败，保留已下载文件供排查")
+        part = Path(st["files"][0]["path"]) if st.get("files") else dest_dir / part_name
+        if not part.exists():
+            raise Aria2Error(f"aria2 报完成但产物缺失：{part}")
+        if expected_sha256 and sha256_file(part).lower() != expected_sha256.lower():
+            raise ValueError("SHA256 校验失败，保留 .part 供排查")
+        path = dest_dir / out
+        part.replace(path)
         return path
     finally:
         _shutdown(proc, port, secret, conf)
@@ -239,7 +244,7 @@ def _rpc_add(proc, port, secret, url, out, connections, bt=False, torrent_b64=No
                     "max-connection-per-server": str(connections),
                     "split": str(connections),
                     "continue": "true",
-                    "allow-overwrite": "false",
+                    "allow-overwrite": "true",  # .part 续传需要
                     "auto-file-renaming": "false",
                     "file-allocation": "none",
                 }
@@ -277,7 +282,7 @@ def _wait_complete(proc, port, secret, gid, on_progress, timeout, should_cancel=
         if on_progress:
             total = int(st.get("totalLength") or 0)
             done = int(st.get("completedLength") or 0)
-            if time.time() - last_call >= 0.5:
+            if time.time() - last_call >= 0.1:
                 last_call = time.time()
                 with contextlib.suppress(Exception):  # 进度回调不能杀正事
                     on_progress(done, total or None)
@@ -291,7 +296,7 @@ def _wait_complete(proc, port, secret, gid, on_progress, timeout, should_cancel=
                 return st
             seen.update(nxt)  # 元数据完 → 内容下载在后续 gid，切过去继续等
             pending = nxt[0]
-        time.sleep(0.5)
+        time.sleep(0.05)  # 取消检查要够密，慢速源下也不能等下完才发现
     raise Aria2Error(f"aria2 下载超时（{timeout}s）")
 
 
