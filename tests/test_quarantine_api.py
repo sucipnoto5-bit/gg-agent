@@ -484,6 +484,8 @@ def test_safety_scan_allows_only_core_safety_true_delete(tmp_path):
         [sys.executable, str(root / "scripts" / "safety_scan.py")],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=60,
     )
     assert ok.returncode == 0, ok.stdout + ok.stderr
@@ -493,6 +495,8 @@ def test_safety_scan_allows_only_core_safety_true_delete(tmp_path):
         [sys.executable, str(root / "scripts" / "safety_scan.py")],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=60,
     )
     assert bad.returncode == 1 and "other.py" in bad.stdout
