@@ -146,7 +146,10 @@ def _shared_db_endpoints() -> list[str]:
     不发文件名与内容；端点自担可用性，失败在查询处静默跳过。
     """
     cfg = default_builtin_path().parent / "endpoints.json"
-    if not cfg.exists():
+    try:
+        if not cfg.exists() or cfg.stat().st_size > 64 * 1024:
+            return []  # 配置是手写小文件，超大当坏配置，不整读进内存
+    except OSError:
         return []
     try:
         data = json.loads(cfg.read_text(encoding="utf-8"))
@@ -158,7 +161,7 @@ def _shared_db_endpoints() -> list[str]:
         data = data.get("endpoints", [])
     if not isinstance(data, list):
         return []
-    return [u.strip() for u in data if isinstance(u, str) and u.strip()]
+    return [u.strip() for u in data if isinstance(u, str) and u.strip()][:64]
 
 
 class ApiError(Exception):
@@ -1594,8 +1597,12 @@ class SidecarApp:
         # 三级候选全收集再试，会在本地明明能开时也把指纹发给共享库。
         # tried 跨级去重，同一密码不重复验证。
         tried: set[str] = set()
-        stages: list[tuple[str, list[str], float | None]] = [("vault", candidates, None)]
-        found = try_passwords(archive, stages[0][1], test_fn)
+        found = try_passwords(archive, candidates, test_fn)
+        if found == "":
+            # 无密码就能开（inspect 误判/竞态）：到此为止。继续走字典
+            # 会把任意候选误报成密码（未加密 zip 忽略 pwd），走共享库
+            # 更会为一个不需要密码的包白白披露指纹。
+            return None, None, skipped
         if found:
             return found, "vault", skipped
         tried.update(candidates)

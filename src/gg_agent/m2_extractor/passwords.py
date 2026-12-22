@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -185,11 +186,15 @@ def try_passwords(
 def dictionary_candidates(dict_dirs: list[str | Path], limit: int = 20000) -> list[str]:
     """本地字典文件里的密码：*.txt 一行一条，# 开头按注释跳过。
 
-    去重保序，条数上限挡住失控大字典；流式逐行读（整读会让 GB 级
-    文件/symlink 先撑爆内存才轮到上限），超长行跳过。只认 UTF-8，
-    GBK 字典请先转码（errors=replace 会静默乱码，宁可文档写明）。
-    带首尾空格或 # 开头的密码进不了字典。目录不存在就是空列表。
+    去重保序，条数上限挡住失控大字典；二进制限长逐行读——文本模式
+    迭代会先把整行读进内存，GB 级单行文件/symlink 能在上限生效前
+    撑爆内存，所以单行字节数也封顶、超长行整行丢弃后继续下一行。
+    只认 UTF-8：解不开的行（GBK 字典等）整行跳过，不拿乱码候选去
+    白烧 7z/rar 的全量 test；文件头 BOM 剥掉。带首尾空格或 # 开头
+    的密码进不了字典。目录不存在就是空列表。
     """
+    if limit <= 0:
+        return []
     out: list[str] = []
     seen: set[str] = set()
     for d in dict_dirs:
@@ -198,12 +203,30 @@ def dictionary_candidates(dict_dirs: list[str | Path], limit: int = 20000) -> li
             continue
         for txt in sorted(root.glob("*.txt")):
             try:
-                fh = txt.open(encoding="utf-8", errors="replace")
+                fh = txt.open("rb")
             except OSError:
                 continue
             with fh:
-                for raw in fh:
-                    line = raw.strip()
+                first = True
+                while True:
+                    raw = fh.readline(4096)
+                    if not raw:
+                        break
+                    if len(raw) == 4096 and not raw.endswith(b"\n"):
+                        # 超长行：把这一行剩余部分吃掉再继续，不进候选
+                        while True:
+                            rest = fh.readline(65536)
+                            if not rest or rest.endswith(b"\n"):
+                                break
+                        first = False
+                        continue
+                    if first and raw.startswith(b"\xef\xbb\xbf"):
+                        raw = raw[3:]
+                    first = False
+                    try:
+                        line = raw.decode("utf-8").strip()
+                    except UnicodeDecodeError:
+                        continue
                     if not line or len(line) > 1024 or line.startswith("#") or line in seen:
                         continue
                     seen.add(line)
@@ -229,15 +252,32 @@ _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 def _endpoint_url_ok(url: str) -> bool:
     """端点 URL 只许 https（本机 http 供自建/测试）。file:// 等 scheme
     会把本地文件读成候选密码，http 公网会让指纹与响应被中间人看/改，
-    内网地址则是 SSRF——配置被篡改或被诱导下载时这道门挡放大面。"""
+    内网地址则是 SSRF——配置被篡改或被诱导下载时这道门挡放大面：
+    https 也不许字面私网/链路本地/保留 IP（云元数据 169.254.169.254
+    在内），回环除外（自建端点）；带 userinfo 的 URL 一律拒，免得
+    凭据被塞进配置后随请求发出去。域名解析到内网（rebinding）这道
+    门挡不住，属已知残余风险，README 写明只配可信端点。"""
+    if any(c.isspace() or ord(c) < 0x20 for c in url):
+        return False
     try:
         u = urllib.parse.urlparse(url)
+        host = u.hostname
+        if u.username or u.password:
+            return False
     except ValueError:
         return False
+    if not host:
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None and not ip.is_loopback and not ip.is_global:
+        return False
     if u.scheme == "https":
-        return bool(u.hostname)
+        return True
     if u.scheme == "http":
-        return u.hostname in _LOCAL_HOSTS
+        return host in _LOCAL_HOSTS or (ip is not None and ip.is_loopback)
     return False
 
 
@@ -268,17 +308,33 @@ def shared_db_candidates(
     指纹、不读文件、零网络请求。失败一律静默跳过，绝不把网络错误
     算成解压失败；响应大小与候选形状都设上限（见 _valid_candidate）。
     """
-    if not endpoints:
-        return []
-    fingerprint = md5_fingerprint(path)
-    opener = urllib.request.build_opener(_CheckedRedirect())
-    out: list[str] = []
-    for tpl in endpoints[:_SHARED_DB_MAX_ENDPOINTS]:
+    # 先验模板再算指纹：端点全不合法时不读整个压缩包白算一遍 MD5，
+    # 文件读不了也静默回空——失败静默跳过包括本地这一步。
+    urls: list[str] = []
+    for tpl in endpoints:
         if not isinstance(tpl, str) or "{md5}" not in tpl:
             continue
-        url = tpl.replace("{md5}", fingerprint)
-        if not _endpoint_url_ok(url):
+        try:
+            netloc = urllib.parse.urlparse(tpl).netloc
+        except ValueError:
             continue
+        if "{md5}" in netloc:
+            continue  # 指纹进主机名会漏进 DNS 查询，且多半是配错/诱导
+        probe = tpl.replace("{md5}", "0" * 32)
+        if _endpoint_url_ok(probe) and tpl not in urls:
+            urls.append(tpl)
+        if len(urls) >= _SHARED_DB_MAX_ENDPOINTS:
+            break
+    if not urls:
+        return []
+    try:
+        fingerprint = md5_fingerprint(path)
+    except OSError:
+        return []
+    opener = urllib.request.build_opener(_CheckedRedirect())
+    out: list[str] = []
+    for tpl in urls:
+        url = tpl.replace("{md5}", fingerprint)
         try:
             req = urllib.request.Request(url)
             with opener.open(req, timeout=timeout) as resp:
@@ -303,8 +359,8 @@ def shared_db_candidates(
 def default_builtin_path() -> Path:
     """内置字典在哪：环境变量优先，其次仓库 assets，其次包内 assets。
 
-    现在仓库里只有 assets/pwd_dict/README.md，builtin.json 不存在，
-    所以默认就是空字典。打包（PyInstaller/Tauri externalBin）真要带
+    仓库 assets/pwd_dict/builtin.json 带通用池首批内容（来源见该目录
+    README）；文件被删/改坏则按空字典跑。打包（PyInstaller/Tauri externalBin）真要带
     字典时，要么把文件放进包内 assets，要么由启动方设
     GG_AGENT_BUILTIN_PWD_DICT 指过去——wheel 本身不含仓库 assets，
     这一点在 docs/sidecar-api.md 里写明了，不假装它会自己跟过去。

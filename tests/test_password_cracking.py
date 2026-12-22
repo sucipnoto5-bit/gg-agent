@@ -181,3 +181,53 @@ def test_vault_password_lazy_no_shared_request_on_dict_hit(tmp_path, monkeypatch
         assert hits == []
     finally:
         httpd.shutdown()
+
+
+def test_dictionary_candidates_gbk_bom_and_huge_line(tmp_path):
+    # GBK 行整行跳过（不拿乱码白烧全量 test），BOM 剥掉，超长单行
+    # 丢弃后下一行照读（限长读防 GB 级单行撑爆内存）
+    (tmp_path / "a.txt").write_bytes(
+        b"\xef\xbb\xbfbompw\n" + "密码甲\n".encode("gbk") + b"x" * 100_000 + b"\nafterpw\n"
+    )
+    assert dictionary_candidates([tmp_path]) == ["bompw", "afterpw"]
+
+
+def test_shared_db_invalid_endpoints_no_file_read(tmp_path):
+    # 端点全不合法：不算指纹、不读文件（文件不存在也不抛）、零请求
+    missing = tmp_path / "不存在.bin"
+    for tpl in (
+        "http://example.com/q?md5={md5}",  # 公网 http
+        "https://192.168.1.1/q?md5={md5}",  # 私网字面 IP（SSRF）
+        "https://169.254.169.254/latest?md5={md5}",  # 云元数据
+        "https://user:pass@example.com/q?md5={md5}",  # userinfo 凭据
+        "https://{md5}.example.com/q",  # 指纹进主机名漏 DNS
+        "file:///etc/passwd?md5={md5}",
+    ):
+        assert shared_db_candidates(missing, [tpl]) == [], tpl
+
+
+def test_vault_password_unencrypted_no_dict_no_shared(tmp_path, monkeypatch):
+    """无密码能开的包：不走字典（任意候选会被误报）、不发指纹请求。"""
+    import zipfile
+
+    hits: list = []
+    httpd = _mock_server(b'{"password": "sharedpass"}', hits)
+    try:
+        monkeypatch.setenv("GG_AGENT_BUILTIN_PWD_DICT", str(tmp_path / "builtin.json"))
+        (tmp_path / "builtin.json").write_text('{"*": ["builtinpw"]}', encoding="utf-8")
+        (tmp_path / "endpoints.json").write_text(
+            json.dumps([f"http://127.0.0.1:{httpd.server_address[1]}/q?md5={{md5}}"]),
+            encoding="utf-8",
+        )
+        ws = Workspace(tmp_path / "ws")
+        app = SidecarApp(ws, pan_cmd=[])
+        arc = tmp_path / "plain.zip"
+        with zipfile.ZipFile(arc, "w") as z:
+            z.writestr("a.txt", "hi")
+        dict_dir = ws.root / "pwd_dict"
+        dict_dir.mkdir(parents=True)
+        (dict_dir / "mine.txt").write_text("somepw\n", encoding="utf-8")
+        assert app._vault_password(arc, "zip") == (None, None, [])
+        assert hits == []
+    finally:
+        httpd.shutdown()
