@@ -145,8 +145,12 @@ def _pid_exists(pid: int) -> bool:
     if sys.platform == "win32":
         handle = _WindowsProcess.open(pid)
         if handle is not None:
-            handle.close()
-            return True
+            try:
+                # 已退出但还有人握着句柄的进程 PID 仍能打开（父进程没
+                # wait 的子进程就是这样），光能打开不等于活着。
+                return handle.exited() is not True
+            finally:
+                handle.close()
         # OpenProcess 失败分两种：ERROR_INVALID_PARAMETER(87)=没这个 PID；
         # ERROR_ACCESS_DENIED(5)=进程在但不让开。其它错误按「还在」算，不误杀。
         return _WindowsProcess.last_error() != 87

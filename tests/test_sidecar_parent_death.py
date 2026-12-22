@@ -70,6 +70,8 @@ time.sleep(120)
 
 def _pid_alive(pid: int) -> bool:
     if sys.platform == "win32":
+        # 父进程还握着 Popen 句柄时，已退出的侧车 PID 仍能打开，
+        # 必须查句柄是否已信号，不能只看 PID 在不在。
         return parent_watch._pid_exists(pid)
     try:
         os.kill(pid, 0)
