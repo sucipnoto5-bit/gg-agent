@@ -167,7 +167,9 @@ def test_open_rejects_bad_paths_and_keeps_current(api, tmp_path):
     cases.append(({"path": str(a_file)}, 422, "workspace_not_directory"))
     conflict = tmp_path / "conflict"
     conflict.mkdir()
-    (conflict / "downloads").write_text("占位文件")
+    # encoding 必须写明：Windows 非中文 locale 默认 cp1252，中文内容
+    # 不带 encoding 直接 UnicodeEncodeError（CI 实挂，位置 0-3）。
+    (conflict / "downloads").write_text("占位文件", encoding="utf-8")
     cases.append(({"path": str(conflict)}, 422, "workspace_zone_conflict"))
     for body, want_code, want_err in cases:
         code, data = c.post("/api/workspaces/open", body)
@@ -373,6 +375,10 @@ def _run_sidecar(tmp_path, config, extra_env):
         "GG_AGENT_EMIT_TOKEN": "1",
         "HOME": str(tmp_path),
         "USERPROFILE": str(tmp_path),  # Windows 的 Path.home() 认 USERPROFILE
+        # 故意给 cp1252 模拟 Windows 非中文 locale 裸跑侧车：启动握手行
+        # 是 utf-8 协议，server 入口须自己 reconfigure，不能指望启动方
+        # 设 PYTHONIOENCODING（SOURCE 带中文原因时曾崩在 TOKEN 行前）。
+        "PYTHONIOENCODING": "cp1252",
     }
     env.pop("GG_AGENT_WORKSPACE", None)
     env.pop("GG_AGENT_PORT", None)
@@ -384,6 +390,7 @@ def _run_sidecar(tmp_path, config, extra_env):
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        encoding="utf-8",  # 握手行协议口径，与 Tauri 壳读法一致
     )
     try:
         lines = {}

@@ -24,9 +24,22 @@ def _remove(path):
     path.rename(gone / path.name)
 
 
+_BUMPED: dict = {}
+
+
 def _bump_mtime(path, delta=10):
+    """把 mtime 往后推 delta 秒，且保证同一路径每次推到的值严格递增。
+
+    只做「当前 mtime + delta」在 Windows 上会撞键：系统时钟 tick 约
+    15ms，两次改写落在同一 tick 时 stat 到的 mtime 相同，+10s 后还是
+    相同；同大小换版的判定键 (路径, 大小, mtime_ns) 与上一版一模
+    一样，watcher 判已报、永不重报（CI 实挂）。记住上次推到的值，
+    下次至少再往后 delta 秒，键必然不同。
+    """
     st = path.stat()
-    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + delta * 1_000_000_000))
+    target = max(st.st_mtime_ns, _BUMPED.get(path, 0)) + delta * 1_000_000_000
+    os.utime(path, ns=(st.st_atime_ns, target))
+    _BUMPED[path] = target
 
 
 def test_temp_suffixes_not_ready_until_renamed(tmp_path):
