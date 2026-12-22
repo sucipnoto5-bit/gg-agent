@@ -323,3 +323,62 @@ def test_download_refetch_is_bounded(tmp_path):
     finally:
         oc.direct_download = real
     assert seen == ["http://x/p/0", "http://x/p/1", "http://x/p/2", "http://x/p/3"]
+
+
+def test_sidecar_surfaces_openlist_kind_in_error_envelope(tmp_path):
+    """kind 分类必须透传到 API 错误信封，不能冒泡成 500 internal / job_failed。
+
+    Aether-0211 的错误码→前端动作映射表按 code 分支；code 拿不到 kind，
+    前端就没法区分重新登录、限流、驱动失效。
+    """
+    import time
+    import urllib.error
+    import urllib.request
+
+    from gg_agent.m1_downloader.openlist_client import OpenListError
+    from gg_agent.server import make_server
+
+    class FailingClient:
+        def list(self, path="/"):
+            raise OpenListError(403, "")
+
+        def download(self, src, dest_dir, on_progress=None):
+            raise OpenListError(500, "query fail [61008]")
+
+    srv, _ = make_server(
+        token="t" * 24, workspace=tmp_path / "ws", pan_cmd=[], openlist_client=FailingClient()
+    )
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    headers = {"X-GG-Token": "t" * 24}
+    try:
+        req = urllib.request.Request(f"{base}/api/openlist/list?path=/local", headers=headers)
+        try:
+            urllib.request.urlopen(req, timeout=10)
+            raise AssertionError("should have raised")
+        except urllib.error.HTTPError as e:
+            assert e.code == 403
+            data = json.load(e)
+        assert data["error"]["code"] == "forbidden_ambiguous"
+        assert data["error"]["details"]["upstream_code"] == 403
+
+        req = urllib.request.Request(
+            f"{base}/api/openlist/download",
+            data=json.dumps({"path": "/local/game.exe"}).encode(),
+            headers={**headers, "Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as r:
+            job = json.load(r)["job"]
+        for _ in range(100):
+            req = urllib.request.Request(f"{base}/api/jobs/{job['id']}", headers=headers)
+            with urllib.request.urlopen(req, timeout=10) as r:
+                job = json.load(r)["job"]
+            if job["status"] in ("done", "failed"):
+                break
+            time.sleep(0.05)
+        assert job["status"] == "failed"
+        assert job["error"]["code"] == "sort_unsupported"
+        assert job["error"]["details"]["upstream_code"] == 500
+    finally:
+        srv.shutdown()
