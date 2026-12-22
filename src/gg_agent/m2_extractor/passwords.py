@@ -16,10 +16,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import sqlite3
+import urllib.request
 from pathlib import Path
 
 from gg_agent.core.crypto import Crypto, CryptoUnavailable, default_crypto
@@ -161,6 +163,73 @@ def try_passwords(archive, candidates: list[str], test_fn) -> str | None:
         if test_fn(archive, pwd):
             return pwd
     return None
+
+
+def dictionary_candidates(dict_dirs: list[str | Path], limit: int = 20000) -> list[str]:
+    """本地字典文件里的密码：*.txt 一行一条，# 开头按注释跳过。
+
+    去重保序，条数上限挡住失控大字典（数万条约几百 KB，验证一条只读
+    包头，成本可控但要有限度）。目录不存在就是空列表，不是错误。
+    """
+    out: list[str] = []
+    seen: set[str] = set()
+    for d in dict_dirs:
+        root = Path(d)
+        if not root.is_dir():
+            continue
+        for txt in sorted(root.glob("*.txt")):
+            try:
+                lines = txt.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            for line in lines:
+                line = line.strip()
+                if not line or line.startswith("#") or line in seen:
+                    continue
+                seen.add(line)
+                out.append(line)
+                if len(out) >= limit:
+                    return out
+    return out
+
+
+def md5_fingerprint(path: str | Path, chunk: int = 1 << 20) -> str:
+    h = hashlib.md5()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(chunk), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def shared_db_candidates(
+    path: str | Path, endpoints: list[str], timeout: float = 10.0
+) -> list[str]:
+    """共享密码库指纹查询：本地算 MD5，只发指纹，文件与文件名都不出网。
+
+    endpoints 每项是 URL 模板，{md5} 占位符会被替换；响应支持
+    {"password": "..."} 形态的 JSON，或整段纯文本（按首尾空白裁掉）。
+    端点可能下线或改协议（实测 cjtecc 已锁 APP 端），失败一律静默跳过，
+    绝不把网络错误算成解压失败。
+    """
+    fingerprint = md5_fingerprint(path)
+    out: list[str] = []
+    for tpl in endpoints:
+        try:
+            req = urllib.request.Request(tpl.format(md5=fingerprint))
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                body = resp.read().decode("utf-8", errors="replace")
+        except Exception:
+            continue
+        pwd = ""
+        try:
+            data = json.loads(body)
+            if isinstance(data, dict):
+                pwd = str(data.get("password") or "")
+        except (json.JSONDecodeError, ValueError):
+            pwd = body.strip()
+        if pwd and pwd.lower() not in ("no", "null", "none") and pwd not in out:
+            out.append(pwd)
+    return out
 
 
 def default_builtin_path() -> Path:

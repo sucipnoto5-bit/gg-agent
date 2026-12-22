@@ -64,7 +64,9 @@ from gg_agent.m2_extractor.password_harvest import harvest_passwords
 from gg_agent.m2_extractor.passwords import (
     PasswordVault,
     default_builtin_path,
+    dictionary_candidates,
     load_builtin,
+    shared_db_candidates,
     try_passwords,
 )
 from gg_agent.m2_extractor.scheduler import PasswordRequired, Scheduler
@@ -103,6 +105,23 @@ def publish_event(kind: str, data: dict) -> None:
     for q in list(_SUBSCRIBERS):
         with contextlib.suppress(queue.Full):  # 慢订阅者丢事件，绝不堵住发布方
             q.put_nowait({"kind": kind, "data": data, "ts": time.time()})
+
+
+def _shared_db_endpoints() -> list[str]:
+    """共享密码库端点列表：assets/pwd_dict/endpoints.json，形如 ["https://…?md5={md5}"]。
+
+    文件不存在或坏了都返回空列表（不发网络请求）。指纹查询只发 MD5，
+    不发文件名与内容；端点自担可用性，失败在查询处静默跳过。
+    """
+    cfg = default_builtin_path().parent / "endpoints.json"
+    if not cfg.exists():
+        return []
+    try:
+        data = json.loads(cfg.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+        return []
+    items = data if isinstance(data, list) else data.get("endpoints", [])
+    return [str(u) for u in items if str(u).strip()]
 
 
 class ApiError(Exception):
@@ -723,12 +742,15 @@ class SidecarApp:
             if self.scheduler.test_password(archive, c.value):
                 return c.value, c.source, []
         fmt = self.scheduler.inspect(archive)["format"]
-        found, skipped = self._vault_password(archive, fmt)
-        return found, ("vault" if found else None), skipped
+        found, source, skipped = self._vault_password(archive, fmt)
+        return found, (source if found else None), skipped
 
-    def _vault_password(self, archive: Path, fmt: str) -> tuple[str | None, list[int]]:
-        """没给密码时试密码库（用户库+内置字典）。回 (密码, 跳过的坏记录 id)。
+    def _vault_password(self, archive: Path, fmt: str) -> tuple[str | None, str | None, list[int]]:
+        """没给密码时试密码库（用户库+内置字典）→ 本地字典 → 共享密码库。
 
+        来源如实回报：vault / dict / shared-db。共享库只发本地算的 MD5
+        指纹，文件与文件名都不出网；端点在 assets/pwd_dict/endpoints.json
+        配了才查，失败静默跳过（端点可能下线，实测 cjtecc 已锁 APP 端）。
         坏记录不再拖死整库：candidates 逐条跳过，这里把计数记进 op_log
         （只记 id，不记任何明文），调用方再把条数带进错误 details，用户
         在 GUI 里看得见「有 N 条读不了」，而不是莫名其妙密码全失效。
@@ -749,16 +771,29 @@ class SidecarApp:
                         detail=f"{len(skipped)} 条密码记录解不开已跳过，id={skipped}",
                     )
         except ApiError:
-            return None, skipped  # 本机没凭证后端：没候选，不是解压的错
+            return None, None, skipped  # 本机没凭证后端：没候选，不是解压的错
         except (sqlite3.Error, OSError):
-            return None, skipped  # 库锁/IO 都只是没候选；真 bug 不吞
+            return None, skipped, skipped  # 库锁/IO 都只是没候选；真 bug 不吞
+        sources: dict[str, str] = {p: "vault" for p in candidates}
+        # 本地字典：assets 内置 + 工作区 pwd_dict/*.txt（一行一条，# 注释）
+        for pwd in dictionary_candidates(
+            [default_builtin_path().parent, self.ws.root / "pwd_dict"]
+        ):
+            if pwd not in sources:
+                sources[pwd] = "dict"
+                candidates.append(pwd)
+        # 共享密码库指纹查询：端点配置文件存在才发起网络请求
+        for pwd in shared_db_candidates(archive, _shared_db_endpoints()):
+            if pwd not in sources:
+                sources[pwd] = "shared-db"
+                candidates.append(pwd)
         if not candidates:
-            return None, skipped
+            return None, None, skipped
         backends = self.scheduler.candidates(fmt)
         found = try_passwords(
             archive, candidates, lambda path, pwd: any(b.test(path, pwd) for b in backends)
         )
-        return found or None, skipped
+        return (found or None), (sources.get(found, "vault") if found else None), skipped
 
     def extract_job(self, body: dict) -> dict:
         archive = self.zone_path(
