@@ -31,9 +31,7 @@ def test_files_cleanup_junk_exclude_quarantine(tmp_path):
     plan = app.cleanup_plan({})
     assert all(".quarantine" not in i["path"] for i in plan["items"])
     with pytest.raises(ApiError):
-        app.cleanup_plan(
-            {"paths": ["extracted/.quarantine/2026-12-21/.staging-x.meta"]}
-        )
+        app.cleanup_plan({"paths": ["extracted/.quarantine/2026-12-21/.staging-x.meta"]})
     assert junk_candidates(tmp_path) == []
     assert app.junk() == []
 

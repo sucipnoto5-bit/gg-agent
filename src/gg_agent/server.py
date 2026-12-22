@@ -591,8 +591,10 @@ class SidecarApp:
         out = []
         for item in junk_candidates(self.ws.root):
             rel = self.rel(item["path"])
-            if rel and rel.split("/")[0] in ZONES and not any(
-                part.startswith(".") for part in rel.split("/")[1:]
+            if (
+                rel
+                and rel.split("/")[0] in ZONES
+                and not any(part.startswith(".") for part in rel.split("/")[1:])
             ):  # 隔离区里的不算新垃圾
                 out.append({**item, "path": rel})
         return out
@@ -1071,9 +1073,7 @@ class SidecarApp:
                 raise _bad("invalid_paths", "paths 要么不给（全部中间文件），要么是非空列表")
             absolute = []
             for p in paths:
-                resolved = self.zone_path(
-                    p, ("downloads", "extracted"), field="paths", kind="file"
-                )
+                resolved = self.zone_path(p, ("downloads", "extracted"), field="paths", kind="file")
                 if any(
                     part.startswith(".")
                     for part in resolved.relative_to(self.ws.root.resolve()).parts[1:]
