@@ -1,0 +1,29 @@
+[data-gga] .gga-empty {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-2);
+  padding: var(--space-6) var(--space-4);
+  text-align: center;
+  color: rgb(var(--ink));
+  font: var(--type-body)/1.6 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+[data-gga] .gga-empty > span { color: rgb(var(--accent)); }
+[data-gga] .gga-empty > strong { font-size: var(--type-heading); }
+[data-gga] .gga-empty > p { max-width: 36em; margin: 0; color: rgb(var(--muted)); }
+[data-gga] .gga-empty > button {
+  margin-top: var(--space-2);
+  min-height: 36px;
+  padding: 6px 16px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  font: inherit;
+  font-weight: 600;
+  white-space: normal;
+  color: rgb(var(--on-accent));
+  background: rgb(var(--accent));
+  cursor: pointer;
+  transition: transform var(--motion-fast);
+}
+[data-gga] .gga-empty > button:hover:not(:disabled) { border-color: currentColor; }
+[data-gga] .gga-empty > button:active { transform: scale(var(--press-scale)); }

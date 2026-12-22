@@ -1,0 +1,184 @@
+/* 新工作台根节点与独立窗口共用；不接管旧页面的 :root、元素或组件。 */
+[data-gga] {
+  color-scheme: dark;
+  --font-ui: "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", "Yu Gothic UI", system-ui, sans-serif;
+  --font-code: "Cascadia Mono", "SFMono-Regular", Consolas, Menlo, "Microsoft YaHei UI", monospace;
+  --type-title: 1.5rem;
+  --type-heading: 1.125rem;
+  --type-body: 0.875rem;
+  --type-meta: 0.8125rem;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --radius-control: 10px;
+  --radius-cover: 14px;
+  --radius-panel: 18px;
+  --rail-width: 68px;
+  --agent-width: 304px;
+  --topbar-height: 56px;
+
+  /* 深海夜蓝（ocean，默认）。颜色用空格分隔的 RGB 通道，兼容 Tailwind /透明度。 */
+  --canvas: 10 18 34;
+  --panel: 18 30 50;
+  --raised: 30 46 69;
+  --ink: 244 248 255;
+  --muted: 187 202 224;
+  --line: 133 155 185;
+  --highlight: 208 231 255;
+  --shade: 0 6 18;
+  --scrim: 8 16 31;
+  --accent-sky: 146 207 255;
+  --accent-lilac: 201 184 255;
+  --accent-sakura: 255 182 218;
+  --accent: var(--accent-sky);
+  --on-accent: 12 23 40;
+  --focus: 161 224 255;
+  --idle: var(--muted);
+  --working: 143 206 255;
+  --needs-you: 255 214 139;
+  --blocked: 255 163 180;
+  --done: 135 228 193;
+
+  /* 背景图的遮罩、柔焦与承托文字的 scrim 独立；不可用整体 opacity。 */
+  --bg-dim: 0.56;
+  --bg-blur: 8px;
+  --scrim-alpha: 0.9;
+  --text-backdrop: rgb(var(--scrim) / var(--scrim-alpha));
+  --glass-alpha: 0.92;
+  --glass-blur: 20px;
+  --glass-blur-subtle: 16px;
+  --glass-blur-overlay: 24px;
+  --glass-bg: rgb(var(--panel) / var(--glass-alpha));
+  --hairline: 1px solid rgb(var(--highlight) / 0.16);
+  --shadow-panel: inset 0 1px 0 rgb(var(--highlight) / 0.09), 0 12px 36px rgb(var(--shade) / 0.24);
+  --shadow-cover: none;
+  --focus-width: 2px;
+  --focus-offset: 3px;
+
+  --motion-fast: 180ms;
+  --motion-panel: 240ms;
+  --motion-nav: 300ms;
+  --ease-spring: cubic-bezier(0.2, 0.85, 0.3, 1.22);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --press-scale: 0.97;
+  --lift: -3px;
+}
+
+/* 雾紫炭灰、浅色；未覆盖的状态色沿用夜蓝。 */
+[data-gga][data-theme="mist"] {
+  --canvas: 24 22 33;
+  --panel: 38 35 49;
+  --raised: 52 48 66;
+  --ink: 250 247 255;
+  --muted: 207 199 225;
+  --line: 163 153 186;
+  --highlight: 243 230 255;
+  --shade: 13 8 24;
+  --scrim: 23 19 34;
+  --bg-dim: 0.6;
+}
+
+[data-gga][data-theme="light"] {
+  color-scheme: light;
+  --canvas: 238 243 251;
+  --panel: 250 252 255;
+  --raised: 255 255 255;
+  --ink: 20 32 53;
+  --muted: 73 88 113;
+  --line: 103 119 143;
+  --highlight: 71 92 128;
+  --shade: 37 59 96;
+  --scrim: 249 251 255;
+  --accent-sky: 19 96 158;
+  --accent-lilac: 104 74 166;
+  --accent-sakura: 173 45 111;
+  --on-accent: 255 255 255;
+  --focus: 14 88 156;
+  --working: 24 92 165;
+  --needs-you: 132 78 3;
+  --blocked: 169 39 69;
+  --done: 9 102 73;
+  --bg-dim: 0.68;
+  --scrim-alpha: 0.94;
+}
+
+[data-gga][data-theme="sakura"] {
+  color-scheme: light;
+  --canvas: 249 237 245;
+  --panel: 255 248 252;
+  --raised: 255 255 255;
+  --ink: 49 31 47;
+  --muted: 100 73 96;
+  --line: 143 103 132;
+  --highlight: 117 72 104;
+  --shade: 79 40 68;
+  --scrim: 255 249 253;
+  --accent-sky: 52 104 157;
+  --accent-lilac: 120 81 165;
+  --accent-sakura: 161 48 105;
+  --on-accent: 255 255 255;
+  --focus: 139 42 92;
+  --working: 38 97 154;
+  --needs-you: 125 77 12;
+  --blocked: 167 41 70;
+  --done: 17 108 77;
+  --bg-dim: 0.64;
+  --scrim-alpha: 0.95;
+}
+
+[data-gga] :focus-visible {
+  outline: var(--focus-width) solid rgb(var(--focus));
+  outline-offset: var(--focus-offset);
+}
+
+/* 在封面元素上解析局部取色，而非在根节点提前固定为主题色。 */
+[data-gga]:not([data-power="save"]):not([data-privacy="on"]) [data-cover] {
+  --shadow-cover: 0 6px 18px rgb(var(--shade) / 0.28), 0 8px 28px rgb(var(--cover-color, var(--accent)) / 0.22);
+}
+
+[data-gga][data-accent="lilac"] { --accent: var(--accent-lilac); }
+[data-gga][data-accent="sakura"] { --accent: var(--accent-sakura); }
+
+[data-gga] [data-state="idle"] { --state: var(--idle); }
+[data-gga] [data-state="working"] { --state: var(--working); }
+[data-gga] [data-state="needs_you"] { --state: var(--needs-you); }
+[data-gga] [data-state="blocked"] { --state: var(--blocked); }
+[data-gga] [data-state="done"] { --state: var(--done); }
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  [data-gga] { --glass-alpha: 1; }
+}
+
+[data-gga][data-privacy="on"],
+[data-gga][data-power="save"] {
+  --bg-dim: 1;
+  --bg-blur: 0px;
+  --glass-alpha: 1;
+  --glass-blur: 0px;
+  --glass-blur-subtle: 0px;
+  --glass-blur-overlay: 0px;
+  --shadow-cover: none;
+}
+
+[data-gga][data-motion="reduced"],
+[data-gga][data-power="save"] {
+  --motion-fast: 0ms;
+  --motion-panel: 0ms;
+  --motion-nav: 0ms;
+  --ease-spring: linear;
+  --press-scale: 1;
+  --lift: 0px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-gga] {
+    --motion-fast: 0ms;
+    --motion-panel: 0ms;
+    --motion-nav: 0ms;
+    --ease-spring: linear;
+    --press-scale: 1;
+    --lift: 0px;
+  }
+}

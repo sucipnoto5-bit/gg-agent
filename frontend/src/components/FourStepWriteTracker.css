@@ -1,0 +1,21 @@
+[data-gga] .gga-write-preview {
+  display: grid;
+  gap: var(--space-2);
+  font: var(--type-body)/1.55 var(--font-ui);
+  color: rgb(var(--ink));
+  overflow-wrap: anywhere;
+}
+[data-gga] .gga-write-preview span { display: block; color: rgb(var(--muted)); font-size: var(--type-meta); }
+[data-gga] .gga-write-preview ol {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 136px), 1fr));
+  gap: var(--space-2);
+  padding: 0;
+  margin: 0;
+  list-style-position: inside;
+}
+[data-gga] .gga-write-preview li {
+  padding: var(--space-2);
+  border-top: 2px solid rgb(var(--line) / .5);
+  font-variant-numeric: tabular-nums;
+}

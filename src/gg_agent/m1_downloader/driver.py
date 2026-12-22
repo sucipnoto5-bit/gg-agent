@@ -27,9 +27,10 @@ class NetDiskDriver(Protocol):
 
 
 TRANSITIONS = {
-    "queued": {"downloading", "failed"},
-    "downloading": {"done", "failed", "queued"},
+    "queued": {"downloading", "failed", "cancelled"},
+    "downloading": {"done", "failed", "queued", "cancelled"},
     "failed": {"queued"},
+    "cancelled": {"queued"},  # 重试复用同一任务行，.part 续传接着下
     "done": set(),
 }
 

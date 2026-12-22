@@ -57,8 +57,12 @@ def search_vndb(title: str, timeout: float = 15) -> list[dict]:
 
 
 class ToolRegistry:
-    def __init__(self, ws: Workspace):
+    def __init__(self, ws: Workspace, scheduler=None):
         self.ws = ws
+        # 侧车注入它自己的 Scheduler：计划（inspect）和真解压必须用
+        # 同一套后端，否则 status 报的后端和实际干活的能分叉（#57
+        # 取消接线时发现）。不注入时 extract_nested 自建默认调度器。
+        self.scheduler = scheduler
         self._tokens: dict[str, str] = {}
         self.tools = {
             "search_resources": (self.search, False),
@@ -95,6 +99,7 @@ class ToolRegistry:
         password_for=None,
         on_progress=None,
         recover: bool = False,
+        should_cancel=None,
     ) -> dict:
         op = op or uuid.uuid4().hex[:12]
         dest = self.ws.root / "extracted" / Path(archive).stem
@@ -105,7 +110,13 @@ class ToolRegistry:
         if password_for is None and password:
             password_for = lambda _p: password  # noqa: E731
         r = extract_nested(
-            archive, dest, password_for=password_for, on_progress=on_progress, recover=recover
+            archive,
+            dest,
+            scheduler=self.scheduler,
+            password_for=password_for,
+            on_progress=on_progress,
+            recover=recover,
+            should_cancel=should_cancel,
         )
         self.ws.log("m2", "extract", op, "success", dest)
         return {

@@ -1,0 +1,62 @@
+[data-gga] dialog.gga-safety {
+  box-sizing: border-box;
+  width: min(32rem, calc(100% - 32px));
+  max-height: calc(100% - 32px);
+  padding: clamp(16px, 4vw, 24px);
+  overflow-wrap: anywhere;
+  color: rgb(var(--ink));
+  font: var(--type-body)/1.6 var(--font-ui);
+  background: var(--glass-bg);
+  backdrop-filter: blur(var(--glass-blur-overlay));
+  border: var(--hairline);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--shadow-panel);
+  transition: opacity var(--motion-fast), transform var(--motion-fast) var(--ease-spring);
+}
+[data-gga] .gga-safety::backdrop { background: rgb(3 10 24 / .65); }
+@starting-style {
+  [data-gga] dialog.gga-safety[open] { opacity: 0; transform: translateY(5px); }
+}
+[data-gga] .gga-safety h2, [data-gga] .gga-safety label, [data-gga] .gga-safety [role="alert"] {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+[data-gga] .gga-safety h2 { margin: 0; font-size: var(--type-heading); }
+[data-gga] .gga-safety p { margin: var(--space-3) 0; color: rgb(var(--muted)); }
+[data-gga] .gga-safety [role="alert"] { color: rgb(var(--blocked)); }
+[data-gga] .gga-safety svg { flex: none; }
+[data-gga] .gga-safety-scope {
+  max-height: 34vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 12px;
+  background: var(--text-backdrop);
+  border-radius: var(--radius-control);
+  font-variant-numeric: tabular-nums;
+}
+[data-gga] .gga-safety-scope ul { margin: 0; padding-inline-start: 1.25em; }
+[data-gga] .gga-safety label { min-height: 36px; margin: var(--space-3) 0; cursor: pointer; }
+[data-gga] .gga-safety input[type="checkbox"] {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  accent-color: rgb(var(--accent));
+}
+[data-gga] .gga-safety-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-3); }
+[data-gga] .gga-safety-actions button {
+  min-height: 38px;
+  padding: 6px 16px;
+  color: rgb(var(--ink));
+  background: rgb(var(--raised));
+  border: 1px solid rgb(var(--line));
+  border-radius: var(--radius-control);
+  font: inherit;
+  cursor: pointer;
+}
+[data-gga] .gga-safety-actions button + button:enabled { background: rgb(var(--blocked)); color: rgb(var(--on-accent)); }
+[data-gga] .gga-safety-actions button:hover:enabled { border-color: currentColor; }
+[data-gga] .gga-safety-actions button:disabled { cursor: not-allowed; color: rgb(var(--muted)); opacity: .8; }
+[data-gga][data-privacy="on"] .gga-safety :is(.gga-safety-scope, label, button + button) { display: none; }

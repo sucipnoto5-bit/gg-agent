@@ -63,6 +63,7 @@ def download_url(
     expected_sha256: str | None = None,
     on_progress=None,
     timeout: float | None = None,
+    should_cancel=None,
 ) -> Path:
     """URL 下载统一入口：有 aria2 走多连接，没有走标准库单连接。
 
@@ -78,9 +79,15 @@ def download_url(
             expected_sha256=expected_sha256,
             on_progress=on_progress,
             timeout=timeout,
+            should_cancel=should_cancel,
         )
     return direct_download(
-        url, dest, expected_sha256=expected_sha256, on_progress=on_progress, timeout=timeout
+        url,
+        dest,
+        expected_sha256=expected_sha256,
+        on_progress=on_progress,
+        timeout=timeout,
+        should_cancel=should_cancel,
     )
 
 
@@ -93,6 +100,7 @@ def download(
     connections: int = 8,
     on_progress=None,
     timeout: float | None = None,
+    should_cancel=None,
 ) -> Path:
     """直链多连接下载：RPC 会话按次起停，完成即落最终名。
 
@@ -109,7 +117,7 @@ def download(
     proc, port, secret, conf = _spawn(dest_dir, extra_conf=["--continue=true"])
     try:
         gid = _rpc_add(proc, port, secret, url, out, connections, bt=False)
-        st = _wait_complete(proc, port, secret, gid, on_progress, timeout)
+        st = _wait_complete(proc, port, secret, gid, on_progress, timeout, should_cancel)
         path = Path(st["files"][0]["path"]) if st.get("files") else dest_dir / out
         if not path.exists():
             raise Aria2Error(f"aria2 报完成但产物缺失：{path}")
@@ -243,7 +251,7 @@ def _rpc_add(proc, port, secret, url, out, connections, bt=False, torrent_b64=No
     raise Aria2Error(f"aria2 RPC 30 秒未就绪：{last}")
 
 
-def _wait_complete(proc, port, secret, gid, on_progress, timeout) -> dict:
+def _wait_complete(proc, port, secret, gid, on_progress, timeout, should_cancel=None) -> dict:
     """轮询 tellStatus 直到完成/失败/移除，返回最终状态。
 
     magnet/.torrent 的元数据 gid 完成时经 followedBy 带出内容下载 gid，
@@ -254,6 +262,10 @@ def _wait_complete(proc, port, secret, gid, on_progress, timeout) -> dict:
     last_call = 0.0
     pending, seen = gid, {gid}
     while deadline is None or time.time() < deadline:
+        if should_cancel is not None and should_cancel():
+            from gg_agent.core.cancel import JobCancelled
+
+            raise JobCancelled()
         if proc.poll() is not None:
             raise Aria2Error(f"aria2c 进程意外退出 rc={proc.returncode}")
         try:

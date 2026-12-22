@@ -16,6 +16,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from gg_agent.core.cancel import check_cancel
 from gg_agent.core.safety import sha256_file
 
 
@@ -50,12 +51,18 @@ def direct_download(
     expected_sha256: str | None = None,
     timeout: float = 60,
     on_progress=None,
+    should_cancel=None,
 ) -> Path:
     """直链下载：.part 续传（Range），完成后 SHA256 校验再落名。
 
     on_progress(已下字节, 总字节|None) 每块回调；服务器没给长度时总字节为
     None，GUI 显示已下量而不是编一个百分比。回调抛错不能杀下载。
+
+    should_cancel 每块查一次（issue #57）：命中抛 JobCancelled，.part
+    原样保留——取消不是删除，重试时 Range 续传接着下。落名前再查一次，
+    免得用户点了取消文件却已经落名，状态和磁盘对不上。
     """
+    check_cancel(should_cancel)
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")
@@ -78,11 +85,13 @@ def direct_download(
         total = done + int(length) if length and str(length).isdigit() else None
         with open(part, mode) as out:
             while chunk := r.read(1 << 18):
+                check_cancel(should_cancel)  # 在 suppress 外面：取消必须真停
                 out.write(chunk)
                 done += len(chunk)
                 if on_progress:
                     with contextlib.suppress(Exception):  # 进度回调不能杀正事
                         on_progress(done, total)
+    check_cancel(should_cancel)
     if expected_sha256 and sha256_file(part) != expected_sha256:
         raise ValueError("SHA256 校验失败，保留 .part 供排查")
     part.replace(dest)
