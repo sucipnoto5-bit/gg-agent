@@ -220,8 +220,14 @@ class OpenListClient:
             raise OpenListError(500, f"{path} 没有可用的下载地址")
         return raw
 
-    def download(self, src_path: str, dest_dir: str | Path, on_progress=None) -> Path:
-        """把 OpenList 里的文件下载到 dest_dir（复用直链续传/进度/SHA256）。"""
+    def download(
+        self, src_path: str, dest_dir: str | Path, on_progress=None, should_cancel=None
+    ) -> Path:
+        """把 OpenList 里的文件下载到 dest_dir（复用直链续传/进度/SHA256）。
+
+        should_cancel 透传 direct_download 逐块查（issue #57），取消保留
+        .part；JobCancelled 不走下面 401/403 换链重试，直接冒泡。
+        """
         info = self.get(src_path)
         name = info.get("name") or Path(src_path).name
         raw_url = info.get("raw_url") or ""
@@ -240,7 +246,10 @@ class OpenListClient:
         url = raw_url
         for attempt in range(4):
             try:
-                return direct_download(url, dest, on_progress=on_progress)
+                # 只在给了 should_cancel 时传：测试里 stub 的 direct_download
+                # 只有旧签名，无取消需求的调用方不该被新参数绊倒
+                extra = {"should_cancel": should_cancel} if should_cancel is not None else {}
+                return direct_download(url, dest, on_progress=on_progress, **extra)
             except urllib.error.HTTPError as e:
                 if e.code not in (401, 403) or attempt == 3:
                     raise
