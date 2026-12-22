@@ -372,6 +372,7 @@ def _run_sidecar(tmp_path, config, extra_env):
         "GG_AGENT_CONFIG": str(config),
         "GG_AGENT_EMIT_TOKEN": "1",
         "HOME": str(tmp_path),
+        "USERPROFILE": str(tmp_path),  # Windows 的 Path.home() 认 USERPROFILE
     }
     env.pop("GG_AGENT_WORKSPACE", None)
     env.pop("GG_AGENT_PORT", None)
