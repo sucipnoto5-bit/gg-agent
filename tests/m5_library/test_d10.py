@@ -57,3 +57,30 @@ def test_normalize_path_platform(tmp_path):
     if sys.platform == "win32":
         long = "C:\\" + "x" * 300
         assert str(normalize_path(long)).startswith("\\\\?\\")
+
+
+def test_scan_recognizes_engine_save_dirs_and_keeps_known_path(tmp_path):
+    # 吉里吉里默认 savedata、老游戏 savefile 等不能漏认（与体检共用名单）
+    ws = Workspace(tmp_path / "ws")
+    for name, save in [("Kirikiri", "savedata"), ("Old", "SaveFile"), ("Nested", "data/save_data")]:
+        d = ws.root / "games" / name
+        (d / save).mkdir(parents=True)
+        (d / "game.exe").write_bytes(b"MZ" + b"\0" * 100)
+    with db.connect(ws.db_path) as conn:
+        got = {g["name"]: g["save_path"] for g in scan_library(conn, ws.root / "games")}
+        assert got["Kirikiri"].endswith("savedata")
+        assert got["Old"].endswith("SaveFile")
+        assert got["Nested"].endswith("save_data")
+        # 已知/手选存档位置不能被一次没扫到的重扫清掉
+        conn.execute(
+            "UPDATE installed_games SET save_path=? WHERE name='Kirikiri'",
+            ("/manual/saves",),
+        )
+        conn.commit()
+        # 存档目录改名模拟「这次没扫到」，不用真删（红线扫描禁 rmtree）
+        (ws.root / "games" / "Kirikiri" / "savedata").rename(
+            ws.root / "games" / "Kirikiri" / "moved-away"
+        )
+        scan_library(conn, ws.root / "games")
+        row = conn.execute("SELECT save_path FROM installed_games WHERE name='Kirikiri'").fetchone()
+        assert row[0] == "/manual/saves"
