@@ -1,7 +1,7 @@
 // 客户端层测试：SSE 分帧、错误形态、token 头。
 // 页面渲染没测（没引 testing-library）——链路的真实验收在 Python 侧
 // tests/test_sidecar_api.py 走真 HTTP，这里只钉住容易悄悄错位的解析逻辑。
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   api,
   formatBytes,
@@ -14,6 +14,55 @@ import {
 } from "../src/api";
 
 afterEach(() => vi.unstubAllGlobals());
+// 连接密钥只存在内存；每个用例从空状态开始。
+beforeEach(() => setToken(""));
+
+describe("侧车契约", () => {
+  it("文件列表和单任务查询只发 GET，不附带请求体", async () => {
+    const fetchMock = vi.fn(async (_path: string, _init: RequestInit) => Response.json({}));
+    vi.stubGlobal("fetch", fetchMock);
+    await api.files("extracted");
+    await api.job("a12");
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
+      "/api/files?zone=extracted", "/api/jobs/a12",
+    ]);
+    for (const [, init] of fetchMock.mock.calls) {
+      expect(init.method).toBe("GET");
+      expect(init).not.toHaveProperty("body");
+    }
+  });
+
+  it("清理和卸载只请求计划，不自动确认或执行", async () => {
+    const fetchMock = vi.fn(async (_path: string, _init: RequestInit) => Response.json({}));
+    vi.stubGlobal("fetch", fetchMock);
+    await api.cleanupPlan(["downloads/一.zip"]);
+    await api.uninstallPlan("games/夏日");
+    expect(fetchMock.mock.calls.map(([path, init]) => [path, init.method, JSON.parse(String(init.body))]))
+      .toEqual([
+        ["/api/cleanup/plan", "POST", { paths: ["downloads/一.zip"] }],
+        ["/api/uninstall/plan", "POST", { game: "games/夏日" }],
+      ]);
+  });
+
+  it("启动前体检只读，发游戏路径；预演部署路径时才带 target_path", async () => {
+    const fetchMock = vi.fn(async (_path: string, _init: RequestInit) => Response.json({}));
+    vi.stubGlobal("fetch", fetchMock);
+    await api.prelaunch("games/夏日");
+    await api.prelaunch("games/夏日", "D:\\Gal\\夏日");
+    expect(fetchMock.mock.calls.map(([path, init]) => [path, JSON.parse(String(init.body))])).toEqual([
+      ["/api/library/prelaunch", { game: "games/夏日" }],
+      ["/api/library/prelaunch", { game: "games/夏日", target_path: "D:\\Gal\\夏日" }],
+    ]);
+  });
+
+  it("网盘提交回执不包含已下载的文件路径", async () => {
+    const result = { route: "pan-engine", state: "submitted", engine_task: "1", provider: "demo", detail: "已提交" };
+    vi.stubGlobal("fetch", async () => Response.json({ job: { kind: "download", status: "done", result } }));
+    const { job } = await api.download("演示分享文案");
+    expect(job.result).toEqual(result);
+    expect(job.result).not.toHaveProperty("path");
+  });
+});
 
 describe("parseSseBuffer", () => {
   it("切完整帧，留半帧在缓冲里", () => {

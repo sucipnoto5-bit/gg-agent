@@ -1,0 +1,18 @@
+[data-gga] .gga-tool {
+  font: var(--type-meta)/1.55 var(--font-ui);
+  color: rgb(var(--muted));
+  overflow-wrap: anywhere;
+}
+[data-gga] .gga-tool summary {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 36px;
+  cursor: pointer;
+  list-style: none;
+  color: rgb(var(--ink));
+}
+[data-gga] .gga-tool summary::-webkit-details-marker { display: none; }
+[data-gga] .gga-tool svg { flex: none; transition: transform var(--motion-fast); }
+[data-gga] .gga-tool[open] svg { transform: rotate(90deg); }
+[data-gga] .gga-tool > div { white-space: pre-wrap; padding: 4px 0 8px 21px; }

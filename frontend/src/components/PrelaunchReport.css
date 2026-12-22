@@ -1,0 +1,28 @@
+[data-gga] .gga-prelaunch {
+  margin: 16px 0 0;
+  padding: 14px 16px;
+  border: var(--hairline);
+  border-radius: var(--radius-control);
+  background: rgb(var(--canvas));
+  overflow-wrap: anywhere;
+}
+[data-gga] .gga-prelaunch h3 { margin: 0 0 8px; font-size: var(--type-body); }
+[data-gga] .gga-prelaunch [role="status"] { margin: 0 0 4px; font-weight: 600; }
+[data-gga] .gga-prelaunch [data-severity="error"] { color: rgb(var(--blocked)); }
+[data-gga] .gga-prelaunch [data-severity="warning"] { color: rgb(var(--needs-you)); }
+[data-gga] .gga-prelaunch [data-severity="info"] { color: rgb(var(--ink)); }
+[data-gga] .gga-prelaunch [data-severity="ok"] { color: rgb(var(--done)); }
+[data-gga] .gga-prelaunch ul { list-style: none; margin: 10px 0 0; padding: 0; }
+[data-gga] .gga-prelaunch li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px 10px;
+  align-items: baseline;
+  padding: 9px 0 0;
+  margin-top: 7px;
+  border-top: 1px solid rgb(var(--line) / .2);
+}
+[data-gga] .gga-prelaunch li > :is(div, .muted) { grid-column: 2; }
+[data-gga] .gga-prelaunch li > strong + .muted { grid-column: auto; }
+[data-gga] .gga-prelaunch details { margin-top: 10px; }
+[data-gga] .gga-prelaunch button { margin-top: 12px; }

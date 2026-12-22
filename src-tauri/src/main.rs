@@ -1,9 +1,9 @@
 // Tauri shell：spawn Python 侧车，把地址和 token 交给前端，退出时收掉子进程。
 //
-// ⚠️ 待 Windows 真机：这份代码在没有 Rust 工具链的 Linux 机器上写的，
-// 没 cargo check 过，更没真机跑过。Python 半边（GG_AGENT_EMIT_TOKEN=1
-// 从 stdout 报端口+token）有真进程测试覆盖（tests/test_sidecar_api.py），
-// Rust 半边请真机第一跑时重点看：spawn 命令、读 stdout 三行、退出收进程。
+// ⚠️ 待 Windows 真机：这份代码最初是在没有 Rust 工具链的 Linux 机器上写的。
+// macOS arm64 上已 cargo check 并真机跑过（2026-12-21）：spawn 命令、读 stdout
+// 三行、正常退出收子进程都正常，见 docs/sidecar-api.md「Tauri」一节。
+// 已知缺口：应用被强杀时侧车不会自己退（服务端没有父进程看门狗）。
 //
 // 侧车怎么找，按优先级：
 //   1. GG_AGENT_SIDECAR_EXE：打包后的侧车可执行文件（PyInstaller/externalBin 还没做）
@@ -127,6 +127,26 @@ fn sidecar_info(state: tauri::State<'_, SidecarState>) -> Result<SidecarInfo, St
     state.info.clone()
 }
 
+/// 助手复用主进程的侧车，关闭助手不结束下载或解压。
+#[tauri::command]
+fn open_assistant(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("assistant") {
+        window.unminimize().map_err(|e| e.to_string())?;
+        return window.set_focus().map_err(|e| e.to_string());
+    }
+    tauri::WebviewWindowBuilder::new(
+        &app,
+        "assistant",
+        tauri::WebviewUrl::App("index.html#assistant".into()),
+    )
+    .title("GGA 助手")
+    .inner_size(500.0, 730.0)
+    .min_inner_size(360.0, 440.0)
+    .build()
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
 fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
@@ -141,7 +161,7 @@ fn main() {
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![sidecar_info])
+        .invoke_handler(tauri::generate_handler![sidecar_info, open_assistant])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
     app.run(|handle, event| {
