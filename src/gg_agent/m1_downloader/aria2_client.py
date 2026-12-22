@@ -112,6 +112,10 @@ def download(
     if not aria2_available():
         raise Aria2Error("aria2c 不在 PATH 上")
     connections = _clamp_connections(connections)
+    if should_cancel is not None:
+        # 可取消的任务单连接顺序写 .part：多连接分段写会让 .part 一开始
+        # 就是全长（稀疏），取消保留的进度与续传语义都失真。
+        connections = 1
     dest_dir = Path(dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
     out = safe_filename(filename or _url_filename(url))
