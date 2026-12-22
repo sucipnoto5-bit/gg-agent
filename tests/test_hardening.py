@@ -171,7 +171,11 @@ def _no_exe():
 def test_default_crypto_matches_platform():
     import sys
 
-    c = default_crypto()
-    assert type(c).__name__ == (
-        "DpapiCrypto" if sys.platform == "win32" else "LinuxSecretServiceCrypto"
-    )
+    if sys.platform == "win32":
+        assert type(default_crypto()).__name__ == "DpapiCrypto"
+    elif sys.platform.startswith("linux"):
+        assert type(default_crypto()).__name__ == "LinuxSecretServiceCrypto"
+    else:
+        # macOS 等暂无凭证后端：必须拒绝，不能悄悄降级成明文存储。
+        with pytest.raises(CryptoUnavailable):
+            default_crypto()

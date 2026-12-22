@@ -10,6 +10,7 @@ import contextlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from gg_agent.core.cancel import check_cancel
 from gg_agent.core.safety import SafetyError, recycle
 from gg_agent.m2_extractor.detect import detect_format
 from gg_agent.m2_extractor.scheduler import Scheduler, UnrarBackend  # noqa: F401
@@ -34,17 +35,21 @@ def extract_nested(
     password_for=None,
     on_progress=None,
     recover: bool = False,
+    should_cancel=None,
 ) -> NestedResult:
     """递归解压：产物里还有压缩包就继续，中间包进隔离区（红线1）。
 
     password_for(path)->str|None 由 D5 密码库注入。
     on_progress(dict) 可选进度回调（侧车转 SSE）；回调抛错不能杀解压。
+    should_cancel（issue #57）每层入口和产物遍历时查，透传调度器；
+    命中抛 JobCancelled，已解出的外层产物留在 dest，由任务层隔离。
     """
     s = scheduler or Scheduler()
     result = NestedResult()
     budget = [max_total_bytes]
 
     def one(path: Path, out: Path, depth: int) -> None:
+        check_cancel(should_cancel)
         if depth > max_depth:
             result.reports.append(f"深度超限停止: {path.name}")
             return
@@ -56,7 +61,14 @@ def extract_nested(
         if on_progress:
             with contextlib.suppress(Exception):  # 进度回调不能杀正事
                 on_progress({"stage": "extracting", "archive": path.name, "depth": depth})
-        r = s.extract(path, out, password=pwd, budget=budget[0], recover=recover)
+        r = s.extract(
+            path,
+            out,
+            password=pwd,
+            budget=budget[0],
+            recover=recover,
+            should_cancel=should_cancel,
+        )
         if r.diagnosis or r.recovery or r.name_changes or r.warnings:
             result.details.append(
                 {
@@ -91,6 +103,7 @@ def extract_nested(
                 )
         consumed: set[Path] = set()
         for f in r.files:
+            check_cancel(should_cancel)
             if f in consumed or not f.exists():
                 continue
             budget[0] -= f.stat().st_size

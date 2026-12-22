@@ -1,0 +1,352 @@
+/** 桌面 IPC、侧车 JSON 与 SSE 线协议。时间为 Unix 秒，体积为字节。 */
+export interface SidecarInfo {
+  base_url: string;
+  token: string;
+}
+
+export interface ApiErrorBody {
+  code: string;
+  message: string;
+  details?: Record<string, unknown>;
+}
+
+export type ApiErrorResponse = { error: ApiErrorBody };
+export type Zone = "downloads" | "extracted" | "games" | "backups";
+
+type Capability = { configured: boolean; detail: string };
+
+export interface SidecarStatus {
+  version: string;
+  platform: string;
+  workspace: string;
+  zones: Zone[];
+  capabilities: {
+    extract_backends: Record<string, boolean>;
+    pan_engine: Capability;
+    luna_translator: Capability;
+    localization_search: Capability;
+  };
+  user_notice: string;
+}
+
+export interface WorkspaceFile {
+  path: string | null;
+  name: string;
+  size: number;
+  mtime: number;
+}
+
+type GameEntry = {
+  name: string;
+  path: string;
+  size_bytes: number;
+  save_path: string | null;
+};
+
+/** 游戏资料（issue #58）：只存本机库，null 表示没填。 */
+export interface GameMeta {
+  maker: string | null;
+  title: string | null;
+  release_date: string | null;
+  tags: string[];
+  memo: string | null;
+}
+
+/** 封面三档：用户手选 > 游戏目录识别 > 占位信号（前端生成占位图）。
+ * data_url 只在单款 meta 接口里有，列表里为 null（不撑爆响应）。 */
+export interface GameCover {
+  source: "user" | "directory" | "placeholder";
+  path: string | null;
+  data_url: string | null;
+  format: string | null;
+  width: number | null;
+  height: number | null;
+  aspect_ratio: number | null;
+  size_bytes: number | null;
+}
+
+export interface GameMetaResult {
+  name: string;
+  path: string;
+  exists: boolean;
+  meta: GameMeta;
+  cover: GameCover;
+}
+
+/** PATCH 部分更新：只给要改的字段，null/"" 清除。手选封面二选一：
+ * cover_path 是四区相对路径，cover_data_url 是缩小后的图片 data URL。 */
+export type GameMetaPatch = Partial<GameMeta> & {
+  cover_path?: string | null;
+  cover_data_url?: string | null;
+};
+
+export type Game = GameEntry & GameMeta & {
+  version: string | null;
+  exists: boolean;
+  cover: GameCover;
+};
+export type ScannedGame = GameEntry & { executables: string[] };
+
+export interface StorageReport {
+  // 隔离区计入总量，但不能作为 /api/files 的 zone。
+  zones: Record<Zone | ".quarantine", number>;
+  total_bytes: number;
+  games: { name: string; size_bytes: number; mtime: number }[];
+  ts: number;
+}
+
+export type JunkCandidate = { path: string; size: number; reason: string };
+export type DeployResult = { path: string | null; operation_id: string };
+
+export interface DownloadTask {
+  id: string;
+  provider: string;
+  source: string;
+  dest: string;
+  status: "queued" | "downloading" | "done" | "failed";
+  detail: string;
+  created_at: number;
+}
+
+type DownloadInfo = { pan_engine_configured: boolean; user_notice: string };
+export type DetectedLinks = DownloadInfo & {
+  pan: { url: string; pwd: string }[];
+  direct: string[];
+};
+
+export type DownloadResult =
+  | { route: "direct"; task_id: string; path: string | null; size: number }
+  | {
+      route: "pan-engine";
+      state: "submitted"; // 侧车只完成了提交，文件尚未确认落地。
+      engine_task: string;
+      provider: string;
+      detail: string;
+    };
+
+export interface ArchiveEntry {
+  name: string;
+  size: number;
+  is_dir: boolean;
+  is_link: boolean;
+  encrypted: boolean;
+}
+
+export interface ExtractPlan {
+  archive: string | null;
+  dest: string;
+  dest_exists: boolean;
+  volumes: { base: string; present: number[]; missing: number[] } | null;
+  password_supplied: boolean;
+  format: string;
+  backend: string | null;
+  entries: ArchiveEntry[];
+  total_bytes: number;
+  encrypted: boolean;
+  needs_password: boolean;
+  password_rejected: boolean;
+  degraded: string | null;
+  safety_error: string | null;
+  diagnosis?: { code: string } | null;
+}
+
+export type ExtractResult = {
+  archive: string | null;
+  dest: string | null;
+  files: string[];
+  layers: number;
+  reports: string[];
+  operation_id: string;
+  deployed: DeployResult | null;
+};
+
+export interface PatchResource {
+  name: string;
+  urls: string[];
+  pwd: string;
+  version: string;
+  verified: boolean;
+  downloads: number;
+  source: string;
+}
+
+export interface ParsedShare {
+  urls: string[];
+  pwd: string;
+  resources: PatchResource[];
+  detail: string;
+}
+
+export type GameEngine = "unity" | "renpy" | "rpgmaker" | "kirikiri" | "unknown";
+export interface EnginePreview {
+  game: string | null;
+  engine: GameEngine;
+  luna_config_preview: {
+    engine: GameEngine;
+    hook: { mode: "embed" | "hook"; special_code: string };
+    fanyi_uid: string;
+    fanyi_entry: Record<string, unknown>;
+    translatorsetting_entry: { args: Record<string, unknown> };
+    translate: { backend: string; host: string; model: string; source_lang: string; target_lang: string };
+    launch: { start_game: boolean; attach_first: boolean };
+  };
+  launch_available: false;
+  detail: string;
+}
+
+export interface CleanupPlan {
+  plan_id: string;
+  items: { path: string | null; size: number; zone: "downloads" | "extracted" }[];
+  total_bytes: number;
+  detail: string;
+}
+
+export interface UninstallPlan {
+  plan_id: string;
+  game: string;
+  path: string | null;
+  size_bytes: number;
+  file_count: number;
+  saves_kept: string[];
+  blocked_by_saves: string[];
+  detail: string;
+}
+
+export type ConfirmRequest = { plan_id: string; confirmed: true };
+export type PlanConfirmation = { plan_id: string; confirmation_token: string };
+export type CleanupResult = { quarantined: string[]; restorable: true };
+export type UninstallResult = {
+  game: string;
+  quarantined_to: string;
+  restorable: true;
+  files: number;
+  size_bytes: number;
+};
+
+/** 密码条目的元数据。没有明文、没有长度——后端列表根本不解密。 */
+export interface PasswordEntry {
+  id: number;
+  site_pattern: string;
+  source: string;
+  note: string;
+  created_at: string;
+}
+export interface VaultState {
+  entries: PasswordEntry[];
+  backend: { name: string | null; available: boolean; detail: string };
+  builtin: { patterns: number; entries: number; path: string; error: string | null; detail: string };
+}
+
+export type Severity = "ok" | "info" | "warning" | "error";
+/** 启动前体检，只读。`verified=false` 的条目这台机器上查不了，只能提示。 */
+export interface PrelaunchReport {
+  game: string;
+  game_dir: string;
+  checked_path: string;
+  path_basis: "actual" | "target";
+  engine: string;
+  main_exe: string | null;
+  bits: number | null;
+  arch: string | null;
+  overall: Severity;
+  summary: string;
+  counts: Record<Severity, number>;
+  blockers: string[];
+  checks: {
+    id: string;
+    title: string;
+    severity: Severity;
+    message: string;
+    suggestion: string;
+    evidence: Record<string, unknown>;
+    verified: boolean;
+  }[];
+  manual_checks: { title: string; detail: string }[];
+  read_only: true;
+}
+
+export type Job<Result extends Record<string, unknown> = Record<string, unknown>> = {
+  id: string;
+  kind: string;
+  label: string;
+  status: "queued" | "running" | "done" | "failed";
+  progress: number | null;
+  message: string;
+  result: Result | null;
+  error: { code: string; message: string } | null;
+  created_at: number;
+  updated_at: number;
+  task_id?: string; // 仅直链提交响应顶层附带，不保证出现在快照中。
+};
+
+export type DownloadJob = Job<DownloadResult> & { kind: "download" };
+export type ExtractJob = Job<ExtractResult> & { kind: "extract" };
+
+type ExtractProgress = { job_id: string; archive: string; depth: number } & (
+  | { stage: "extracting" }
+  | { stage: "layer_done"; files: number; backend: string; format: string }
+);
+
+/** GET /events 的 data 帧；注释与心跳不属于事件。 */
+export type SidecarEvent = { ts: number } & (
+  | { kind: "job"; data: Job }
+  | { kind: "extract"; data: ExtractProgress }
+  | { kind: "pan"; data: Record<string, unknown> }
+  | { kind: "library"; data: { stage: "deployed"; game: string } }
+  | {
+      kind: "cleanup";
+      data: { stage: "started"; plan_id: string } | { stage: "done"; quarantined: number };
+    }
+  | { kind: "uninstall"; data: { stage: "started" | "done"; game: string } }
+);
+
+type Endpoint<Request, Response> = { request: Request; response: Response };
+type ArchiveInput = { archive: string; password?: string };
+type DownloadInput = ({ text: string } | { url: string }) & { expected_sha256?: string };
+type ShareInput = {
+  text?: string;
+  title?: string;
+  game_version?: string;
+  items?: (Partial<PatchResource> & { text?: string })[];
+};
+
+/** 键与客户端方法同名。GET 取路径/查询参数，POST 取 JSON 对象；void 表示无需参数。 */
+export interface ApiEndpoints {
+  health: Endpoint<void, { ok: true; version: string }>;
+  version: Endpoint<void, { version: string }>;
+  status: Endpoint<void, SidecarStatus>;
+  files: Endpoint<{ zone?: Zone }, { files: WorkspaceFile[] }>;
+  games: Endpoint<void, { games: Game[] }>;
+  scan: Endpoint<void, { games: ScannedGame[] }>;
+  gameMeta: Endpoint<{ name: string }, GameMetaResult>;
+  updateGameMeta: Endpoint<{ name: string; patch: GameMetaPatch }, GameMetaResult>;
+  storage: Endpoint<void, StorageReport>;
+  junk: Endpoint<void, { junk: JunkCandidate[] }>;
+  deploy: Endpoint<{ extracted: string; game_name: string }, DeployResult>;
+  prelaunch: Endpoint<{ game: string; target_path?: string }, PrelaunchReport>;
+  extractPlan: Endpoint<ArchiveInput, ExtractPlan>;
+  extractJob: Endpoint<ArchiveInput & { deploy_as?: string }, { job: ExtractJob }>;
+  jobs: Endpoint<void, { jobs: Job[] }>;
+  job: Endpoint<{ id: string }, { job: Job }>;
+  detect: Endpoint<{ text: string }, DetectedLinks>;
+  download: Endpoint<DownloadInput, { job: DownloadJob }>;
+  downloads: Endpoint<void, DownloadInfo & { tasks: DownloadTask[] }>;
+  cleanupPlan: Endpoint<{ paths?: string[] }, CleanupPlan>;
+  cleanupConfirm: Endpoint<ConfirmRequest, PlanConfirmation>;
+  cleanupExecute: Endpoint<PlanConfirmation, CleanupResult>;
+  uninstallPlan: Endpoint<{ game: string }, UninstallPlan>;
+  uninstallConfirm: Endpoint<ConfirmRequest, PlanConfirmation>;
+  uninstallExecute: Endpoint<PlanConfirmation, UninstallResult>;
+  parseShare: Endpoint<ShareInput, ParsedShare>;
+  engine: Endpoint<{ game: string }, EnginePreview>;
+  search: Endpoint<Record<string, unknown>, never>; // POST /api/translate/search 固定返回 501。
+  // 密码库：列表不解密，明文只从 reveal 出，且只走 POST 请求体。
+  passwords: Endpoint<void, VaultState>;
+  addPassword: Endpoint<{ site_pattern: string; password: string; note?: string }, { entry: PasswordEntry }>;
+  revealPassword: Endpoint<{ id: number }, { id: number; password: string }>;
+  deletePassword: Endpoint<{ id: number }, { deleted: number; keyring_cleared: boolean; detail: string }>;
+  checkPasswords: Endpoint<void, { total: number; readable: number; unreadable_ids: number[] }>;
+}
+
+export type ApiRequest<K extends keyof ApiEndpoints> = ApiEndpoints[K]["request"];
+export type ApiResponse<K extends keyof ApiEndpoints> = ApiEndpoints[K]["response"];

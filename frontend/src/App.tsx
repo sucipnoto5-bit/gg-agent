@@ -17,10 +17,12 @@ import {
   type StreamState,
   type VaultState,
 } from "./api";
+import { AppShell } from "./shell/AppShell";
+import { combineJobs, isUserArea, taskDetail, taskDisplay, topDirs } from "./shell/model";
+import { PrelaunchReportView, SafetyConfirmModal, SecretField, TaskStatusBadge } from "./components";
+import type { CleanupPlan, PrelaunchReport, SidecarStatus, StorageReport, UninstallPlan } from "./types/api";
 import "./App.css";
 
-const TABS = ["资源", "解压", "翻译", "游戏库", "设置"] as const;
-type Tab = (typeof TABS)[number];
 type Conn = "checking" | "connected" | "unauthorized" | "unreachable" | "not_configured";
 
 function ErrorBox({ error }: { error: string }) {
@@ -35,95 +37,43 @@ function JobList({ jobs, kind }: { jobs: Job[]; kind?: string }) {
       {shown.map((j) => (
         <li key={j.id}>
           <div>
-            <strong>{j.label}</strong> <span className={`badge ${j.status}`}>{j.status}</span>
-            <span className="muted"> {j.kind} · {j.id}</span>
+            <strong>{j.label}</strong> <TaskStatusBadge {...taskDisplay(j)} />
           </div>
           {j.progress !== null && j.status === "running" && (
             <progress value={j.progress} max={1} />
           )}
-          {j.message && <div className="muted">{j.message}</div>}
-          {j.error && <div className="error">[{j.error.code}] {j.error.message}</div>}
-          {j.status === "done" && j.result && (
-            <div className="muted mono">{summarizeResult(j)}</div>
-          )}
+          <div className="muted">{taskDetail(j)}</div>
         </li>
       ))}
     </ul>
   );
 }
 
-function summarizeResult(j: Job): string {
-  const r = j.result ?? {};
-  if (j.kind === "extract") {
-    const dep = r.deployed as { path?: string } | null;
-    return `→ ${r.dest}（${(r.files as unknown[])?.length ?? 0} 个文件，${r.layers} 层）${
-      dep ? ` · 已部署 ${dep.path}` : ""
-    }${(r.reports as string[])?.length ? ` · ${(r.reports as string[]).join("；")}` : ""}`;
-  }
-  if (r.route === "pan-engine") return `已提交 pan-engine（任务 ${r.engine_task}），文件还没到`;
-  if (r.path) return `→ ${r.path}（${formatBytes(r.size as number)}）`;
-  return JSON.stringify(r);
-}
-
-/** 计划 → 勾选确认 → 执行。清理和卸载共用，红线流程只写一遍。 */
-function ConfirmGate({
-  label,
-  disabledReason,
-  onExecute,
-}: {
-  label: string;
-  disabledReason?: string;
-  onExecute: () => Promise<void>;
-}) {
-  const [checked, setChecked] = useState(false);
-  const [busy, setBusy] = useState(false);
-  if (disabledReason) return <p className="error">{disabledReason}</p>;
-  return (
-    <div className="confirm">
-      <label>
-        <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} />
-        我看过上面的计划，确认移入隔离区（可复原，不是真删）
-      </label>
-      <button
-        disabled={!checked || busy}
-        onClick={async () => {
-          setBusy(true);
-          try {
-            await onExecute();
-          } finally {
-            setBusy(false);
-            setChecked(false);
-          }
-        }}
-      >
-        {busy ? "执行中…" : label}
-      </button>
-    </div>
-  );
-}
-
 export default function App() {
-  const [tab, setTab] = useState<Tab>("资源");
   const [conn, setConn] = useState<Conn>("checking");
   const [connDetail, setConnDetail] = useState("");
-  const [status, setStatus] = useState<Record<string, any> | null>(null);
+  const [status, setStatus] = useState<SidecarStatus | null>(null);
   const [jobs, setJobs] = useState<Job[]>([]);
-  const [events, setEvents] = useState<SidecarEvent[]>([]);
+  const [events, setEvents] = useState<Pick<SidecarEvent, "kind" | "ts">[]>([]);
   const [stream, setStream] = useState<StreamState | "off">("off");
   const [runtime, setRuntime] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
   const stopStream = useRef<(() => void) | null>(null);
 
+  const generation = useRef(0);
   const connect = useCallback(async () => {
+    const current = ++generation.current;
     setConn("checking");
     stopStream.current?.();
     try {
-      const s = await api.status();
+      const [s, snapshot] = await Promise.all([api.status(), api.jobs()]);
+      if (current !== generation.current) return;
       setStatus(s);
+      setJobs(snapshot.jobs);
       setConn("connected");
       setConnDetail("");
-      setJobs((await api.jobs()).jobs);
     } catch (e) {
+      if (current !== generation.current) return;
       setStatus(null);
       if (e instanceof SidecarUnreachable) setConn("unreachable");
       else if (e instanceof SidecarError && e.status === 401) setConn("unauthorized");
@@ -134,10 +84,10 @@ export default function App() {
     }
     stopStream.current = subscribeEvents(
       (evt) => {
-        setEvents((prev) => [evt, ...prev].slice(0, 80));
+        setEvents((prev) => [{ kind: evt.kind, ts: evt.ts }, ...prev].slice(0, 80));
         if (evt.kind === "job") {
-          const job = evt.data as unknown as Job;
-          setJobs((prev) => [job, ...prev.filter((j) => j.id !== job.id)]);
+          const job = evt.data;
+          setJobs((prev) => combineJobs(prev, [job]));
           if (job.status === "done" || job.status === "failed") {
             setRefreshKey((k) => k + 1); // 任务落地后各页列表重新拉
           }
@@ -150,95 +100,70 @@ export default function App() {
     );
   }, []);
 
+  const disconnect = useCallback(() => {
+    generation.current++;
+    stopStream.current?.();
+    stopStream.current = null;
+  }, []);
+
   useEffect(() => {
-    initSidecar()
-      .then((r) => {
-        setRuntime(r);
-        connect();
-      })
-      .catch((e) => {
-        // Rust 那边 spawn 失败的原因最有用，别让后面的连接错误把它盖掉
+    let active = true;
+    initSidecar().then(r => {
+      if (active) { setRuntime(r); void connect(); }
+    }).catch(() => {
+      if (active) {
         setRuntime("tauri");
         setConn("unreachable");
-        setConnDetail(`Tauri 侧车没起来：${errorText(e)}`);
-      });
-    return () => stopStream.current?.();
-  }, [connect]);
+        setConnDetail("本地服务启动失败，请检查 Python 环境并重启应用。");
+      }
+    });
+    return () => { active = false; disconnect(); };
+  }, [connect, disconnect]);
 
-  return (
-    <main className="container">
-      <h1>GG-Agent</h1>
-      <p className="subtitle">
-        GalGame Agent ·{" "}
-        {conn === "connected"
-          ? `侧车已连接 v${status?.version}（${status?.workspace}）· 事件流 ${stream}`
-          : conn === "checking"
-            ? "正在连侧车…"
-            : "侧车未连接"}
-      </p>
+  useEffect(() => {
+    if (conn !== "connected") return;
+    let active = true;
+    const sync = async () => {
+      try {
+        const snapshot = await api.jobs();
+        if (!active) return;
+        setJobs(old => combineJobs(old, snapshot.jobs));
+        if (stream !== "connected") setRefreshKey(v => v + 1);
+      } catch {
+        if (active) { stopStream.current?.(); setConn("unreachable"); setConnDetail("连接已中断，请重试。"); }
+      }
+    };
+    void sync();
+    const timer = stream !== "connected" ? window.setInterval(sync, 5000) : undefined;
+    return () => { active = false; window.clearInterval(timer); };
+  }, [conn, stream]);
 
-      {conn !== "connected" && conn !== "checking" && (
-        <section className="card warn">
-          <h2>
-            {conn === "unauthorized"
-              ? "token 不对"
-              : conn === "not_configured"
-                ? "侧车没配置工作区"
-                : "侧车没响应"}
-          </h2>
-          <p>{connDetail}</p>
-          {conn === "unreachable" && (
-            <pre className="mono">{`GG_AGENT_WORKSPACE=~/GG-Agent GG_AGENT_PORT=8765 GG_AGENT_TOKEN=<自己定一个> \\
-  python -m gg_agent.server`}</pre>
-          )}
-          <TokenForm onSaved={connect} />
-        </section>
-      )}
-
-      <nav className="tabs">
-        {TABS.map((t) => (
-          <button key={t} className={tab === t ? "tab active" : "tab"} onClick={() => setTab(t)}>
-            {t}
-          </button>
-        ))}
-      </nav>
-
-      {conn === "connected" && tab === "资源" && (
-        <DownloadPage jobs={jobs} refreshKey={refreshKey} status={status} />
-      )}
-      {conn === "connected" && tab === "解压" && <ExtractPage jobs={jobs} refreshKey={refreshKey} />}
-      {conn === "connected" && tab === "翻译" && <TranslatePage refreshKey={refreshKey} />}
-      {conn === "connected" && tab === "游戏库" && <LibraryPage refreshKey={refreshKey} />}
-      {tab === "设置" && (
-        <SettingsPage
-          status={status}
-          jobs={jobs}
-          events={events}
-          runtime={runtime}
-          stream={stream}
-          onReconnect={connect}
-        />
-      )}
-      {conn !== "connected" && tab !== "设置" && (
-        <section className="card">
-          <p className="muted">先把侧车连上，这一页才有真数据——不拿静态占位冒充功能。</p>
-        </section>
-      )}
-      <footer className="footer">红线：软删除进隔离区 · 写前备份 · 凭证零上传</footer>
-    </main>
-  );
+  const connection = <section className="card connect-card">
+    <h2>{conn === "checking" ? "正在连接本地服务…" : conn === "unauthorized" ? "需要本地连接密钥" :
+      conn === "not_configured" ? "尚未设置工作区" : "未连接到本地服务"}</h2>
+    {conn !== "checking" && <>
+      <p>{connDetail}</p>
+      {runtime === "browser" && <TokenForm onSaved={connect} />}
+      <button onClick={connect}>重试连接</button>
+    </>}
+  </section>;
+  return <AppShell connected={conn === "connected"} status={status} stream={stream} jobs={jobs}
+    refresh={refreshKey} connection={connection}>
+    {(page, share) => <>
+      {page === "获取游戏" && <DownloadPage jobs={jobs} refreshKey={refreshKey} status={status} initialText={share} />}
+      {page === "解压" && <ExtractPage jobs={jobs} refreshKey={refreshKey} />}
+      {page === "翻译工坊" && <TranslatePage refreshKey={refreshKey} />}
+      {page === "存储与清理" && <LibraryPage refreshKey={refreshKey} />}
+      {page === "设置" && <SettingsPage status={status} events={events} runtime={runtime} stream={stream} onReconnect={connect} />}
+    </>}
+  </AppShell>;
 }
 
 function TokenForm({ onSaved }: { onSaved: () => void }) {
   const [value, setValue] = useState(getToken());
   return (
     <div className="row">
-      <input
-        type="password"
-        placeholder="侧车 token（GG_AGENT_TOKEN）"
-        value={value}
-        onChange={(e) => setValue(e.target.value)}
-      />
+      <SecretField label="本地连接密钥" value={value} onChange={setValue} />
       <button
         onClick={() => {
           setToken(value.trim());
@@ -251,8 +176,15 @@ function TokenForm({ onSaved }: { onSaved: () => void }) {
   );
 }
 
-function DownloadPage({ jobs, refreshKey, status }: any) {
-  const [text, setText] = useState("");
+function sourceName(value: string) {
+  try { return new URL(value).hostname || "本地资源"; }
+  catch { return "来源未知"; }
+}
+
+function DownloadPage({ jobs, refreshKey, status, initialText }: {
+  jobs: Job[]; refreshKey: number; status: SidecarStatus | null; initialText: string;
+}) {
+  const [text, setText] = useState(initialText);
   const [sha, setSha] = useState("");
   const [found, setFound] = useState<any>(null);
   const [tasks, setTasks] = useState<any[]>([]);
@@ -266,9 +198,9 @@ function DownloadPage({ jobs, refreshKey, status }: any) {
   return (
     <>
       <section className="card">
-        <h2>M1 下载</h2>
+        <h2>从链接下载</h2>
         <p className="muted">{status?.user_notice}</p>
-        {!pan?.configured && <p className="warn-text">网盘：{pan?.detail}。直链下载是通的。</p>}
+        {!pan?.configured && <p className="warn-text">未配置网盘服务，仍可使用直链下载。</p>}
         <textarea
           rows={4}
           placeholder="粘贴直链，或整段分享文案（链接+提取码）"
@@ -301,12 +233,12 @@ function DownloadPage({ jobs, refreshKey, status }: any) {
         {found && (
           <div className="mono">
             {found.direct.map((u: string) => (
-              <div key={u}>直链：{u}</div>
+              <div key={u}>直链：{sourceName(u)}</div>
             ))}
-            {found.pan.map((p: any) => (
+            {found.pan.map((p: {url: string; pwd: string}) => (
               <div key={p.url}>
-                网盘：{p.url} {p.pwd && `（提取码 ${p.pwd}）`}
-                {!found.pan_engine_configured && " — 引擎未配置，下不了"}
+                网盘：{sourceName(p.url)} {p.pwd && "（含提取码）"}
+                {!found.pan_engine_configured && " — 未配置网盘服务"}
               </div>
             ))}
             {!found.direct.length && !found.pan.length && <div>没识别到链接。</div>}
@@ -323,7 +255,7 @@ function DownloadPage({ jobs, refreshKey, status }: any) {
               {tasks.map((t) => (
                 <tr key={t.id}>
                   <td>{t.status}</td><td className="mono">{t.dest}</td>
-                  <td className="mono trunc">{t.source}</td><td>{t.detail}</td>
+                  <td className="mono trunc">{sourceName(t.source)}</td><td>{t.status === "failed" ? "请检查下载来源" : "—"}</td>
                 </tr>
               ))}
             </tbody>
@@ -347,7 +279,7 @@ function ExtractPage({ jobs, refreshKey }: any) {
 
   useEffect(() => {
     Promise.all([api.files("downloads"), api.files("extracted")])
-      .then(([d, e]) => setFiles([...d.files, ...e.files]))
+      .then(([d, e]) => setFiles([...d.files, ...e.files].filter((f) => f.path !== null && isUserArea(f.path))))
       .catch((e) => setError(errorText(e)));
   }, [refreshKey]);
 
@@ -388,11 +320,11 @@ function ExtractPage({ jobs, refreshKey }: any) {
   return (
     <>
       <section className="card">
-        <h2>M2 解压</h2>
-        <p className="muted">魔数识别不信任后缀；计划先把加密/缺卷/安全拦截说清楚，再点执行。</p>
+        <h2>检查压缩包</h2>
+        <p className="muted">先检查格式、缺卷和目标目录。填入游戏名后，解压完成会自动入库。</p>
         <div className="row">
-          <select value={archive} onChange={(e) => { setArchive(e.target.value); setPlan(null); }}>
-            <option value="">选 downloads/extracted 区里的包…</option>
+          <select aria-label="选择压缩包" value={archive} onChange={(e) => { setArchive(e.target.value); setPlan(null); }}>
+            <option value="">选择工作区里的压缩包…</option>
             {files.map((f) => (
               <option key={f.path} value={f.path}>
                 {f.path}（{formatBytes(f.size)}）
@@ -722,11 +654,9 @@ function TranslatePage({ refreshKey }: any) {
   return (
     <>
       <section className="card">
-        <h2>路线A：现成中文文案解析</h2>
-        <p className="warn-text">
-          在线搜资源站还没有源，没接——把你在资源站看到的文案贴进来，链接和提取码的解析是真的。
-        </p>
-        <textarea rows={4} placeholder="汉化补丁 https://pan.quark.cn/s/… 提取码：xxxx" value={text} onChange={(e) => setText(e.target.value)} />
+        <h2>解析汉化补丁</h2>
+        <p className="muted">粘贴分享文案，提取补丁链接。在线搜索暂不可用。</p>
+        <textarea rows={4} placeholder="粘贴补丁分享文案" value={text} onChange={(e) => { setText(e.target.value); setParsed(null); }} />
         <div className="row">
           <input placeholder="本体版本（可选，如 v1.0）" value={version} onChange={(e) => setVersion(e.target.value)} />
           <button onClick={() => api.parseShare(text, version || undefined).then(setParsed).catch((e) => setError(errorText(e)))}>
@@ -735,16 +665,15 @@ function TranslatePage({ refreshKey }: any) {
         </div>
         {parsed && (
           <div className="mono">
-            {parsed.urls.length ? parsed.urls.map((u: string) => <div key={u}>{u}</div>) : <div>没找到网盘链接。</div>}
-            {parsed.pwd && <div>提取码：{parsed.pwd}</div>}
-            <div className="muted">{parsed.detail}</div>
+            {parsed.urls.length ? parsed.urls.map((u: string) => <div key={u}>{sourceName(u)}</div>) : <div>未找到网盘链接。</div>}
+            {parsed.pwd && <SecretField label="提取码" value={parsed.pwd} allowCopy onChange={pwd => setParsed({ ...parsed, pwd })} />}
           </div>
         )}
       </section>
       <section className="card">
-        <h2>路线C：引擎检测</h2>
+        <h2>实时翻译 · 引擎检测</h2>
         <div className="row">
-          <select value={game} onChange={(e) => setGame(e.target.value)}>
+          <select aria-label="选择游戏" value={game} onChange={(e) => setGame(e.target.value)}>
             <option value="">选游戏库里的游戏…</option>
             {games.map((g) => (
               <option key={g.path} value={g.path}>{g.name}</option>
@@ -759,10 +688,13 @@ function TranslatePage({ refreshKey }: any) {
           <div>
             <p>
               引擎：<code>{engine.engine}</code>
-              {engine.engine === "unknown" && "（认不出就不硬猜，Luna 走自动 HOOK）"}
+              {engine.engine === "unknown" && "（暂未识别）"}
             </p>
             <p className="warn-text">{engine.detail}</p>
-            <pre className="mono">{JSON.stringify(engine.luna_config_preview, null, 2)}</pre>
+            <details><summary>查看翻译配置摘要</summary>
+              <p>翻译服务：{engine.luna_config_preview.translate.backend} · 模型：{engine.luna_config_preview.translate.model}</p>
+              <p>语言：{engine.luna_config_preview.translate.source_lang} → {engine.luna_config_preview.translate.target_lang}</p>
+            </details>
           </div>
         )}
         <ErrorBox error={error} />
@@ -771,89 +703,18 @@ function TranslatePage({ refreshKey }: any) {
   );
 }
 
-const SEVERITY_LABEL: Record<string, string> = {
-  error: "硬伤",
-  warning: "警告",
-  info: "提示",
-  ok: "没事",
-};
-
-function PrelaunchPanel({ report, onClose }: any) {
-  // 硬伤和警告排前面，没事的折起来——体检是来找问题的，不是来表扬的。
-  const order = ["error", "warning", "info"];
-  const shown = report.checks.filter((c: any) => c.severity !== "ok");
-  shown.sort((a: any, b: any) => order.indexOf(a.severity) - order.indexOf(b.severity));
-  const fine = report.checks.filter((c: any) => c.severity === "ok");
-  return (
-    <div className="plan">
-      <h3>
-        启动前体检：{report.game}
-        {report.main_exe && (
-          <span className="muted">
-            {" "}· {report.main_exe}
-            {report.bits ? ` · ${report.bits} 位` : ""} · {report.engine}
-          </span>
-        )}
-      </h3>
-      <p className={report.blockers.length ? "error" : report.counts.warning ? "warn-text" : "ok"}>
-        {report.summary}
-      </p>
-      <p className="muted mono">{report.checked_path}（只读检查，没动任何文件）</p>
-      {shown.length > 0 && (
-        <ul className="jobs">
-          {shown.map((c: any) => (
-            <li key={c.id}>
-              <span className={`badge ${c.severity === "error" ? "failed" : c.severity === "warning" ? "running" : ""}`}>
-                {SEVERITY_LABEL[c.severity]}
-              </span>{" "}
-              <strong>{c.title}</strong>
-              {!c.verified && <span className="muted">（这台机器上查不了）</span>}
-              <div>{c.message}</div>
-              {c.suggestion && <div className="muted">怎么办：{c.suggestion}</div>}
-            </li>
-          ))}
-        </ul>
-      )}
-      {fine.length > 0 && (
-        <details>
-          <summary>没事的 {fine.length} 项</summary>
-          <ul className="jobs">
-            {fine.map((c: any) => (
-              <li key={c.id}>
-                <span className="ok">✓</span> <strong>{c.title}</strong>
-                <div className="muted">{c.message}</div>
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
-      <details>
-        <summary>体检看不到、要真机确认的 {report.manual_checks.length} 项</summary>
-        <ul className="jobs">
-          {report.manual_checks.map((m: any) => (
-            <li key={m.title}>
-              <strong>{m.title}</strong>
-              <div className="muted">{m.detail}</div>
-            </li>
-          ))}
-        </ul>
-      </details>
-      <button className="ghost" onClick={onClose}>关闭体检</button>
-    </div>
-  );
-}
-
 function LibraryPage({ refreshKey }: any) {
   const [games, setGames] = useState<any[]>([]);
-  const [storage, setStorage] = useState<any>(null);
+  const [storage, setStorage] = useState<StorageReport | null>(null);
   const [junk, setJunk] = useState<any[]>([]);
   const [extracted, setExtracted] = useState<string[]>([]);
   const [deploySrc, setDeploySrc] = useState("");
   const [deployName, setDeployName] = useState("");
-  const [cleanup, setCleanup] = useState<any>(null);
+  const [cleanup, setCleanup] = useState<CleanupPlan | null>(null);
+  const [finalPlan, setFinalPlan] = useState<CleanupPlan | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
-  const [uninstall, setUninstall] = useState<any>(null);
-  const [prelaunch, setPrelaunch] = useState<any>(null);
+  const [uninstall, setUninstall] = useState<UninstallPlan | null>(null);
+  const [prelaunch, setPrelaunch] = useState<PrelaunchReport | null>(null);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [localRefresh, setLocalRefresh] = useState(0);
@@ -864,7 +725,7 @@ function LibraryPage({ refreshKey }: any) {
         setGames(g.games);
         setStorage(s);
         setJunk(j.junk);
-        setExtracted([...new Set(e.files.map((f: any) => f.path.split("/").slice(0, 2).join("/")))]);
+        setExtracted(topDirs(e.files.flatMap((f) => (f.path ? [f.path] : []))));
       })
       .catch((e) => setError(errorText(e)));
   }, [refreshKey, localRefresh]);
@@ -882,16 +743,16 @@ function LibraryPage({ refreshKey }: any) {
   return (
     <>
       <section className="card">
-        <h2>M5 游戏库</h2>
+        <h2>空间占用</h2>
         <div className="row">
           <button onClick={() => run(async () => { await api.scan(); reload(); })}>扫描游戏区</button>
-          {storage && <span className="muted">四区共 {formatBytes(storage.total_bytes)}</span>}
+          {storage && <span className="muted">工作区共 {formatBytes(storage.total_bytes)}</span>}
         </div>
         {storage && (
           <div className="zones">
-            {Object.entries(storage.zones).map(([name, size]: any) => (
+            {Object.entries(storage.zones).map(([name, size]: [string, number]) => (
               <div key={name}>
-                <span>{name}</span>
+                <span>{name === ".quarantine" ? "隔离区" : name}</span>
                 <progress value={storage.total_bytes ? size / storage.total_bytes : 0} max={1} />
                 <span>{formatBytes(size)}</span>
               </div>
@@ -922,38 +783,15 @@ function LibraryPage({ refreshKey }: any) {
         ) : (
           <p className="muted">还没登记游戏。解压时填「部署为游戏名」，或把游戏放进 games 区后扫描。</p>
         )}
-        {prelaunch && <PrelaunchPanel report={prelaunch} onClose={() => setPrelaunch(null)} />}
-        {uninstall && (
-          <div className="plan">
-            <h3>卸载计划：{uninstall.game}</h3>
-            <p>
-              {uninstall.file_count} 个文件 · {formatBytes(uninstall.size_bytes)} ·{" "}
-              <code>{uninstall.path}</code>
-            </p>
-            <p className={uninstall.blocked_by_saves.length ? "error" : "muted"}>{uninstall.detail}</p>
-            {uninstall.saves_kept.length > 0 && (
-              <p className="mono">存档：{uninstall.saves_kept.join("、")}</p>
-            )}
-            <ConfirmGate
-              label="确认卸载"
-              disabledReason={
-                uninstall.blocked_by_saves.length
-                  ? `存档还在删除面内（${uninstall.blocked_by_saves.join("、")}），后端会拒绝执行。先把存档挪出来再重新计划。`
-                  : undefined
-              }
-              onExecute={() =>
-                run(async () => {
-                  const { confirmation_token } = await api.uninstallConfirm(uninstall.plan_id);
-                  const done = await api.uninstallExecute(uninstall.plan_id, confirmation_token);
-                  setNotice(`已卸载 ${done.game}，隔离区位置 ${done.quarantined_to}（可复原）`);
-                  setUninstall(null);
-                  reload();
-                })
-              }
-            />
-            <button className="ghost" onClick={() => setUninstall(null)}>取消</button>
-          </div>
-        )}
+        {prelaunch && <PrelaunchReportView report={prelaunch} onClose={() => setPrelaunch(null)} />}
+        {uninstall && <SafetyConfirmModal kind="uninstall" scope={uninstall} onClose={() => setUninstall(null)}
+          onConfirm={async planId => {
+            const receipt = await api.uninstallConfirm(planId);
+            const done = await api.uninstallExecute(planId, receipt.confirmation_token);
+            setNotice(`已把 ${done.game} 移入隔离区：${done.quarantined_to}`);
+            setUninstall(null);
+            reload();
+          }} />}
       </section>
 
       <section className="card">
@@ -990,7 +828,8 @@ function LibraryPage({ refreshKey }: any) {
           onClick={() => run(async () => {
             const plan = await api.cleanupPlan();
             setCleanup(plan);
-            setPicked(new Set(plan.items.map((i: any) => i.path)));
+            // 侧车的隔离区、暂存目录不算用户文件：不预选，也不列出来。
+            setPicked(new Set(plan.items.flatMap(item => item.path && isUserArea(item.path) ? [item.path] : [])));
           })}
         >
           生成清理计划
@@ -1002,42 +841,38 @@ function LibraryPage({ refreshKey }: any) {
             ) : (
               <>
                 <ul className="pick">
-                  {cleanup.items.map((i: any) => (
-                    <li key={i.path}>
+                  {cleanup.items.filter(({path}) => !path || isUserArea(path)).map(({path, size}, index) => path ? (
+                    <li key={path}>
                       <label>
-                        <input
-                          type="checkbox"
-                          checked={picked.has(i.path)}
-                          onChange={(e) => {
-                            const next = new Set(picked);
-                            if (e.target.checked) next.add(i.path); else next.delete(i.path);
-                            setPicked(next);
-                          }}
-                        />
-                        <span className="mono">{i.path}</span>（{formatBytes(i.size)}）
+                        <input type="checkbox" checked={picked.has(path)} onChange={event => {
+                          const next = new Set(picked);
+                          if (event.target.checked) next.add(path); else next.delete(path);
+                          setPicked(next);
+                        }} />
+                        <span className="mono">{path}</span>（{formatBytes(size)}）
                       </label>
                     </li>
-                  ))}
+                  ) : <li key={index}>无法识别路径，已排除。</li>)}
                 </ul>
-                <p>
-                  已勾 {picked.size} 个，共{" "}
-                  {formatBytes(cleanup.items.filter((i: any) => picked.has(i.path)).reduce((a: number, i: any) => a + i.size, 0))}
-                  。勾选变了会先按勾选重新生成计划，再确认——确认绑的是最终那份计划。
-                </p>
-                <ConfirmGate
-                  label="确认清理"
-                  disabledReason={picked.size === 0 ? "一个都没勾，没什么可清理的。" : undefined}
-                  onExecute={() =>
-                    run(async () => {
-                      const final = await api.cleanupPlan([...picked]);
-                      const { confirmation_token } = await api.cleanupConfirm(final.plan_id);
-                      const done = await api.cleanupExecute(final.plan_id, confirmation_token);
-                      setNotice(`已把 ${done.quarantined.length} 个文件移入隔离区（可复原）`);
-                      setCleanup(null);
-                      reload();
-                    })
+                <p>已选 {picked.size} 项，共 {formatBytes(cleanup.items.reduce((sum, i) =>
+                  sum + (i.path && picked.has(i.path) ? i.size : 0), 0))}。</p>
+                <button disabled={!picked.size} onClick={() => run(async () => {
+                  const plan = await api.cleanupPlan([...picked]);
+                  if (plan.items.length !== picked.size || plan.items.some(i => !i.path || !picked.has(i.path))) {
+                    setError("文件范围已变化，请重新生成清理计划。");
+                    return;
                   }
-                />
+                  setFinalPlan(plan);
+                })}>核对清理范围</button>
+                {finalPlan && <SafetyConfirmModal kind="cleanup" scope={finalPlan} onClose={() => setFinalPlan(null)}
+                  onConfirm={async planId => {
+                    const receipt = await api.cleanupConfirm(planId);
+                    const done = await api.cleanupExecute(planId, receipt.confirmation_token);
+                    setNotice(`已将 ${done.quarantined.length} 个文件移入隔离区。`);
+                    setFinalPlan(null);
+                    setCleanup(null);
+                    reload();
+                  }} />}
               </>
             )}
           </div>
@@ -1049,11 +884,14 @@ function LibraryPage({ refreshKey }: any) {
   );
 }
 
-function SettingsPage({ status, jobs, events, runtime, stream, onReconnect }: any) {
+function SettingsPage({ status, events, runtime, stream, onReconnect }: {
+  status: SidecarStatus | null; events: Pick<SidecarEvent, "kind" | "ts">[];
+  runtime: string; stream: StreamState | "off"; onReconnect: () => void;
+}) {
   return (
     <>
       <section className="card">
-        <h2>侧车</h2>
+        <h2>本地服务</h2>
         {status ? (
           <>
             <p>
@@ -1061,12 +899,12 @@ function SettingsPage({ status, jobs, events, runtime, stream, onReconnect }: an
               <code>{runtime || "?"}</code> · 事件流 <code>{stream}</code>
             </p>
             <p className="mono">工作区：{status.workspace}{getBase() && ` · 地址：${getBase()}`}</p>
-            <h3>能力（没接的就说没接）</h3>
+            <h3>能力</h3>
             <ul>
               <li>
                 解压后端：
                 {Object.entries(status.capabilities.extract_backends)
-                  .map(([k, v]: any) => `${k}${v ? "✓" : "✗"}`)
+                  .map(([k, v]) => `${k}${v ? "✓" : "✗"}`)
                   .join(" · ")}
               </li>
               <li>网盘引擎：{status.capabilities.pan_engine.configured ? "已配置" : "未配置"} — {status.capabilities.pan_engine.detail}</li>
@@ -1076,24 +914,16 @@ function SettingsPage({ status, jobs, events, runtime, stream, onReconnect }: an
             </ul>
           </>
         ) : (
-          <p className="muted">侧车未连接。</p>
+          <p className="muted">本地服务未连接。</p>
         )}
-        <TokenForm onSaved={onReconnect} />
-        <p className="muted">
-          开发模式：先起侧车（GG_AGENT_PORT=8765），再 npm run dev，Vite 会把 /api 和 /events
-          代理过去；token 填你给侧车定的那个，或用 VITE_GG_TOKEN。Tauri 里不用填，Rust spawn 时会给。
-        </p>
+        {runtime === "browser" && <TokenForm onSaved={onReconnect} />}
       </section>
       <section className="card">
-        <h2>全部任务</h2>
-        <JobList jobs={jobs} />
-      </section>
-      <section className="card">
-        <h2>事件流（SSE）</h2>
+        <h2>最近事件</h2>
         {events.length ? (
           <ul className="mono events">
-            {events.slice(0, 30).map((e: SidecarEvent, i: number) => (
-              <li key={i}>{new Date(e.ts * 1000).toLocaleTimeString()} {e.kind} {JSON.stringify(e.data).slice(0, 160)}</li>
+            {events.slice(0, 30).map((e, i) => (
+              <li key={i}>{new Date(e.ts * 1000).toLocaleTimeString()} · {e.kind}</li>
             ))}
           </ul>
         ) : (

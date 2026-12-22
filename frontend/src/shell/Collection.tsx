@@ -1,0 +1,156 @@
+import { useEffect, useState } from "react";
+import { ArrowRight, BookOpen, FolderSearch, LayoutGrid, List, Plus, ScanLine, Sparkles, Stethoscope } from "lucide-react";
+import { api, formatBytes } from "../api";
+import { FriendlyEmptyState, FourStepWriteTracker, GameCoverCard, PrelaunchReportView, Skeleton } from "../components";
+import type { Game, PrelaunchReport } from "../types/api";
+import type { Page } from "./model";
+
+export function Collection({ games, loading, error, grid, setGrid, changePage, add, scan, privacy,
+  setTone, setSelectionTone, showGame }: {
+  games: Game[]; loading: boolean; error: string; grid: boolean; setGrid: (grid: boolean) => void;
+  changePage: (page: Page) => void; add: () => void; scan: () => Promise<void>; privacy: boolean;
+  setTone: (tone: string | null) => void; setSelectionTone: (tone: string) => void;
+  showGame: (game: Game) => void;
+}) {
+  const [filter, setFilter] = useState<"all" | "installed" | "missing">("all");
+  const [choice, setChoice] = useState<string>();
+  const [scanning, setScanning] = useState(false);
+  const [notice, setNotice] = useState("");
+  const missing = games.filter(game => !game.exists).length;
+  const shown = games.filter(game => filter === "all" || game.exists === (filter === "installed"));
+  // 封面图数据不在列表响应里（issue #58）：列表只报来源，有真封面的
+  // 再逐款取 meta 的 data_url。隐私模式不取图，卡片继续占位隐藏。
+  const [covers, setCovers] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (privacy) return;
+    let active = true;
+    const wanted = games.filter(game => game.cover && game.cover.source !== "placeholder");
+    void Promise.all(wanted.map(async game => {
+      try {
+        const result = await api.gameMeta(game.name);
+        if (active && result.cover.data_url) {
+          setCovers(prev => ({ ...prev, [game.path]: result.cover.data_url as string }));
+        }
+      } catch { /* 取不到封面就留占位图，不堵游戏库 */ }
+    }));
+    return () => { active = false; };
+  }, [games, privacy]);
+  async function rescan() {
+    setScanning(true);
+    setNotice("");
+    try { await scan(); setNotice("扫描完成"); }
+    catch { setNotice("扫描失败，请检查游戏目录是否可用。"); }
+    finally { setScanning(false); }
+  }
+  return <>
+    <section className="horizon">
+      <div className="hero-copy">
+        <div className="eyebrow"><span /> GG-AGENT　/　LIBRARY</div>
+        <h1>游戏库</h1>
+        <p>{privacy ? "隐私模式已开启" : error ? "暂时无法读取游戏库" : loading ? "正在读取本地游戏…" : games.length ? `已收录 ${games.length} 款游戏　·　${games.length - missing} 款在本机` : "从已有游戏或压缩包开始，建立你的本地收藏。"}</p>
+        <div className="hero-actions">
+          <button className="primary" disabled={privacy} onClick={add}><Plus size={18} />添加游戏</button>
+          <button className="frost" onClick={rescan} disabled={privacy || scanning}><ScanLine size={17} />{scanning ? "扫描中…" : "扫描游戏区"}</button>
+        </div>
+      </div>
+    </section>
+    <div className="shelf-controls">
+      <h2>我的收藏</h2>
+      <select aria-label="筛选游戏" value={filter} onChange={e => setFilter(e.target.value as typeof filter)}>
+        <option value="all">全部游戏</option><option value="installed">本机已安装</option><option value="missing">目录缺失</option>
+      </select>
+      <span role="status" className="muted">{notice}</span>
+      <div className="segmented">
+        <button aria-label="海报视图" aria-pressed={grid} onClick={() => setGrid(true)}><LayoutGrid size={17} /></button>
+        <button aria-label="列表视图" aria-pressed={!grid} onClick={() => setGrid(false)}><List size={18} /></button>
+      </div>
+    </div>
+    {loading ? <Skeleton height={185} /> : error ? <p role="alert">{error}</p> : !shown.length ?
+      <FriendlyEmptyState icon={<BookOpen />} title={games.length ? "没有匹配的游戏" : "还没有收录游戏"}
+        description={games.length ? "切换筛选条件查看其他游戏。" : "把游戏文件夹放进工作区的 games 目录后扫描，或从解压页加入游戏。"}
+        actionLabel={privacy ? undefined : games.length ? "查看全部" : "前往解压"}
+        onAction={() => games.length ? setFilter("all") : changePage("解压")} /> :
+      <div className={grid ? "cover-grid" : "game-rows"}>
+        {shown.map(game => grid ?
+          <GameCoverCard key={game.path} privacy={privacy} title={game.title ?? game.name}
+            cover={covers[game.path]}
+            subtitle={game.exists ? `已安装  ·  ${formatBytes(game.size_bytes)}` : "目录缺失"}
+            selected={!privacy && game.path === choice} onClick={() => { setChoice(game.path); showGame(game); }}
+            onToneChange={setTone} onSelectedToneChange={setSelectionTone} /> :
+          <button key={game.path} className="game-row" onClick={() => showGame(game)}>
+            <BookOpen size={19} /><strong>{privacy ? "游戏" : game.title ?? game.name}</strong>
+            <span>{game.exists ? "已安装" : "目录缺失"}</span><span>{formatBytes(game.size_bytes)}</span><ArrowRight size={16} />
+          </button>)}
+      </div>}
+  </>;
+}
+
+export function GameDetails({ game, onManage }: { game: Game; onManage: () => void }) {
+  const [engine, setEngine] = useState("");
+  const [report, setReport] = useState<PrelaunchReport | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [failure, setFailure] = useState("");
+  async function detect() {
+    setEngine("检测中…");
+    try {
+      const result = await api.engine(game.path);
+      setEngine(result.engine === "unknown" ? "暂未识别" : result.engine);
+    } catch { setEngine("无法读取游戏目录"); }
+  }
+  async function check() {
+    setChecking(true);
+    setFailure("");
+    setReport(null);
+    try { setReport(await api.prelaunch(game.path)); }
+    catch { setFailure("体检没有跑完，请确认游戏目录还在本机后重试。"); }
+    finally { setChecking(false); }
+  }
+  return <section className="detail-body">
+    <h2>{game.title ?? game.name}</h2>
+    <dl><dt>本机状态</dt><dd>{game.exists ? "已安装" : "目录缺失"}</dd>
+      <dt>空间占用</dt><dd>{formatBytes(game.size_bytes)}</dd>
+      <dt>游戏目录</dt><dd>{game.path}</dd>
+      <dt>存档位置</dt><dd>{game.save_path ?? "未识别"}</dd>
+      {game.version && <><dt>版本</dt><dd>{game.version}</dd></>}
+      {game.maker && <><dt>厂商</dt><dd>{game.maker}</dd></>}
+      {game.release_date && <><dt>发售日</dt><dd>{game.release_date}</dd></>}
+      {game.tags?.length > 0 && <><dt>标签</dt><dd>{game.tags.join("、")}</dd></>}
+      {game.memo && <><dt>备注</dt><dd>{game.memo}</dd></>}
+      {engine && <><dt>游戏引擎</dt><dd role="status">{engine}</dd></>}
+    </dl>
+    <div className="choices"><button className="primary" disabled={!game.exists} onClick={detect}><Sparkles size={16} />检测引擎</button>
+      <button disabled={!game.exists || checking} onClick={check}><Stethoscope size={16} />{checking ? "体检中…" : "启动前体检"}</button>
+      <button onClick={onManage}>管理存储</button></div>
+    {failure && <p role="alert">{failure}</p>}
+    {report && <PrelaunchReportView report={report} />}
+    <p className="muted">启动游戏与打开目录尚未接入。</p>
+  </section>;
+}
+
+export function Saves({ games }: { games: Game[] }) {
+  const known = games.filter(g => g.exists && g.save_path);
+  return <><section className="card"><h2>本机存档</h2>
+    <p className="muted">这里只列出扫描到的存档目录。未识别不代表没有存档。</p>
+    {known.length ? known.map(game => <p key={game.path}><strong>{game.name}</strong> · {game.save_path}</p>) :
+      <FriendlyEmptyState icon={<FolderSearch />} title="还没有识别到存档" description="重新扫描游戏区后，此处会显示已识别的位置。" />}
+    </section><section className="card"><FourStepWriteTracker /></section></>;
+}
+
+export function useLibrary(connected: boolean, refresh: number) {
+  const [games, setGames] = useState<Game[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [version, setVersion] = useState(0);
+  useEffect(() => {
+    if (!connected) return;
+    let active = true;
+    api.games().then(data => {
+      if (active) { setGames(data.games); setError(""); }
+    })
+      .catch(() => { if (active) setError("无法读取游戏库，请检查本地服务并重试。"); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [connected, refresh, version]);
+  async function scan() { await api.scan(); setVersion(v => v + 1); }
+  return { games, loading, error, scan };
+}

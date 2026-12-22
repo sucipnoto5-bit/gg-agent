@@ -15,9 +15,10 @@ GG_AGENT_WORKSPACE=~/GG-Agent GG_AGENT_PORT=8765 GG_AGENT_TOKEN=<自己定一个
 cd frontend && npm ci && npm run dev
 ```
 
-打开 http://127.0.0.1:1420，第一次会让你填 token（就是上面定的那个，存浏览器
-localStorage），或者启动 Vite 时给 `VITE_GG_TOKEN`。侧车不在 8765 的话用
-`GG_AGENT_SIDECAR_URL` 指过去。
+打开 http://127.0.0.1:1420，第一次会让你填 token（就是上面定的那个）。手填的
+token 只留在当前窗口内存里，不写 localStorage，刷新页面要重填；嫌麻烦就在启动
+Vite 时给 `VITE_GG_TOKEN`。侧车不在 8765 的话用 `GG_AGENT_SIDECAR_URL` 指过去。
+Tauri 桌面壳不走这条路：token 由 Rust 侧车启动时生成，前端经 `sidecar_info` 取。
 
 Windows PowerShell 里环境变量要分开设：`$env:GG_AGENT_PORT="8765"` 这样逐条来。
 
@@ -33,6 +34,14 @@ Windows PowerShell 里环境变量要分开设：`$env:GG_AGENT_PORT="8765"` 这
 - 清理和卸载是计划 → 确认 → 执行。计划存在服务端（30 分钟过期），GUI 只能拿
   `plan_id`，改不了计划本体；确认 token 本地生成、一次性、绑定计划哈希，
   用的是既有确认门，没复制逻辑。执行过再重放同一 token 会拿到 409。
+- 隔离区恢复和过期清理（issue #59）走同一套三步形状，确认 token 一次性、
+  绑定计划哈希、10 分钟过期，计划单次尝试（失败也重新计划+确认）。
+  `purge` 是文件真删的唯一入口：只清超过 30 天保留期的条目，不整块清空
+  （待 Sato 拍板，保留期也不能通过请求改小），确认时除 `confirmed: true`
+  还要显式 `acknowledge_permanent: true`，执行前后写 `op_log`
+  （`quarantine_purge`）。真删本体只在 `core.safety.purge_quarantine_entries`，
+  路径严格限定在已知隔离区根内，中间层链接、解析逃逸、计划后条目被换过
+  都会拒绝/跳过；链接条目只删链接本身。
 - 错误统一是 `{"error": {"code", "message", "details"}}`。`code` 给 GUI 分支，
   `message` 给人看。
 - 解压密码只在内存里过手，不进 op_log、任务记录、SSE 事件或错误消息，
@@ -44,8 +53,11 @@ Windows PowerShell 里环境变量要分开设：`$env:GG_AGENT_PORT="8765"` 这
 |---|---|
 | `GET /health` `/version` `/events` | 探活、版本、SSE 事件流（job/extract/cleanup/uninstall/library/pan/passwords） |
 | `GET /api/status` | 版本、工作区、能力清单（没接的能力在这里明说） |
+| `GET /api/workspaces` | 当前工作区 + 最近打开列表（存本机配置，见下「多工作区」）；已不存在的条目 `exists: false` 不悄悄删 |
+| `POST /api/workspaces/open` | 切换工作区（`{path}`，只接受存在且可写的绝对路径）；有进行中任务 409 列明是哪些、不打断；成功后四区重建、旧计划失效、发 `workspace` SSE 事件 |
 | `GET /api/files?zone=downloads` | 列某个区的文件 |
-| `GET /api/library/games` · `POST /api/library/scan` | 游戏库列表、扫描登记 |
+| `GET /api/library/games` · `POST /api/library/scan` | 游戏库列表（含资料字段与封面来源/尺寸，不带图数据）、扫描登记 |
+| `GET`/`PATCH /api/library/games/<name>/meta` | 游戏资料与封面（issue #58）。字段 `maker`/`title`/`release_date`（YYYY-MM-DD）/`tags`/`memo` 只存本机库，PATCH 部分更新、未知字段与超限 422、`null` 清除。封面三档：用户手选 > 游戏目录 `cover.*`/`title.*` 等规则识别（文件名+尺寸规则，文件头验真不看后缀）> `source: "placeholder"` 占位信号。返回 `cover.data_url` 给 `<img src>` 直接用（前端只对 data:/blob: 取色，本地路径在浏览器/Tauri 里也加载不了），`width`/`height`/`aspect_ratio` 决定卡片宽高比。手选两种传法：`cover_path` 四区相对路径，或 `cover_data_url` 上传（解码 ≤700KB，前端先缩小）落工作区 `.covers/`；穿越/符号链接逃逸一律拒绝。不联网、不抓元数据 |
 | `GET /api/library/storage` · `GET /api/library/junk` | 四区占用、垃圾候选（只列不删） |
 | `POST /api/library/deploy` | extracted 目录部署到游戏区 |
 | `POST /api/library/prelaunch` | 启动前体检（只读）：路径形状/权限/主程序挑选/PE 位数与导入表/引擎文件/存档/磁盘，每项严重度+人话+建议；可带 `exe` 指定主程序、`target_path` 预演部署路径。杀软隔离、运行库安装状态等真机项在 `manual_checks` 里如实列着，不给假绿 |
@@ -62,6 +74,9 @@ Windows PowerShell 里环境变量要分开设：`$env:GG_AGENT_PORT="8765"` 这
 | `POST /api/downloads` · `GET /api/downloads` | 直链下载任务（续传/校验/进度）、任务列表 |
 | `POST /api/cleanup/plan|confirm|execute` | 清理中间文件，可勾选子集，进隔离区 |
 | `POST /api/uninstall/plan|confirm|execute` | 卸载游戏，存档在删除面内会拒绝执行 |
+| `GET /api/quarantine` | 隔离区条目：原路径/原因/时间/大小/所在区、是否过期、能否恢复；孤儿 `.meta` 只报计数 |
+| `POST /api/quarantine/restore/plan|confirm` + `POST /api/quarantine/restore` | 恢复一条：计划→确认→执行，原处已有文件 409 拒绝覆盖（`SafetyError` 原样返回） |
+| `POST /api/quarantine/purge/plan|confirm` + `POST /api/quarantine/purge` | 真删过期条目（可勾选子集）：二次确认+一次性 token+`op_log`，未过期不删 |
 | `POST /api/translate/parse-share` | 路线A 文案解析 + 候选质量排序 |
 | `POST /api/translate/engine` | 引擎检测 + Luna 配置预览 |
 | `POST /api/translate/search` | 501：在线搜汉化还没有资源站源 |
@@ -106,6 +121,41 @@ Windows PowerShell 里环境变量要分开设：`$env:GG_AGENT_PORT="8765"` 这
 Windows DPAPI 的真存取、GNOME Keyring 的解锁提示和 `clear` 退出码都还没在真机
 上跑过；Linux 这边用假 `secret-tool` 验了完整协议链路（见下面的测试）。
 
+### 隔离区
+
+枚举口径和存储统计一致：根目录 `.quarantine`（清理/卸载）+ 各区
+`<zone>/.quarantine`（解压残留），条目是 `<隔离区>/<日期>/<名字>.<hash>`
+加同名 `.meta`（原路径/原因/时间）。更深层的 `.quarantine`（嵌套解压在
+`extracted/<游戏>/` 下留的）存储统计也不计，本切片不枚举、不真删。
+隔离区根或日期层是符号链接时整根/整层跳过并在 `warnings` 里明说，
+绝不顺着链接列或删区外文件。
+
+- **列表** `GET /api/quarantine`：每条带 `path`/`id`（隔离区相对路径，
+  恢复计划认这个）、`original`、`reason`、`ts`、`size`、`zone`、
+  `quarantine`、`expired`、`restorable`/`restore_blocked_reason`、
+  `conflict`（原处已有文件）。缺 `.meta`、原路径不在当前工作区四区内
+  （工作区搬过家）的条目 `restorable: false` 并说明原因，不按后缀猜
+  新位置。恢复后留下的孤儿 `.meta` 不进条目列表，只报计数，过保留期
+  由 purge 一并清。
+- **恢复** `restore/plan`（`{"path": ...}`）→ `restore/confirm`
+  （`confirmed: true`）→ `POST /api/quarantine/restore`
+  （`plan_id` + `confirmation_token`）。执行时复核条目身份没变、
+  原路径仍在四区内且祖先层无链接；原处已有文件（包括断链符号链接）
+  回 409 `restore_conflict`，消息就是 `safety.restore()` 的
+  `SafetyError` 原文「原处已有文件，拒绝覆盖」，不覆盖。成败都写
+  `op_log`（`quarantine_restore`）。
+- **过期清理** `purge/plan`（`{}` 全部过期条目，或 `{"paths": [...]}` 子集）
+  → `purge/confirm`（`confirmed: true` + `acknowledge_permanent: true`）
+  → `POST /api/quarantine/purge`。只删超过 30 天保留期的条目连同其
+  `.meta`（含过期孤儿 `.meta`）；未过期条目点名进计划直接 422，
+  请求里带 `retain_days` 想改小保留期也 422。整块清空还是只清过期
+  issue #59 还没定，本切片选保守的只清过期，待 Sato 拍板。执行时逐条
+  复核位置/身份/过期状态，计划后变过的跳过并在 `skipped` 里说明，
+  单条失败进 `failed` 不拖死整批；`op_log` 先写 `started` 再真删，
+  写不进去就不删。
+- 存储页「隔离区」卡片还没接（前端切片），`status` 的
+  `capabilities.quarantine` 里如实标了。
+
 ## 还没接的，别误会
 
 - **网盘**：`GG_AGENT_PAN_ENGINE` 没配置时网盘链接直接 501 说明，不假装入队。
@@ -122,20 +172,68 @@ Windows DPAPI 的真存取、GNOME Keyring 的解锁提示和 `clear` 退出码�
   密码库本身（添加/列表/显示/删除/可读性检查）在解压页能用了。
 - **Tauri spawn**：Rust 代码写了（见下），没在 Windows 上跑过。
 
+## 多工作区（issue #60）
+
+最近打开列表存本机配置文件 `workspaces.json`（`{version, last, recent[]}`，
+倒序去重最多 10 条，原子写）：Windows `%APPDATA%\gg-agent\`、macOS
+`~/Library/Application Support/gg-agent/`、Linux `$XDG_CONFIG_HOME/gg-agent/`
+（没设就 `~/.config/gg-agent/`）；`GG_AGENT_CONFIG` 可直接指定文件路径。
+侧车和 Tauri 壳读同一份：启动优先级是 `GG_AGENT_WORKSPACE` 环境变量 >
+配置里上次打开的 > `~/GG-Agent`；配置记的目录已不存在/不可写时退回默认，
+来源在启动行 `GG_AGENT_WORKSPACE_SOURCE=` 和 `GET /api/workspaces` 的
+`source` 里如实报。
+
+切换语义安全优先：`POST /api/workspaces/open` 只接受存在且可写的绝对路径
+（不存在 404、不自动创建，免得打错字建出空工作区；不可写/四区名被文件占
+422）；有 queued/running 任务或清理/卸载/部署正在执行时 409
+`workspace_busy` 并在 `details.running_jobs` 列明，不擅自打断。切换成功后
+重新初始化四区、旧工作区的清理/卸载计划全部失效（`invalidated_plans`
+计数）、监控目录跟到新 downloads 区、发一帧 `workspace` SSE 事件，界面
+整页刷新。路径含非英文段落时响应和事件都带 `path_non_ascii` warning，
+判法与文案和启动前体检（#41）同口径，只提示不拒绝。打开当前工作区是
+幂等 no-op（`switched: false`）。
+
 ## Tauri
 
 `src-tauri/src/main.rs` 启动时 spawn 侧车，从子进程 stdout 读
 `GG_AGENT_PORT=` / `GG_AGENT_TOKEN=` 两行（侧车只在 `GG_AGENT_EMIT_TOKEN=1`
 时报 token，这根管道归父进程独占），前端经 `sidecar_info` 命令拿地址和 token，
-只存内存。退出时 Rust 收掉子进程。
+只存内存。退出时 Rust 收掉子进程。`open_assistant` 命令再开一个原生窗口当助手，
+加载同一份页面的 `#assistant`，两个窗口各自订阅侧车，关掉助手不结束任务。
 
 侧车怎么找：`GG_AGENT_SIDECAR_EXE`（打包产物，PyInstaller/externalBin 还没做）优先，
 否则 `GG_AGENT_PYTHON` 或 PATH 里的 `python -m gg_agent.server`，
-仓库开发时再给 `GG_AGENT_SRC=<repo>/src`。
+仓库开发时再给 `GG_AGENT_SRC=<repo>/src`。工作区没给 `GG_AGENT_WORKSPACE`
+时，壳读本机配置里上次打开的（见上「多工作区」）经环境变量交给侧车，
+配置位置与侧车同口径。
 
-⚠️ 这份 Rust 是在没有工具链的 Linux 机器上写的，没 `cargo check` 过。
-真机第一跑重点看三处：spawn 命令找不找得到 python、读 stdout 三行、
-退出收不收得掉子进程。Python 半边有真进程测试覆盖。
+macOS arm64 上跑通过（2026-12-21，`cargo build --locked --features custom-protocol`
+出的调试包，`GG_AGENT_PYTHON` + `GG_AGENT_SRC` 指向仓库）：spawn 命令、读 stdout 三行、
+正常退出收子进程三处都正常。侧车只绑 `127.0.0.1` 随机端口；token 不出现在命令行和
+进程环境里；无 token、错 token 都是 401。Windows 还没有真机跑过。
+
+应用被强杀（崩溃、强制退出）时侧车靠父进程看门狗自退（issue #54）：
+壳 spawn 时设 `GG_AGENT_PARENT_PID=<壳 PID>` + `GG_AGENT_WATCH_STDIN=1`，
+并把侧车 stdin 接成管道、写端握在自己手里从不写入。壳无论怎么死，
+操作系统都会关掉写端，侧车读到 stdin EOF 就关服务（主信号，没有 PID
+复用问题）；父 PID 每 1 秒轮询是第二道，校验叠了 POSIX 的 ppid 被接管
+判定、Linux `/proc` 的 comm+starttime 指纹、Windows 进程句柄
+WaitForSingleObject + 创建时间/映像路径指纹，探活不确定时按活着算、
+不误杀。macOS 没有进程指纹，靠 ppid 变化 + stdin EOF；被看的不是直接
+父进程（中间隔 bootloader）且无指纹时 PID 复用理论上能让侧车多活，
+Tauri 场景有 stdin 信号覆盖。手动启动的独立服务不带这两个标记，
+父进程消失不受影响。Linux 已真进程回归（强杀父进程/父进程正常退出
+没收子进程/仅 PID/仅 stdin/手动模式/正常 SIGTERM，断言进程退出且端口
+释放，`tests/test_sidecar_parent_death.py`）；Windows、macOS 的异常
+退出路径待真机复验。浏览器中已从主窗口打开独立窗口，测试了指令、
+入库预检、取消和跨窗口任务显示；macOS 第二个原生窗口未验证。
+
+## Agent 工作区
+
+当前版本在客户端匹配本地指令，不调用外部模型。入库先查 `files`，用 `extractPlan`/`games`
+核对文件与目标；确认后再次预检，再调用 `extractJob` 并传入 `deploy_as`。侧车任务返回
+`result.deployed.path` 后，发起窗口在对话仍保留时调用 `prelaunch`。体检结果与部署结果分开。
+`/events` 共享的是任务，不是聊天记录。分享识别只调用 `detect`，不会自动请求下载。
 
 ## 测试
 
@@ -149,5 +247,16 @@ Windows DPAPI 的真存取、GNOME Keyring 的解锁提示和 `clear` 退出码�
   数据库文件里都断言不存在。内置字典另有一条：测试现造的字典文件真能开包。
   Linux 上还有一条不注入 crypto 的真进程用例，假 `secret-tool` 验默认后端
   从 PATH 查找、引用落库到删除清钥匙串。真钥匙串和 DPAPI 待真机。
+- `tests/test_quarantine_api.py`：隔离区真 HTTP+真文件系统——条目用
+  `recycle` 真造，正常恢复、原处冲突拒绝覆盖、过期 purge、未过期不删、
+  token 重放/过期、路径穿越、符号链接逃逸（日期层/隔离区根/链接条目）、
+  计划后条目被改跳过、`op_log` 断言；外加 safety_scan 只放行
+  `core/safety.py` 真删的真子进程用例。
 - `frontend/tests/api.test.ts`（vitest）：SSE 分帧、错误形态、token 头、密码
-  只进 POST 请求体。页面渲染没测，没引 testing-library。
+  只进 POST 请求体、清理和卸载只请求计划。
+- `frontend/tests/workflow.test.ts`：指令分流、路径筛选、重名候选、异常阻断、计划变化、
+  入库体检去重和侧栏偏好恢复。
+- `frontend/tests/primitives.test.tsx`：组件用 `renderToStaticMarkup` 渲染成 HTML
+  再断言，盖住五态徽标、缺图封面、凭据控件、确认弹窗的禁用条件和空态。
+- `frontend/tests/shell.test.ts`：任务状态映射、迟到的旧快照不覆盖新结果、
+  侧车内部目录不进用户可见列表。

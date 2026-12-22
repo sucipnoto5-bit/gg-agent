@@ -1,15 +1,20 @@
 // Tauri shell：spawn Python 侧车，把地址和 token 交给前端，退出时收掉子进程。
 //
-// ⚠️ 待 Windows 真机：这份代码在没有 Rust 工具链的 Linux 机器上写的，
-// 没 cargo check 过，更没真机跑过。Python 半边（GG_AGENT_EMIT_TOKEN=1
-// 从 stdout 报端口+token）有真进程测试覆盖（tests/test_sidecar_api.py），
-// Rust 半边请真机第一跑时重点看：spawn 命令、读 stdout 三行、退出收进程。
+// ⚠️ 待 Windows 真机：这份代码最初是在没有 Rust 工具链的 Linux 机器上写的。
+// macOS arm64 上已 cargo check 并真机跑过（2026-12-21）：spawn 命令、读 stdout
+// 三行、正常退出收子进程都正常，见 docs/sidecar-api.md「Tauri」一节。
+// 应用被强杀/崩溃时侧车靠父进程看门狗自退（issue #54）：stdin 管道 EOF +
+// 父 PID 轮询，见 sidecar_command 里的环境标记。Linux 已真进程回归，
+// Windows/macOS 异常退出路径待真机复验。
 //
 // 侧车怎么找，按优先级：
 //   1. GG_AGENT_SIDECAR_EXE：打包后的侧车可执行文件（PyInstaller/externalBin 还没做）
 //   2. GG_AGENT_PYTHON 或 PATH 里的 python，跑 -m gg_agent.server；
 //      仓库开发时再给 GG_AGENT_SRC=<repo>/src，我们会拼进 PYTHONPATH
-// 工作区走 GG_AGENT_WORKSPACE，不给就用 Python 侧默认（~/GG-Agent）。
+// 工作区（issue #60）：GG_AGENT_WORKSPACE 环境变量优先；没给就读本机
+// 配置里上次打开的（与 Python 侧 gg_agent.workspaces 同一份文件、同
+// 口径），经 GG_AGENT_WORKSPACE 交给侧车；配置也没有就用 Python 侧
+// 默认（~/GG-Agent）。切换成功后侧车回写配置，下次启动自动恢复。
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
@@ -28,6 +33,62 @@ struct SidecarInfo {
 struct SidecarState {
     info: Result<SidecarInfo, String>,
     child: Mutex<Option<Child>>,
+}
+
+
+/// 本机工作区配置文件位置。必须与 Python 侧
+/// gg_agent.workspaces.default_config_path 镜像一致，改一处改两处：
+/// GG_AGENT_CONFIG 直接给文件路径；Windows %APPDATA%\gg-agent\；
+/// macOS ~/Library/Application Support/gg-agent/；
+/// Linux $XDG_CONFIG_HOME/gg-agent/（没设就 ~/.config/gg-agent/）。
+fn workspace_config_path() -> Option<std::path::PathBuf> {
+    if let Ok(p) = std::env::var("GG_AGENT_CONFIG") {
+        if !p.trim().is_empty() {
+            return Some(std::path::PathBuf::from(p.trim()));
+        }
+    }
+    let base = if cfg!(windows) {
+        match std::env::var("APPDATA") {
+            Ok(v) if !v.trim().is_empty() => std::path::PathBuf::from(v),
+            _ => std::path::PathBuf::from(std::env::var("USERPROFILE").ok()?)
+                .join("AppData")
+                .join("Roaming"),
+        }
+    } else if cfg!(target_os = "macos") {
+        std::path::PathBuf::from(std::env::var("HOME").ok()?)
+            .join("Library")
+            .join("Application Support")
+    } else {
+        match std::env::var("XDG_CONFIG_HOME") {
+            Ok(v) if !v.trim().is_empty() => std::path::PathBuf::from(v),
+            _ => std::path::PathBuf::from(std::env::var("HOME").ok()?).join(".config"),
+        }
+    };
+    Some(base.join("gg-agent").join("workspaces.json"))
+}
+
+/// 读配置里上次打开的工作区（last，退而 recent[0].path）。
+/// 文件不存在/坏了/目录已没了都返回 None 让侧车走默认——壳不替
+/// 用户猜，恢复失败的说明由侧车启动日志和 /api/workspaces 给。
+fn last_workspace() -> Option<String> {
+    let text = std::fs::read_to_string(workspace_config_path()?).ok()?;
+    let data: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let candidate = data
+        .get("last")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .or_else(|| {
+            data.get("recent")?
+                .get(0)?
+                .get("path")?
+                .as_str()
+                .map(str::to_string)
+        })?;
+    if std::path::Path::new(&candidate).is_dir() {
+        Some(candidate)
+    } else {
+        None
+    }
 }
 
 fn sidecar_command() -> Command {
@@ -57,11 +118,27 @@ fn sidecar_command() -> Command {
         c
     };
     // token 只经这根父子管道传，不进命令行（进程列表看得见）、不落盘。
+    // 环境变量已给工作区就不覆盖；没给才用配置里上次打开的。
+    if std::env::var_os("GG_AGENT_WORKSPACE").is_none() {
+        if let Some(ws) = last_workspace() {
+            cmd.env("GG_AGENT_WORKSPACE", ws);
+        }
+    }
     cmd.env("GG_AGENT_EMIT_TOKEN", "1")
         .env("PYTHONIOENCODING", "utf-8")
+        // 父进程看门狗（issue #54）：告诉侧车壳的 PID，并让它盯 stdin
+        // 管道 EOF。壳无论怎么死（崩溃/强杀），操作系统都会关掉 stdin
+        // 写端，侧车读到 EOF 自行退出；PID 轮询是第二道。手动启动的
+        // 独立服务不带这两个标记，不受影响。
+        .env("GG_AGENT_PARENT_PID", std::process::id().to_string())
+        .env("GG_AGENT_WATCH_STDIN", "1")
+        .env_remove("GG_AGENT_WATCH_PARENT") // 已显式给 PID，不让环境里的旧标记掺和
+        .env_remove("GG_AGENT_PARENT_POLL_SECONDS") // 用侧车默认 1 秒轮询
         .env_remove("GG_AGENT_TOKEN") // 每次启动现生成，不复用环境里的
         .env_remove("GG_AGENT_PORT") // 随机端口，避免和开发侧车撞
-        .stdin(Stdio::null())
+        // stdin 必须是管道且写端要一直握在 Child 里（存在 SidecarState，
+        // 退出收子进程时才放）：提前 drop 写端等于立刻给侧车发 EOF。
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
     #[cfg(windows)]
@@ -127,6 +204,26 @@ fn sidecar_info(state: tauri::State<'_, SidecarState>) -> Result<SidecarInfo, St
     state.info.clone()
 }
 
+/// 助手复用主进程的侧车，关闭助手不结束下载或解压。
+#[tauri::command]
+fn open_assistant(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("assistant") {
+        window.unminimize().map_err(|e| e.to_string())?;
+        return window.set_focus().map_err(|e| e.to_string());
+    }
+    tauri::WebviewWindowBuilder::new(
+        &app,
+        "assistant",
+        tauri::WebviewUrl::App("index.html#assistant".into()),
+    )
+    .title("GGA 助手")
+    .inner_size(500.0, 730.0)
+    .min_inner_size(360.0, 440.0)
+    .build()
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
 fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
@@ -141,7 +238,7 @@ fn main() {
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![sidecar_info])
+        .invoke_handler(tauri::generate_handler![sidecar_info, open_assistant])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
     app.run(|handle, event| {

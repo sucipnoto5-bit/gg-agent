@@ -1,113 +1,189 @@
-# GG-Agent（GalGame Agent）
+<p align="center">
+  <img src="assets/logo.svg" alt="GG-Agent — galgame / 视觉小说游戏工作台" width="520">
+</p>
 
-> 面向日式 galgame 玩家的 **AI Agent 一站式工作台**：从找资源到玩上中文，从改数据到清硬盘，全流程自动化。
+<p align="center"><strong>把「贴一个链接」到「游戏进库、能玩中文、硬盘不乱」之间的脏活，一次接完。</strong></p>
 
-[![CI](https://img.shields.io/badge/CI-pending-lightgrey)]()
-[![License](https://img.shields.io/badge/license-TBD-blue)]()
-[![Version](https://img.shields.io/badge/version-v0.1.0--dev-orange)]()
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-informational)]()
+<p align="center">
+  GG-Agent 是给 galgame / 视觉小说玩家的本地游戏工作台：网盘与直链下载、加密分卷包智能解压、<br>
+  游戏库管理、日文游戏翻译接线和安全清理，装在同一个界面里，也能交给 AI Agent 通过 MCP 操作。
+</p>
 
-🌐 English README 后置（MVP 后） · 当前主语言：简体中文
+<p align="center">
+  <a href="https://github.com/sucipnoto5-bit/gg-agent/actions/workflows/ci.yml"><img src="https://github.com/sucipnoto5-bit/gg-agent/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License"></a>
+  <img src="https://img.shields.io/badge/version-v0.1.0-orange" alt="version v0.1.0">
+  <img src="https://img.shields.io/badge/Python-3.12%2B-3776ab" alt="Python 3.12+">
+  <img src="https://img.shields.io/badge/Node.js-frontend%20dev-339933" alt="Node.js for frontend development">
+  <img src="https://img.shields.io/badge/Tauri-2%20%2F%20Rust-ffc131" alt="Tauri 2 and Rust">
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-informational" alt="Windows and Linux">
+</p>
 
----
+<p align="center">简体中文 · <a href="README.en.md">English</a> · <a href="#快速开始">快速开始</a> · <a href="#现在到底能用什么">功能现状</a> · <a href="#安全设计">安全设计</a> · <a href="#常见问题">常见问题</a></p>
 
-## 这是什么
+> **先说实话：** GG-Agent 现在是可运行的开发版（v0.1.0，见 [CHANGELOG](CHANGELOG.md)），还没有一键安装包。后端、侧车 API 和前端工作台已经接通真实链路，Linux 上用真实工具测过、Windows 上有 CI；但 Windows 真机验收、LunaTranslator 真游戏出中文、正式打包都还没收口，[功能矩阵](#现在到底能用什么)里逐项写清了，不拿路线图冒充功能。平台口径：后端与开发模式面向 Windows / Linux；Tauri 桌面壳在 macOS 上跑通过调试包，Windows 真机还没跑过。
 
-一个 galgame 玩家的桌面工作台。把「找资源 → 下载 → 解压 → 汉化 → 部署 → 改数据 → 清理硬盘」这条链路全流程自动化，由 AI Agent 编排，人只负责确认关键节点。
+## 你是不是也这样
 
-**核心理念：抄成熟工具，编排不造轮子。** 每个模块都站在成熟开源项目肩膀上（7-Zip / aria2 / LunaTranslator / GARbro / Ollama…），GG-Agent 只做调度、适配与 Agent 编排，不重复造轮子。
+玩日文视觉小说，最耗时间的往往不是游戏本身：
 
-## 五大模块
+- 分享文案里链接、提取码、解压密码挤成一团，要自己拆；
+- 下回来是改过后缀的分卷包，里面套着加密包，日文文件名还乱码；
+- 解压密码在聊天记录、收藏夹和记事本里各存了一份；
+- 游戏装得到处都是，存档在哪、哪几个 G 是中间文件，全靠记忆；
+- 想接 LunaTranslator 或本地 Ollama 翻译，又要从引擎识别开始查教程；
+- 清理硬盘时手一抖，存档和游戏本体一起没了。
 
-| 模块 | 功能 | 底座（非自研） |
+单点工具各自都很好，问题是没人把这条链接起来。GG-Agent 做的就是编排这一层：下载用成熟引擎，解压调 7-Zip / UnRAR，实时翻译接 LunaTranslator，它负责认包、排顺序、记状态、把关，并在每个会动你文件的节点停下来让你确认。
+
+<p align="center"><img src="assets/pipeline.svg" alt="GG-Agent 核心链路：贴入链接、下载、智能解压、进游戏库、翻译、安全清理" width="100%"></p>
+
+## 界面
+
+<p align="center"><img src="docs/ui/agent-home.jpg" alt="GGA Agent 工作台首页：搜索游戏或交给 Agent，本地指令未接模型" width="100%"></p>
+
+<p align="center"><img src="docs/ui/01-library.jpg" alt="GG-Agent 游戏库页面" width="100%"></p>
+
+<sub>开发版真实界面截图（仓库 <code>docs/ui/</code>，含解压计划、清理确认、启动前体检、任务抽屉等更多页面）。Agent 工作区当前匹配本地指令、未接外部模型，界面里也如实标注。</sub>
+
+## 现在到底能用什么
+
+| 能力 | 状态 | 说明 |
 |---|---|---|
-| **M1 资源库+下载** | 资源搜索、多网盘转存/直链下载、链接健康检测 | aria2 + Playwright |
-| **M2 智能解压** | 魔数识别（不信任后缀）、嵌套解压、密码库匹配、日文文件名转码 | 7-Zip / unrar / GARbro 多级后端调度 |
-| **M3 AI 翻译** | 三路线：找现成中文 / AI完整翻译写回 / 游戏内实时翻译 | LunaTranslator + XUnity + Ollama + GoBlingChair |
-| **M4 数据修改** | 金币/HP/道具改写、存档编辑、修改模板库 | Cheat Engine 生态 + 自研存档解析 |
-| **M5 游戏库+清理** | 存储分析、四区目录管理、回收站软删除、卸载确认 | send2trash |
+| 直链下载 | ✅ 已可用 | Range 断点续传、SHA256 校验、真实字节进度（SSE 推送） |
+| 网盘下载（pan-engine） | ✅ 已可用* | 夸克全链路真机实测（识别、入队、续传、校验）；百度扫码登录+转存入队+下载启动已验证（免费档限速，大文件完整下载待补）；123 入队正常（受平台免费流量限制）；Mega 识别通过。*需自行配置外部引擎，见下 |
+| OpenList 渠道 | ✅ 已接入* | 经用户自装的 OpenList 实例枚举与下载（迅雷/UC/115 等驱动在 OpenList 侧登录，凭证不进 GG-Agent）；本地实例枚举/下载/完整性验过，各网盘真账号待逐个实测。*需配置 `GG_AGENT_OPENLIST_URL` + token |
+| 监控目录 | ✅ 已可用 | 手动下载落进 downloads 区后，完成判定（稳定计时+临时后缀黑名单）通过才发 SSE 提示，不会把没下完的文件当成品 |
+| 智能解压 | ✅ 已可用 | 魔数认格式不信后缀、嵌套包、分卷完整性与改名修复、CP932 日文文件名、图种/自解压/NSIS/裸分卷等形态识别、损坏包逐文件救援、路径穿越与符号链接拦截；可选 py7zr 进程内后端（密码不上命令行，是否进安装包未定） |
+| 解压密码库 | ✅ 已可用 | GUI 可添加/列表/显示/删除/可读性检查，自动试候选密码，密码只在内存里过手；内置字典已接线但仓库里没放内容。Windows DPAPI / Linux 系统钥匙串真机存取待验，没凭证后端时拒绝明文保存 |
+| 游戏库 | ✅ 已可用 | 四区目录、扫描登记、部署、存储分析、垃圾候选（只列不删）；启动前体检（只读：主程序挑选、PE 位数与导入表、引擎文件、存档、磁盘，真机项如实列为人工检查） |
+| 清理与卸载 | ✅ 已可用 | 计划 → 确认 → 执行，文件进隔离区可恢复（隔离区内部文件不进列表/清理面）；存档目录（savedata 等）在删除面内会直接拒绝 |
+| 前端工作台 | ✅ 已接线 | Agent 工作区（本地指令、入库预检→确认→部署→体检）、游戏库、获取、解压、翻译、存档、存储、设置接真实 API，不是静态页面；独立助手窗口已实现，macOS 第二个原生窗口未验证 |
+| MCP / AI Agent | ✅ 已可用 | stdio MCP server 六个工具；破坏性操作只有「出计划」和「执行已确认计划」两条路。`gg-agent mcp <root>` 直接启动 |
+| 汉化文案解析 | ✅ 已可用 | 粘贴分享文案，拆出网盘链接、提取码并按质量排序 |
+| 引擎检测 | ✅ 已可用 | Unity / RPG Maker / Kirikiri / Ren'Py 等，认不出就说认不出 |
+| LunaTranslator 翻译 | 🧪 实验中 | 配置已对齐上游真实 schema 并合并，真游戏出中文待 Windows 真机收口 |
+| Ollama 本地翻译 | 🧪 实验中 | 日文→中文真机跑通过，完整工作流还在接 |
+| 迅雷 / UC / 115 等网盘 | 🧪 待实测 | 经 OpenList 渠道接入（见上），驱动在 OpenList 侧；各网盘真账号登录与下载待逐个实测，不先把图标画上 |
+| 在线搜汉化资源 | 📋 规划中 | 还没有资源站数据源，API 如实返回 501，不假装有源 |
+| 存档与数据修改（M4） | 📋 规划中 | 只读解析与备份优先，写数据不会在没备份时上线 |
+| Windows / Linux 安装包 | 📋 规划中 | Linux PyInstaller 试打包跑通过，正式打包与签名还没做 |
 
-## 安全红线（产品信任基石）
+## 安全设计
 
-1. **软删除**：所有清理只进回收站，绝不真删；卸载本体/存档需用户显式二次确认
-2. **写前备份**：任何写游戏文件/存档必经「备份→写入→SHA256校验→失败回滚」四步
-3. **凭证零上传**：网盘登录态/密码库本地 DPAPI 加密，绝不入库、绝不上传
-4. **红线进 CI**：safety-scan 强制扫描，写了真删代码的 PR 直接红，合不进去
-5. **版权边界**：工具不分发游戏本体；资源库只存元数据
+这是个会动你几十上百 G 文件的工具，安全不是附加项：
 
-## 技术栈
+- **零真删。** 清理和卸载只把文件移进隔离区，可恢复；CI 里的 safety-scan 会拦下写了真删代码的 PR。
+- **先计划，后确认。** 破坏性操作先生成明示范围的计划，计划存在服务端、绑定哈希，确认 token 本地生成且只能用一次。计划被改过、token 重放、存档还在删除面里，一律拒绝执行。
+- **凭证只留在本机。** 网盘登录态和密码库本地加密存储，不入库、不上传；解压密码不进日志、任务记录或错误消息，测试里专门断言过。UnRAR 的密码走 stdin；Windows 版 7-Zip 因控制台 API 限制只能走命令行，这个限制和缓解措施都写在代码和变更日志里，没藏着。
+- **解压先验清单。** 路径穿越、绝对路径、符号链接逃逸、解压炸弹式的层数与体积，都会在真正写文件之前拦下。
+- **AI 也绕不过确认门。** MCP 暴露给 Agent 的清理能力只有出计划和执行已确认计划，没有直接删的通道。
 
-- **GUI**：Tauri 2（Rust shell + React/TypeScript/Tailwind 前端，体积小内存低）
-- **后端**：Python 3.12+（uv 管理；Agent 编排 + 模块适配 + MCP server）
-- **性能热点**：Rust（PyO3 扩展，仅在 profiling 证明瓶颈时按需引入）
-- **存储**：SQLite（资源库/密码库/游戏库/操作日志）
-- **Agent 接口**：MCP server（任何 AI Agent 可直接操作 GG-Agent 全部能力）
+## 快速开始
 
-详见 [技术架构文档](docs/architecture.md) 与 [语言选型 ADR](docs/adr/0001-language-selection.md)。
-
-## 开发状态
-
-🚧 **MVP 开发中**（v0.1.0-dev）
-
-- [x] 技术架构与选型确认
-- [x] 开源参考项目调研（每模块可复用底座）
-- [x] Day 1 脚手架（Python 包 + SQLite schema v1 + CLI + safety-scan + CI + Tauri2 前端与 Rust shell）
-- [ ] M2 解压闭环（Day 5 里程碑）
-- [ ] M1 下载 + Agent + MCP（Day 9 里程碑）
-- [ ] M3 翻译闭环（Day 12 里程碑）
-- [ ] v0.1.0 发版（Day 15 里程碑）
-
-详见 [开发日程](docs/dev-schedule.md) · [开源参考项目清单](docs/reference-projects.md) · [Git 工作流规范](docs/git-workflow.md)
-
-## 文档
-
-| 文档 | 内容 |
-|---|---|
-| [docs/architecture.md](docs/architecture.md) | 技术架构：模块设计/技术选型/数据模型/阶段规划 |
-| [docs/reference-projects.md](docs/reference-projects.md) | 各模块开源参考项目 + 许可证合规策略 |
-| [docs/dev-schedule.md](docs/dev-schedule.md) | MVP 15 天按天日程 + KPI 度量 |
-| [docs/git-workflow.md](docs/git-workflow.md) | 分支/commit/SemVer/PR/CI-CD/治理规范 |
-| [docs/sidecar-api.md](docs/sidecar-api.md) | 侧车业务 API、GUI 接线、开发模式与未接部分 |
-| [docs/adr/](docs/adr/) | 架构决策记录 |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | 贡献指南 |
-
-## 快速开始（开发预览，安装包后置）
+需要 Python 3.12+、[uv](https://docs.astral.sh/uv/)、Node.js，以及系统里的 7-Zip 和 UnRAR（解压真包用）。下面的命令都在 Linux 上实跑过，Windows 只有环境变量的写法不同。
 
 ```bash
-# 克隆
 git clone https://github.com/sucipnoto5-bit/gg-agent.git
 cd gg-agent
-
-# Python 后端（uv 管理）
-uv sync
-uv run pytest                    # 测试绿灯
-uv run gg-agent --help          # CLI 模式（db init / db selftest）
-
-# GUI 开发模式（纯浏览器 + 侧车，不需要 Rust）
-GG_AGENT_WORKSPACE=~/GG-Agent GG_AGENT_PORT=8765 GG_AGENT_TOKEN=<自己定一个> \
-  uv run python -m gg_agent.server     # 终端 1：侧车
-cd frontend && npm ci && npm run dev   # 终端 2：http://127.0.0.1:1420，页面里填 token
-# Tauri 桌面版：Rust shell 会自己 spawn 侧车，但还没在 Windows 真机跑过，
-# 见 docs/sidecar-api.md 的 Tauri 一节
+uv sync --group dev
+uv run pytest tests/ -q        # 真实工具在 PATH 时，加密/分卷/CP932 真包用例都会真跑
 ```
+
+跑起工作台（开发模式，浏览器 + 本地侧车）：
+
+```bash
+# 终端 1：Python 侧车。工作区第一次跑会自动建 downloads/extracted/games/backups 四区
+GG_AGENT_WORKSPACE=~/GG-Agent GG_AGENT_PORT=8765 GG_AGENT_TOKEN=自己定一个 \
+  uv run python -m gg_agent.server
+
+# 终端 2：前端
+cd frontend && npm ci && npm run dev
+```
+
+打开 http://127.0.0.1:1420 ，填上刚才定的 token 就能用。Windows PowerShell 里环境变量要逐条设，例如 `$env:GG_AGENT_PORT="8765"`。端点、安全形状和还没接的东西，[docs/sidecar-api.md](docs/sidecar-api.md) 写得很细。
+
+网盘下载是可选外挂：配置 `GG_AGENT_PAN_ENGINE` 指向你自己的 pan-engine 进程（见 [渠道规划](docs/channel-roadmap.md)）才会启用；或配置 `GG_AGENT_OPENLIST_URL` + `GG_AGENT_OPENLIST_TOKEN` 连你自装的 [OpenList](https://github.com/OpenListTeam/OpenList) 实例。都没配置时网盘链接会明确报错，不会假装入队。Tauri 桌面壳在 macOS 上跑通过调试包（spawn 侧车、读端口/token、退出收子进程），Windows 真机窗口启动还在收口；开发模式（浏览器 + 侧车）不需要 Rust。
+
+## 给 AI Agent 用（MCP）
+
+GG-Agent 自带 stdio MCP server，Claude Code、Codex 或你自己的 Agent 都能把它当工具箱：识别资源文案、下载、解压、部署进游戏库，以及出清理计划。确认永远留在人这边——Agent 拿不到本地生成的确认 token，就执行不了任何破坏性操作。
+
+```bash
+uv run gg-agent mcp ~/GG-Agent
+```
+
+工具清单和协议细节见 [docs/interfaces.md](docs/interfaces.md)。
+
+## 架构
+
+```mermaid
+flowchart LR
+    GUI["React 前端工作台"] -->|"HTTP + SSE（127.0.0.1 + token）"| Sidecar["Python 侧车 gg_agent.server"]
+    Tauri["Tauri 2 桌面壳（Rust）"] -->|"spawn + 读端口/token"| Sidecar
+    Agent["MCP 客户端（AI Agent）"] -->|"stdio"| Registry["工具注册表（确认门）"]
+    Sidecar --> Registry
+    Registry --> M1["M1 下载<br/>直链 / pan-engine / OpenList / 监控目录"]
+    Registry --> M2["M2 解压<br/>7-Zip / UnRAR / py7zr"]
+    Registry --> M3["M3 翻译<br/>LunaTranslator / Ollama"]
+    Registry --> M5["M5 游戏库与清理<br/>四区 / 隔离区 / 启动前体检"]
+    M1 --> Core["core.safety 护栏 + SQLite"]
+    M2 --> Core
+    M3 --> Core
+    M5 --> Core
+```
+
+原则只有一条：**编排，不造轮子。** 成熟工具一律外部进程调用或只连本地实例，GPL/AGPL 组件不链接、不打包；GG-Agent 自己只写调度、适配、安全门和状态管理。细节见 [docs/architecture.md](docs/architecture.md)、[侧车 API](docs/sidecar-api.md)、[平台矩阵](docs/platform-matrix.md) 和 [架构决策记录](docs/adr/)。
+
+## 路线图
+
+已落地（v0.1.0 开发版）：直链与夸克下载、OpenList 渠道、监控目录、智能解压与密码库 GUI、游戏库与隔离区清理、启动前体检、前端工作台与 Agent 入库流程、MCP 六工具。变更细节见 [CHANGELOG.md](CHANGELOG.md)。
+
+还没收口的，按依赖排：
+
+1. **Windows 真机验收** —— Tauri 窗口完整启动、DPAPI 凭证存取、MSI/杀毒/盘类型、长路径等真机项（CI 绿不等于真机过）；
+2. **Luna 真游戏** —— LunaTranslator 在真游戏里出中文，含 HOOK 信号验证；
+3. **打包发版** —— 侧车 PyInstaller + Tauri 安装包、外部工具引导下载与哈希校验、py7zr 是否进安装包的决定，之后才打正式 tag；
+4. **补齐入口** —— 在线搜汉化数据源、存档只读解析与备份（M4 写数据不会在没备份时上线）、内置密码字典内容、CI 双平台矩阵（现在只有 windows-latest）。
+
+顺序可能变，原则不变：没在真机和真实样本上验过的，不写进「已可用」。
+
+## 常见问题
+
+**GG-Agent 会分发游戏本体吗？**
+不会。它是本地管理工具，不内置、不托管任何游戏或汉化资源，在线搜索目前甚至没有数据源。你贴什么链接、下什么文件，由你决定，也请确保自己对这些资源拥有合法权利。
+
+**要钱吗？要注册账号吗？**
+不要。MIT 开源，跑在你自己机器上，没有我们的服务器。网盘和 Ollama 用的是你自己的账号与本地模型。
+
+**支持哪些网盘？**
+直链下载开箱可用。经你自己配置的 pan-engine：夸克全链路真机实测通过，百度扫码+转存+下载启动已验证（免费档限速），123 入队正常，Mega 识别通过。迅雷、UC、115 经你自装的 OpenList 实例接入，驱动登录在 OpenList 侧，各网盘真账号待逐个实测。
+
+**我的解压密码和网盘登录态安全吗？**
+它们只存在本机，本地加密，不进 Git、不进日志、不上传。解压密码连任务记录和错误消息都不进。唯一已知限制是 Windows 版 7-Zip 的密码只能走命令行（进程短生命周期、日志脱敏），这点我们写在明处。
+
+**它会不会误删我的存档？**
+设计目标就是让这件事做不到：清理只进隔离区，卸载计划里存档清单绑进哈希，存档还在删除范围内时执行会被直接拒绝，AI Agent 也没有绕过确认的通道。
+
+**和直接用 LunaTranslator 有什么区别？**
+LunaTranslator 是很好的实时翻译工具，GG-Agent 不替代它，而是补它前后的部分：把游戏下回来、解开、进库、认出引擎，再把对好的配置递给 Luna。
+
+## 贡献与致谢
+
+欢迎 issue 和 PR，样本求助只收元数据（格式、结构、报错），不要附游戏本体。动手前请读 [CONTRIBUTING.md](CONTRIBUTING.md)、[Git 工作流](docs/git-workflow.md) 和 [SECURITY.md](SECURITY.md)；这个仓库由多个 Agent 与人协作开发，安全红线和「没验过不许说验过」是硬规矩。
+
+站在这些项目肩膀上（许可证以各上游仓库为准，GG-Agent 只做外部进程调用或连本地实例，不链接、不打包 GPL/AGPL 组件）：
+
+- [LunaTranslator](https://github.com/HIllya51/LunaTranslator)（GPLv3）· [7-Zip](https://www.7-zip.org/)（LGPL）· UnRAR（免费分发，源码受限）· [py7zr](https://github.com/miurahr/py7zr)（LGPL-2.1，可选后端）
+- pan-engine（GPL-3.0，外部进程 JSON 协议）· [OpenList](https://github.com/OpenListTeam/OpenList)（AGPL-3.0，用户自装、只连本地实例）· [Ollama](https://ollama.com/)（MIT）
+- [Tauri](https://tauri.app/)（MIT/Apache-2.0）· React / Vite 等前端工具链
+
+完整调研与许可证合规策略见 [docs/reference-projects.md](docs/reference-projects.md) 和 [渠道规划](docs/channel-roadmap.md)。
 
 ## 许可证
 
-主体许可证待定（建议 MIT 或 Apache-2.0）。第三方组件许可证合规策略见 [reference-projects.md](docs/reference-projects.md#许可证合规提醒)。
-
-**GPL/AGPL 组件一律外部进程调用，不链接，不传染。**
-
-## 致谢
-
-站在这些优秀开源项目肩膀上（详见参考项目清单）：
-LunaTranslator · XUnity.AutoTranslator · 7-Zip · aria2 · GARbro · GoBlingChair · ATT · GameStringer · Ollama · Cheat Engine · ziplark · send2trash
-
-## 联系
-
-- Issue：GitHub Issues（bug/功能建议/样本求助——只收元数据不收本体）
-- 安全漏洞：私下披露（见 SECURITY.md）
-- 贡献：请先读 [CONTRIBUTING.md](CONTRIBUTING.md)
+[MIT](LICENSE)。第三方工具各自遵循自己的许可证，GPL/AGPL 组件一律外部进程调用，不链接、不打包。
 
 ---
 
-<sub>本项目是工具，不分发游戏本体。用户需自行确保对所用资源拥有合法权利。</sub>
+<sub>关键词：galgame 管理器 · 视觉小说 · 日文游戏汉化 · 智能解压 · 解压密码库 · 分卷加密包 · 网盘下载 · 夸克网盘 · 游戏库管理 · LunaTranslator · Ollama 本地翻译 · MCP · AI Agent · visual novel manager · galgame translator · game library</sub>
