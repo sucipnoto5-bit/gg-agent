@@ -338,6 +338,14 @@ class SevenZipBackend:
         return self._run(args).returncode == 0
 
 
+def _decode_console(data: bytes) -> str:
+    """解 UnRAR 的控制台输出：先 UTF-8，中文 Windows 的 GBK 解不动再退。"""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode("gbk", errors="replace")
+
+
 class UnrarBackend:
     """unrar 外部进程（RAR5 加密/分卷）。Linux 已用官方 UnRAR 7.30 真包验过。"""
 
@@ -353,16 +361,37 @@ class UnrarBackend:
         return bool(self.exe)
 
     def comment(self, archive) -> str | None:
-        """包注释。资源站爱把密码写这儿。"""
+        """包注释。资源站爱把密码写这儿。
+
+        Windows UnRAR 的输出跟系统区域走：中文系统上是 GBK 编码的
+        "压缩文件注释:"，不是英文 "Archive comment:"，所以两种标记都
+        要认；编码先按 UTF-8 解，解不动退 GBK。
+        """
+        if not self.exe:
+            return None
         try:
-            r = self._run(["l", str(archive)])
+            r = subprocess.run(
+                [self.exe, "l", str(archive)],
+                capture_output=True,
+                timeout=600,
+                check=False,
+                stdin=subprocess.DEVNULL,
+            )
         except Exception:
             return None
-        head, sep, rest = r.stdout.partition("Archive comment:")
-        if not sep:
-            return None
-        text = rest.split("\nArchive:")[0].strip()
-        return text or None
+        for enc in ("utf-8", "gbk"):
+            try:
+                text = r.stdout.decode(enc)
+            except UnicodeDecodeError:
+                continue
+            for head, tail in (
+                ("Archive comment:", "\nArchive:"),
+                ("压缩文件注释:", "\n压缩文件:"),
+            ):
+                _, sep, rest = text.partition(head)
+                if sep:
+                    return rest.split(tail)[0].strip() or None
+        return None
 
     def read_entry(self, archive, name: str, limit: int, det=None) -> bytes | None:
         if not self.exe:
@@ -380,19 +409,21 @@ class UnrarBackend:
         if not self.exe:
             raise BackendUnavailable("unrar 未安装")
         # 密码不进命令行：不带 -p 时 unrar 遇加密包会在 stdin 等输入，喂入即可
-        return subprocess.run(
-            # unrar 没等价的控制台字符集开关（实测 -sccUTF-8 直接 Unknown option），
-            # Windows 上日文清单名可能花；解压落盘名不受影响，清单仅供展示/校验大小。
+        r = subprocess.run(
             [self.exe, *args],
             capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
             timeout=600,
             check=False,
-            input=stdin_text,
+            input=stdin_text.encode() if stdin_text is not None else None,
             stdin=None if stdin_text is not None else subprocess.DEVNULL,
         )
+        # Windows UnRAR 的输出跟系统区域走：中文系统是 GBK，Linux 是
+        # UTF-8。先按 UTF-8 解，解不动退 GBK——键名、文件名、错误短语
+        # 都要能读，否则清单解析和密码检测全瞎（实测 utf-8/replace 全变
+        # 乱码，诊断和救援跟着失效）。
+        r.stdout = _decode_console(r.stdout)
+        r.stderr = _decode_console(r.stderr)
+        return r
 
     def list(self, archive, password=None, det=None):
         r = self._run(["lt", str(archive)], stdin_text=f"{password}\n" if password else None)
@@ -400,7 +431,8 @@ class UnrarBackend:
             # rc=3 是 CRC 错误，不是密码。旧代码把 3 和 11 一起归成
             # 密码错误，损坏的包于是永远在要密码（UnRAR 7.30 实测：
             # 3=CRC、6=缺卷、12=密码提示读不到中止）
-            if "password" in (r.stdout + r.stderr).lower():
+            text = r.stdout + r.stderr
+            if "password" in text.lower() or "密码错误" in text or "需要密码" in text:
                 raise PasswordRequired("unrar: 密码错误或缺失")
             raise BackendUnavailable(
                 f"unrar list 失败 rc={r.returncode}: {(r.stderr or r.stdout)[-200:]}"
@@ -413,23 +445,30 @@ class UnrarBackend:
 
     @staticmethod
     def _parse_list(stdout: str) -> list[Entry]:
+        # Windows 中文版的键名是「名称/类型/大小」，Linux/英文版是 Name/Type/Size
+        field = {
+            "Name": "Name", "名称": "Name",
+            "Type": "Type", "类型": "Type",
+            "Size": "Size", "大小": "Size",
+        }
         out, cur = [], {}
         for line in stdout.splitlines():
             line = line.strip()
-            for key in ("Name", "Type", "Size"):
+            for key in ("Name", "Type", "Size", "名称", "类型", "大小"):
                 if line.startswith(key + ":"):
-                    if key == "Name" and cur.get("Name"):
+                    if field[key] == "Name" and cur.get("Name"):
                         out.append(cur)
                         cur = {}
-                    cur[key] = line[len(key) + 1 :].strip()
+                    cur[field[key]] = line[len(key) + 1 :].strip()
         if cur.get("Name"):
             out.append(cur)
         return [
             Entry(
                 c["Name"],
                 int(c.get("Size") or 0),
-                is_link="link" in c.get("Type", "").lower(),
-                is_dir=c.get("Type") == "Directory",
+                is_link="link" in c.get("Type", "").lower()
+                or "链接" in c.get("Type", ""),
+                is_dir=c.get("Type", "") in ("Directory", "目录"),
             )
             for c in out
         ]
@@ -441,9 +480,10 @@ class UnrarBackend:
             stdin_text=f"{password}\n" if password else None,
         )
         if r.returncode != 0:
-            if "password" in (r.stdout + r.stderr).lower():
+            text = r.stdout + r.stderr
+            if "password" in text.lower() or "密码错误" in text or "需要密码" in text:
                 raise PasswordRequired("unrar: 密码错误或缺失")
-            tail = (r.stdout + r.stderr).strip().splitlines()
+            tail = text.strip().splitlines()
             raise BackendUnavailable(
                 f"unrar extract 失败 rc={r.returncode}: {' / '.join(tail[-3:])}"
             )
@@ -457,9 +497,12 @@ class UnrarBackend:
             stdin_text=f"{password}\n" if password else None,
         )
         text = r.stdout + r.stderr
+        # 错误行的措辞跟系统区域走：英文 checksum error，中文 校验和错误/数据错误
         errored = {
             m.group(1).strip(): "checksum error"
-            for m in re.finditer(r"(?m)^(.+?)\s+- checksum error", text)
+            for m in re.finditer(
+                r"(?m)^(.+?)\s+- (?:checksum error|校验和错误|数据错误|CRC failed)", text
+            )
         }
         return errored, text[-2000:]
 
