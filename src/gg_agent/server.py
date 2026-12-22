@@ -51,7 +51,12 @@ from gg_agent.core import db
 from gg_agent.core.crypto import CryptoUnavailable, default_crypto
 from gg_agent.core.safety import SafetyError
 from gg_agent.m1_downloader.driver import USER_NOTICE, TaskQueue
-from gg_agent.m1_downloader.fallback import direct_download, health_check, safe_filename
+from gg_agent.m1_downloader.fallback import (
+    DirectoryWatcher,
+    direct_download,
+    health_check,
+    safe_filename,
+)
 from gg_agent.m1_downloader.openlist_client import OpenListError
 from gg_agent.m2_extractor import diagnose as extract_diag
 from gg_agent.m2_extractor.nested import check_volumes
@@ -144,6 +149,8 @@ class SidecarApp:
         crypto=None,
         builtin_path: str | Path | None = None,
         openlist_client=None,
+        watch_stable_seconds: float = 10.0,
+        watch_interval: float = 2.0,
     ):
         workspace.root = workspace.root.resolve()  # DB 路径与四区校验要同一个基准
         workspace.db_path = workspace.root / "gg_agent.db"
@@ -177,6 +184,50 @@ class SidecarApp:
         self._uninstall_plans: dict[str, dict] = {}
         self._lock = threading.Lock()
         self._destructive = threading.Lock()
+        # 监控目录（issue #37）：downloads 区手动落稳的新包发 SSE 提示，
+        # 不自动解压——用户在 GUI 点头才动。构造时建基线，启动前已有的
+        # 旧包不重报。线程由 make_server 起停；直构 SidecarApp 的测试
+        # 不起线程，可手动 poll_watch()。
+        self._watcher = DirectoryWatcher(
+            workspace.root / "downloads", stable_seconds=watch_stable_seconds
+        )
+        self._watch_interval = watch_interval
+        self._watch_stop = threading.Event()
+        self._watch_thread: threading.Thread | None = None
+
+    # -- 监控目录 ----------------------------------------------------------
+    def poll_watch(self, now: float | None = None) -> list[dict]:
+        """轮询一次 downloads 区，新落稳的包广播 SSE 并返回事件列表。"""
+        events = []
+        for p in self._watcher.poll(now=now):
+            rel = self.rel(p)
+            if rel is None:
+                continue
+            size = 0
+            with contextlib.suppress(OSError):
+                size = p.stat().st_size
+            event = {"path": rel, "name": p.name, "size": size}
+            events.append(event)
+            publish_event("watch", event)
+        return events
+
+    def start_watcher(self) -> None:
+        if self._watch_thread is not None:
+            return
+
+        def loop() -> None:
+            while not self._watch_stop.wait(self._watch_interval):
+                with contextlib.suppress(Exception):
+                    self.poll_watch()
+
+        self._watch_thread = threading.Thread(target=loop, daemon=True, name="gg-watch")
+        self._watch_thread.start()
+
+    def stop_watcher(self) -> None:
+        self._watch_stop.set()
+        if self._watch_thread is not None:
+            self._watch_thread.join(timeout=5)
+            self._watch_thread = None
 
     # -- 路径：四区相对路径是 API 唯一认的路径形状 --------------------------
     def rel(self, path: str | Path) -> str | None:
@@ -463,6 +514,11 @@ class SidecarApp:
                 "localization_search": {
                     "configured": False,
                     "detail": "没有资源站 fetch 源；文案解析与质量排序可用，在线搜索不假装有",
+                },
+                "watch_downloads": {
+                    "configured": True,
+                    "detail": "监控 downloads 区顶层：新包落稳后 SSE 提示，不自动解压；"
+                    "启动前已有文件不重报",
                 },
                 "openlist": {
                     "configured": self.openlist is not None,
@@ -1183,6 +1239,8 @@ def make_server(
     crypto=None,
     builtin_path: str | Path | None = None,
     openlist_client=None,
+    watch_stable_seconds: float = 10.0,
+    watch_interval: float = 2.0,
 ) -> tuple[ThreadingHTTPServer, str]:
     """建服务，返回 (server, token)。port=0 随机端口，避免冲突。
 
@@ -1205,6 +1263,8 @@ def make_server(
             openlist_client=openlist_client
             if openlist_client is not None
             else _openlist_client_from_env(),
+            watch_stable_seconds=watch_stable_seconds,
+            watch_interval=watch_interval,
         )
 
     class Handler(BaseHTTPRequestHandler):
@@ -1390,6 +1450,15 @@ def make_server(
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.daemon_threads = True  # SSE 长连接不能拖住进程退出
     server.app = app  # 测试/启动方查状态用
+    if app is not None:
+        app.start_watcher()
+        _close = server.server_close
+
+        def server_close() -> None:
+            app.stop_watcher()
+            _close()
+
+        server.server_close = server_close  # type: ignore[method-assign]
     return server, token
 
 
