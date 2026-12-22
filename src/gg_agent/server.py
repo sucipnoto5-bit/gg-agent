@@ -222,7 +222,6 @@ class SidecarApp:
         self._workspace_store.touch(workspace.root)
         self._switch_lock = threading.Lock()
         self._switching = False
-        self._jobs: dict[str, dict] = {}
         self._job_ctl: dict[str, dict] = {}
         self._cleanup_plans: dict[str, dict] = {}
         self._uninstall_plans: dict[str, dict] = {}
@@ -1030,7 +1029,7 @@ class SidecarApp:
             with self._lock:
                 running = [
                     {k: j[k] for k in ("id", "kind", "label", "status")}
-                    for j in self._jobs.values()
+                    for j in (ctl["job"] for ctl in self._job_ctl.values())
                     if j["status"] in ("queued", "running")
                 ]
                 if not running:
