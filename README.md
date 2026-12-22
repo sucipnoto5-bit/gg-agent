@@ -59,7 +59,7 @@
 | 游戏库 | ✅ 已可用 | 四区目录、扫描登记、部署、存储分析、垃圾候选（只列不删）；启动前体检（只读：主程序挑选、PE 位数与导入表、引擎文件、存档、磁盘，真机项如实列为人工检查） |
 | 清理与卸载 | ✅ 已可用 | 计划 → 确认 → 执行，文件进隔离区可恢复（隔离区内部文件不进列表/清理面）；存档目录（savedata 等）在删除面内会直接拒绝 |
 | 前端工作台 | ✅ 已接线 | Agent 工作区（本地指令、入库预检→确认→部署→体检）、游戏库、获取、解压、翻译、存档、存储、设置接真实 API，不是静态页面；独立助手窗口已实现，macOS 第二个原生窗口未验证 |
-| MCP / AI Agent | ✅ 已可用* | stdio MCP server 六个工具；破坏性操作只有「出计划」和「执行已确认计划」两条路。*CLI 入口还没接上 mcp 子命令，启动方式见下 |
+| MCP / AI Agent | ✅ 已可用 | stdio MCP server 六个工具；破坏性操作只有「出计划」和「执行已确认计划」两条路。`gg-agent mcp <root>` 直接启动 |
 | 汉化文案解析 | ✅ 已可用 | 粘贴分享文案，拆出网盘链接、提取码并按质量排序 |
 | 引擎检测 | ✅ 已可用 | Unity / RPG Maker / Kirikiri / Ren'Py 等，认不出就说认不出 |
 | LunaTranslator 翻译 | 🧪 实验中 | 配置已对齐上游真实 schema 并合并，真游戏出中文待 Windows 真机收口 |
@@ -110,11 +110,7 @@ cd frontend && npm ci && npm run dev
 GG-Agent 自带 stdio MCP server，Claude Code、Codex 或你自己的 Agent 都能把它当工具箱：识别资源文案、下载、解压、部署进游戏库，以及出清理计划。确认永远留在人这边——Agent 拿不到本地生成的确认 token，就执行不了任何破坏性操作。
 
 ```bash
-# 注意：gg-agent CLI 入口还没接上 mcp 子命令（注册表里有、main() 没挂），
-# 现在用下面这条等价命令启动，Linux 上实测 initialize + tools/list 正常：
-uv run python -c "from gg_agent.agent.mcp_server import serve; \
-from gg_agent.agent.tools import ToolRegistry, Workspace; \
-import os; serve(ToolRegistry(Workspace(os.path.expanduser('~/GG-Agent'))))"
+uv run gg-agent mcp ~/GG-Agent
 ```
 
 工具清单和协议细节见 [docs/interfaces.md](docs/interfaces.md)。
