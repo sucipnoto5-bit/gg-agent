@@ -2893,13 +2893,9 @@ def make_server(
 
 
 def main() -> int:
-    # 启动握手行（GG_AGENT_PORT/WORKSPACE/SOURCE/TOKEN）是给父进程读的
-    # 协议，口径就是 utf-8（Tauri 壳也设 PYTHONIOENCODING=utf-8 并按
-    # utf-8 读行）。但裸跑侧车时没人设这个环境变量：Windows 非中文
-    # locale 下 stdout 是 cp1252，SOURCE 里带中文原因（config-invalid:
-    # …）或工作区路径带中文时 print 直接 UnicodeEncodeError，崩在
-    # TOKEN 行之前，父进程等不到握手（CI 实挂）。入口自己统一 utf-8，
-    # 编不出的字符替换而不是崩；与 CLI 入口 gg_agent.main 同口径。
+    # Windows 非中文控制台（cp1252 等）下，启动行里的中文路径/来源说明
+    # 会 UnicodeEncodeError 把侧车打崩（2026-12-22 CI 实测）；与 CLI
+    # 入口同口径统一 utf-8，编不出的字符替换而不是崩。
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
         if reconfigure is not None:
