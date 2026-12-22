@@ -85,6 +85,14 @@ from gg_agent.m5_library.library import junk_candidates, scan_library, storage_r
 from gg_agent.m5_library.prelaunch import prelaunch_check
 from gg_agent.m5_library.uninstall import UninstallGate, build_uninstall_plan
 from gg_agent.parent_watch import ParentPidWatcher, config_from_env, watch_stdin_eof
+from gg_agent.workspaces import (
+    RecentWorkspaces,
+    WorkspacePathError,
+    default_config_path,
+    path_warnings,
+    resolve_startup_workspace,
+    validate_workspace_path,
+)
 
 ZONES = ("downloads", "extracted", "games", "backups")
 PLAN_TTL_SECONDS = 1800
@@ -164,6 +172,8 @@ class SidecarApp:
         watch_stable_seconds: float = 10.0,
         watch_interval: float = 2.0,
         quarantine_token_ttl_seconds: float = QUARANTINE_TOKEN_TTL_SECONDS,
+        workspace_config: str | Path | None = None,
+        workspace_source: str = "explicit",
     ):
         workspace.root = workspace.root.resolve()  # DB 路径与四区校验要同一个基准
         workspace.db_path = workspace.root / "gg_agent.db"
@@ -192,6 +202,14 @@ class SidecarApp:
             self._builtin_error = str(e)
         self._pan = None
         self.openlist = openlist_client
+        # 多工作区（issue #60）：最近列表落本机配置；workspace_config
+        # 不给就纯内存（测试/嵌入），生产入口 main() 传默认配置路径。
+        # 启动即 touch 当前工作区：Tauri 壳下次启动读 last 恢复它。
+        self._workspace_store = RecentWorkspaces(workspace_config)
+        self._workspace_source = workspace_source
+        self._workspace_store.touch(workspace.root)
+        self._switch_lock = threading.Lock()
+        self._switching = False
         self._jobs: dict[str, dict] = {}
         self._cleanup_plans: dict[str, dict] = {}
         self._uninstall_plans: dict[str, dict] = {}
@@ -206,6 +224,7 @@ class SidecarApp:
         # 不自动解压——用户在 GUI 点头才动。构造时建基线，启动前已有的
         # 旧包不重报。线程由 make_server 起停；直构 SidecarApp 的测试
         # 不起线程，可手动 poll_watch()。
+        self._watch_stable_seconds = watch_stable_seconds
         self._watcher = DirectoryWatcher(
             workspace.root / "downloads", stable_seconds=watch_stable_seconds
         )
@@ -232,6 +251,7 @@ class SidecarApp:
     def start_watcher(self) -> None:
         if self._watch_thread is not None:
             return
+        self._watch_stop.clear()  # 切换工作区要停旧 watcher 再起新的
 
         def loop() -> None:
             while not self._watch_stop.wait(self._watch_interval):
@@ -295,6 +315,12 @@ class SidecarApp:
 
     # -- 任务表 -------------------------------------------------------------
     def _new_job(self, kind: str, label: str) -> dict:
+        with self._lock:
+            switching = self._switching
+        if switching:
+            # 切换窗口里新任务的路径基准说不清属于哪个工作区，直接拒，
+            # GUI 收到 workspace 事件刷新后重提（issue #60）。
+            raise ApiError(409, "workspace_switching", "正在切换工作区，稍后再提交任务")
         job = {
             "id": uuid.uuid4().hex[:12],
             "kind": kind,
@@ -574,6 +600,162 @@ class SidecarApp:
                     }
                 )
         return out
+
+    # -- 多工作区（issue #60） ---------------------------------------------
+    def _recent_payload(self) -> list[dict]:
+        current = str(self.ws.root)
+        out = []
+        for item in self._workspace_store.recent():
+            path = item["path"]
+            out.append(
+                {
+                    "path": path,
+                    "name": Path(path).name or path,
+                    "last_opened_at": item["last_opened_at"],
+                    "exists": Path(path).is_dir(),
+                    "is_current": os.path.normcase(path) == os.path.normcase(current),
+                    "warnings": path_warnings(path),
+                }
+            )
+        if not any(i["is_current"] for i in out):
+            out.insert(
+                0,
+                {
+                    "path": current,
+                    "name": self.ws.root.name or current,
+                    "last_opened_at": None,
+                    "exists": True,
+                    "is_current": True,
+                    "warnings": path_warnings(current),
+                },
+            )
+        return out
+
+    def workspaces(self) -> dict:
+        """当前工作区 + 最近打开列表。已不存在的条目不悄悄删，
+        exists=false 如实标出来，GUI 灰掉即可。"""
+        return {
+            "current": str(self.ws.root),
+            "zones": list(ZONES),
+            "recent": self._recent_payload(),
+            "config_path": (
+                str(self._workspace_store.path) if self._workspace_store.path else None
+            ),
+            "persisted": self._workspace_store.persisted,
+            "config_error": self._workspace_store.load_error,
+            "source": self._workspace_source,
+            "warnings": path_warnings(self.ws.root),
+        }
+
+    def open_workspace(self, body: dict) -> dict:
+        """切换工作区。安全优先：有进行中任务默认拒绝并列明是哪些，
+        不擅自打断下载/解压（打断等于丢进度，issue 允许二选一，
+        这里选可验证的那条）。旧工作区的清理/卸载计划一律失效——
+        计划里钉的是旧四区路径，切换后执行等于动错目录。
+        """
+        raw = body.get("path") if body.get("path") is not None else body.get("workspace")
+        try:
+            root, warnings = validate_workspace_path(raw)
+        except WorkspacePathError as e:
+            raise ApiError(e.status, e.code, e.message, e.details) from e
+        previous = self.ws.root
+        if root == previous:
+            self._workspace_store.touch(root)
+            return {
+                **self.workspaces(),
+                "previous": str(previous),
+                "switched": False,
+                "warnings": warnings,
+                "invalidated_plans": {"cleanup": 0, "uninstall": 0},
+                "detail": "已经在这个工作区，没有切换",
+            }
+        with self._switch_lock:
+            with self._lock:
+                running = [
+                    {k: j[k] for k in ("id", "kind", "label", "status")}
+                    for j in self._jobs.values()
+                    if j["status"] in ("queued", "running")
+                ]
+                if not running:
+                    # 与 _new_job 的检查同一把锁：要么任务先入表被这里
+                    # 看见，要么它看见 _switching 被拒，没有中间态。
+                    self._switching = True
+            if running:
+                raise ApiError(
+                    409,
+                    "workspace_busy",
+                    "有任务正在进行，拒绝切换工作区（不打断它们）。"
+                    "等任务结束或先在任务列表里处理，再切换。",
+                    {
+                        "current": str(previous),
+                        "requested": str(root),
+                        "running_jobs": running,
+                    },
+                )
+            if not self._destructive.acquire(blocking=False):
+                with self._lock:
+                    self._switching = False
+                raise ApiError(
+                    409,
+                    "workspace_busy",
+                    "有清理/卸载/部署正在执行，拒绝切换工作区，稍后再试",
+                    {"current": str(previous), "requested": str(root), "running_jobs": []},
+                )
+            try:
+                # 先把新四区和数据库建好再动 self：建失败时当前工作区
+                # 原封不动，不留半切换状态。
+                try:
+                    new_ws = Workspace(root)
+                    new_ws.root = root
+                    new_ws.db_path = root / "gg_agent.db"
+                    with db.connect(new_ws.db_path):
+                        pass
+                except (OSError, sqlite3.Error) as e:
+                    raise ApiError(
+                        422,
+                        "workspace_init_failed",
+                        f"新工作区初始化失败，仍停留在原工作区：{type(e).__name__}: {e}",
+                        {"current": str(previous), "requested": str(root)},
+                    ) from e
+                was_watching = self._watch_thread is not None
+                self.stop_watcher()
+                invalidated = {
+                    "cleanup": len(self._cleanup_plans),
+                    "uninstall": len(self._uninstall_plans),
+                }
+                self._cleanup_plans.clear()
+                self._uninstall_plans.clear()
+                self.ws = new_ws
+                self.reg = ToolRegistry(new_ws)
+                self._workspace_source = "switch"
+                self._watcher = DirectoryWatcher(
+                    root / "downloads", stable_seconds=self._watch_stable_seconds
+                )
+                if was_watching:
+                    self.start_watcher()
+            finally:
+                with self._lock:
+                    self._switching = False
+                self._destructive.release()
+        self._workspace_store.touch(root)
+        payload = {
+            **self.workspaces(),
+            "previous": str(previous),
+            "switched": True,
+            "warnings": warnings,
+            "invalidated_plans": invalidated,
+            "detail": "已切换工作区，四区已重新初始化；界面应整页刷新",
+        }
+        publish_event(
+            "workspace",
+            {
+                "workspace": str(root),
+                "previous": str(previous),
+                "zones": list(ZONES),
+                "warnings": warnings,
+            },
+        )
+        return payload
 
     # -- 游戏库 -------------------------------------------------------------
     def scan(self) -> list[dict]:
@@ -1092,6 +1274,11 @@ class SidecarApp:
         job = self._new_job("extract", archive.name)
 
         def work():
+            if not archive.is_relative_to(self.ws.root):
+                raise ApiError(
+                    409, "workspace_changed", "工作区已切换，这个解压任务属于旧工作区，未执行"
+                )
+
             def progress(evt: dict):
                 self._update_job(
                     job,
@@ -1186,6 +1373,11 @@ class SidecarApp:
         job = self._new_job("download", dest.name)
 
         def work():
+            if not dest.is_relative_to(self.ws.root):
+                raise ApiError(
+                    409, "workspace_changed", "工作区已切换，这个下载任务属于旧工作区，未执行"
+                )
+
             def transition(status, detail=""):
                 with db.connect(self.ws.db_path) as conn:
                     TaskQueue(conn).transition(task_id, status, detail)
@@ -1928,6 +2120,8 @@ def make_server(
     watch_stable_seconds: float = 10.0,
     watch_interval: float = 2.0,
     quarantine_token_ttl_seconds: float = QUARANTINE_TOKEN_TTL_SECONDS,
+    workspace_config: str | Path | None = None,
+    workspace_source: str = "explicit",
 ) -> tuple[ThreadingHTTPServer, str]:
     """建服务，返回 (server, token)。port=0 随机端口，避免冲突。
 
@@ -1953,6 +2147,12 @@ def make_server(
             watch_stable_seconds=watch_stable_seconds,
             watch_interval=watch_interval,
             quarantine_token_ttl_seconds=quarantine_token_ttl_seconds,
+            # 显式传配置路径才落盘；GG_AGENT_CONFIG 环境变量也算显式。
+            # 都不给就纯内存，测试不会写用户真实配置。
+            workspace_config=workspace_config
+            if workspace_config is not None
+            else (os.environ.get("GG_AGENT_CONFIG") or None),
+            workspace_source=workspace_source,
         )
 
     class Handler(BaseHTTPRequestHandler):
@@ -2079,6 +2279,8 @@ def make_server(
                     return self._send(200, app.password_delete(pwd_match.group(1)))
                 routes = {
                     ("GET", "/api/status"): lambda: (200, app.status()),
+                    ("GET", "/api/workspaces"): lambda: (200, app.workspaces()),
+                    ("POST", "/api/workspaces/open"): lambda: (200, app.open_workspace(body)),
                     ("GET", "/api/files"): lambda: (
                         200,
                         {"files": app.files((query.get("zone") or ["downloads"])[0])},
@@ -2210,13 +2412,27 @@ def main() -> int:
     except ValueError as e:
         print(f"gg-agent: {e}", file=sys.stderr, flush=True)
         return 2
-    workspace = os.environ.get("GG_AGENT_WORKSPACE")
-    if not workspace:
-        try:
-            workspace = str(Path.home() / "GG-Agent")
-        except RuntimeError:  # HOME/USERPROFILE 缺失（服务/受控环境真机复现过）
-            workspace = str(Path.cwd() / "GG-Agent")
-    server, token = make_server(port=int(os.environ.get("GG_AGENT_PORT", "0")), workspace=workspace)
+    # 工作区优先级（issue #60）：环境变量 > 本机配置里上次打开的 >
+    # ~/GG-Agent。Tauri 壳也读同一份配置经环境变量传进来，两条路
+    # 结果一致；直接跑侧车时靠这里恢复上次的。
+    store = RecentWorkspaces(default_config_path())
+    try:
+        default_root = Path.home() / "GG-Agent"
+    except RuntimeError:  # HOME/USERPROFILE 缺失（服务/受控环境真机复现过）
+        default_root = Path.cwd() / "GG-Agent"
+    workspace, source = resolve_startup_workspace(
+        env_workspace=os.environ.get("GG_AGENT_WORKSPACE"),
+        store=store,
+        default_root=default_root,
+    )
+    if source.startswith("config-invalid"):
+        print(f"gg-agent: 上次的工作区恢复不了（{source}），退回默认", file=sys.stderr, flush=True)
+    server, token = make_server(
+        port=int(os.environ.get("GG_AGENT_PORT", "0")),
+        workspace=workspace,
+        workspace_config=store.path,
+        workspace_source=source,
+    )
 
     stopping = threading.Event()
 
@@ -2258,7 +2474,8 @@ def main() -> int:
         )
 
     print(f"GG_AGENT_PORT={server.server_address[1]}", flush=True)
-    print(f"GG_AGENT_WORKSPACE={workspace}", flush=True)
+    print(f"GG_AGENT_WORKSPACE={server.app.ws.root}", flush=True)
+    print(f"GG_AGENT_WORKSPACE_SOURCE={source}", flush=True)
     if os.environ.get("GG_AGENT_EMIT_TOKEN") == "1":
         # 只给 Tauri 父进程的 stdout 管道读（它 spawn 我们、独占这根管道）。
         # 手动开发时别开这个开关，用 GG_AGENT_TOKEN 自己定一个。

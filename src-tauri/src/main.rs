@@ -11,7 +11,10 @@
 //   1. GG_AGENT_SIDECAR_EXE：打包后的侧车可执行文件（PyInstaller/externalBin 还没做）
 //   2. GG_AGENT_PYTHON 或 PATH 里的 python，跑 -m gg_agent.server；
 //      仓库开发时再给 GG_AGENT_SRC=<repo>/src，我们会拼进 PYTHONPATH
-// 工作区走 GG_AGENT_WORKSPACE，不给就用 Python 侧默认（~/GG-Agent）。
+// 工作区（issue #60）：GG_AGENT_WORKSPACE 环境变量优先；没给就读本机
+// 配置里上次打开的（与 Python 侧 gg_agent.workspaces 同一份文件、同
+// 口径），经 GG_AGENT_WORKSPACE 交给侧车；配置也没有就用 Python 侧
+// 默认（~/GG-Agent）。切换成功后侧车回写配置，下次启动自动恢复。
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
@@ -30,6 +33,62 @@ struct SidecarInfo {
 struct SidecarState {
     info: Result<SidecarInfo, String>,
     child: Mutex<Option<Child>>,
+}
+
+
+/// 本机工作区配置文件位置。必须与 Python 侧
+/// gg_agent.workspaces.default_config_path 镜像一致，改一处改两处：
+/// GG_AGENT_CONFIG 直接给文件路径；Windows %APPDATA%\gg-agent\；
+/// macOS ~/Library/Application Support/gg-agent/；
+/// Linux $XDG_CONFIG_HOME/gg-agent/（没设就 ~/.config/gg-agent/）。
+fn workspace_config_path() -> Option<std::path::PathBuf> {
+    if let Ok(p) = std::env::var("GG_AGENT_CONFIG") {
+        if !p.trim().is_empty() {
+            return Some(std::path::PathBuf::from(p.trim()));
+        }
+    }
+    let base = if cfg!(windows) {
+        match std::env::var("APPDATA") {
+            Ok(v) if !v.trim().is_empty() => std::path::PathBuf::from(v),
+            _ => std::path::PathBuf::from(std::env::var("USERPROFILE").ok()?)
+                .join("AppData")
+                .join("Roaming"),
+        }
+    } else if cfg!(target_os = "macos") {
+        std::path::PathBuf::from(std::env::var("HOME").ok()?)
+            .join("Library")
+            .join("Application Support")
+    } else {
+        match std::env::var("XDG_CONFIG_HOME") {
+            Ok(v) if !v.trim().is_empty() => std::path::PathBuf::from(v),
+            _ => std::path::PathBuf::from(std::env::var("HOME").ok()?).join(".config"),
+        }
+    };
+    Some(base.join("gg-agent").join("workspaces.json"))
+}
+
+/// 读配置里上次打开的工作区（last，退而 recent[0].path）。
+/// 文件不存在/坏了/目录已没了都返回 None 让侧车走默认——壳不替
+/// 用户猜，恢复失败的说明由侧车启动日志和 /api/workspaces 给。
+fn last_workspace() -> Option<String> {
+    let text = std::fs::read_to_string(workspace_config_path()?).ok()?;
+    let data: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let candidate = data
+        .get("last")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .or_else(|| {
+            data.get("recent")?
+                .get(0)?
+                .get("path")?
+                .as_str()
+                .map(str::to_string)
+        })?;
+    if std::path::Path::new(&candidate).is_dir() {
+        Some(candidate)
+    } else {
+        None
+    }
 }
 
 fn sidecar_command() -> Command {
@@ -59,6 +118,12 @@ fn sidecar_command() -> Command {
         c
     };
     // token 只经这根父子管道传，不进命令行（进程列表看得见）、不落盘。
+    // 环境变量已给工作区就不覆盖；没给才用配置里上次打开的。
+    if std::env::var_os("GG_AGENT_WORKSPACE").is_none() {
+        if let Some(ws) = last_workspace() {
+            cmd.env("GG_AGENT_WORKSPACE", ws);
+        }
+    }
     cmd.env("GG_AGENT_EMIT_TOKEN", "1")
         .env("PYTHONIOENCODING", "utf-8")
         // 父进程看门狗（issue #54）：告诉侧车壳的 PID，并让它盯 stdin
