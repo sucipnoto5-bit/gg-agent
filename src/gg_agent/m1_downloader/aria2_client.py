@@ -139,6 +139,14 @@ def download_torrent(
 
     local = Path(torrent)
     torrent_b64 = None
+    if torrent.startswith("magnet:"):
+        if "xt=urn:btih:" not in torrent:
+            raise Aria2Error("磁力链接缺少 xt=urn:btih: 哈希")
+    elif torrent.startswith(("http://", "https://")):
+        if not urllib.parse.urlparse(torrent).path.lower().endswith(".torrent"):
+            raise Aria2Error("远程种子 URL 必须以 .torrent 结尾")
+    elif not local.is_file():
+        raise Aria2Error(f"本地 .torrent 不存在：{torrent}")
     if not torrent.startswith("magnet:") and local.exists():
         torrent_b64 = base64.b64encode(local.read_bytes()).decode()
         torrent = ""  # 内容走 addTorrent，不再给 URL
@@ -147,11 +155,16 @@ def download_torrent(
     try:
         gid = _rpc_add(proc, port, secret, torrent, "", 0, bt=True, torrent_b64=torrent_b64)
         st = _wait_complete(proc, port, secret, gid, on_progress, timeout)
-        files = [
-            Path(f["path"])
-            for f in st.get("files", [])
-            if f.get("path") and Path(f["path"]).exists()
-        ]
+        root = dest_dir.resolve()
+        files = []
+        for f in st.get("files", []):
+            if not f.get("path"):
+                continue
+            fp = Path(f["path"]).resolve()
+            if root not in fp.parents and fp != root:
+                raise Aria2Error(f"种子文件落点越出下载区：{fp}")
+            if fp.exists():
+                files.append(fp)
         if not files:
             raise Aria2Error("aria2 报完成但产物缺失")
         return files
@@ -211,9 +224,7 @@ def _rpc_add(proc, port, secret, url, out, connections, bt=False, torrent_b64=No
                         port, secret, "aria2.addTorrent", [torrent_b64, {"seed-time": "0"}]
                     )
                 else:
-                    result = _rpc_call(
-                        port, secret, "aria2.addUri", [[url], {"seed-time": "0"}]
-                    )
+                    result = _rpc_call(port, secret, "aria2.addUri", [[url], {"seed-time": "0"}])
             else:
                 options = {
                     "out": out,
