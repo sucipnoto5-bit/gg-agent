@@ -1,7 +1,7 @@
 """密码库（D5）：匹配策略 + 自动试密码 + 用户库加密存储 + GUI 管理面。
 
-内置字典只接线不放内容：具体资源站密码要不要进公开仓库等 Sato 拍板
-（人工清单），所以 assets 占位为空，文件在就加载、不在就是空字典。
+内置字典在 assets/pwd_dict/builtin.json（通用池内容经 Sato 拍板落地，
+来源见该目录 README），文件在就加载、不在就是空字典。
 密码绝不进日志/op_log（红线7）。
 
 管理面的形状是刻意的：
@@ -16,10 +16,15 @@
 
 from __future__ import annotations
 
+import hashlib
+import ipaddress
 import json
 import os
 import re
 import sqlite3
+import time
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 from gg_agent.core.crypto import Crypto, CryptoUnavailable, default_crypto
@@ -153,21 +158,209 @@ class PasswordVault:
         return out
 
 
-def try_passwords(archive, candidates: list[str], test_fn) -> str | None:
-    """低成本逐个验证；无密码能开返回空串，全失败返回 None（报告用户）。"""
-    if test_fn(archive, None):
+def try_passwords(
+    archive,
+    candidates: list[str],
+    test_fn,
+    *,
+    test_none: bool = True,
+    deadline: float | None = None,
+) -> str | None:
+    """逐个验证；无密码能开返回空串，全失败返回 None（报告用户）。
+
+    验证成本看后端：zip 标准库只读首条目 1 字节，7z/rar 后端是全量
+    test，大字典逐个试可能很久——deadline（time.monotonic 时刻）给
+    调用方一个总预算，超了就停（单条验证本身的耗时不在预算内）。
+    test_none=False 供分级调用避免每级重复验无密码。
+    """
+    if test_none and test_fn(archive, None):
         return ""
     for pwd in candidates:
+        if deadline is not None and time.monotonic() >= deadline:
+            return None
         if test_fn(archive, pwd):
             return pwd
     return None
 
 
+def dictionary_candidates(dict_dirs: list[str | Path], limit: int = 20000) -> list[str]:
+    """本地字典文件里的密码：*.txt 一行一条，# 开头按注释跳过。
+
+    去重保序，条数上限挡住失控大字典；二进制限长逐行读——文本模式
+    迭代会先把整行读进内存，GB 级单行文件/symlink 能在上限生效前
+    撑爆内存，所以单行字节数也封顶、超长行整行丢弃后继续下一行。
+    只认 UTF-8：解不开的行（GBK 字典等）整行跳过，不拿乱码候选去
+    白烧 7z/rar 的全量 test；文件头 BOM 剥掉。带首尾空格或 # 开头
+    的密码进不了字典。目录不存在就是空列表。
+    """
+    if limit <= 0:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for d in dict_dirs:
+        root = Path(d)
+        if not root.is_dir():
+            continue
+        for txt in sorted(root.glob("*.txt")):
+            try:
+                fh = txt.open("rb")
+            except OSError:
+                continue
+            with fh:
+                first = True
+                while True:
+                    raw = fh.readline(4096)
+                    if not raw:
+                        break
+                    if len(raw) == 4096 and not raw.endswith(b"\n"):
+                        # 超长行：把这一行剩余部分吃掉再继续，不进候选
+                        while True:
+                            rest = fh.readline(65536)
+                            if not rest or rest.endswith(b"\n"):
+                                break
+                        first = False
+                        continue
+                    if first and raw.startswith(b"\xef\xbb\xbf"):
+                        raw = raw[3:]
+                    first = False
+                    try:
+                        line = raw.decode("utf-8").strip()
+                    except UnicodeDecodeError:
+                        continue
+                    if not line or len(line) > 1024 or line.startswith("#") or line in seen:
+                        continue
+                    seen.add(line)
+                    out.append(line)
+                    if len(out) >= limit:
+                        return out
+    return out
+
+
+def md5_fingerprint(path: str | Path, chunk: int = 1 << 20) -> str:
+    h = hashlib.md5()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(chunk), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+_SHARED_DB_MAX_BODY = 64 * 1024
+_SHARED_DB_MAX_ENDPOINTS = 8
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def _endpoint_url_ok(url: str) -> bool:
+    """端点 URL 只许 https（本机 http 供自建/测试）。file:// 等 scheme
+    会把本地文件读成候选密码，http 公网会让指纹与响应被中间人看/改，
+    内网地址则是 SSRF——配置被篡改或被诱导下载时这道门挡放大面：
+    https 也不许字面私网/链路本地/保留 IP（云元数据 169.254.169.254
+    在内），回环除外（自建端点）；带 userinfo 的 URL 一律拒，免得
+    凭据被塞进配置后随请求发出去。域名解析到内网（rebinding）这道
+    门挡不住，属已知残余风险，README 写明只配可信端点。"""
+    if any(c.isspace() or ord(c) < 0x20 for c in url):
+        return False
+    try:
+        u = urllib.parse.urlparse(url)
+        host = u.hostname
+        if u.username or u.password:
+            return False
+    except ValueError:
+        return False
+    if not host:
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None and not ip.is_loopback and not ip.is_global:
+        return False
+    if u.scheme == "https":
+        return True
+    if u.scheme == "http":
+        return host in _LOCAL_HOSTS or (ip is not None and ip.is_loopback)
+    return False
+
+
+class _CheckedRedirect(urllib.request.HTTPRedirectHandler):
+    """重定向目标过同一道 scheme 门，防公网端点 302 跳内网/本机。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _endpoint_url_ok(newurl):
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _valid_candidate(pwd: str) -> bool:
+    """共享库回的候选是不可信输入：限长、拒 NUL/换行（进子进程参数
+    会抛 ValueError 崩解压，进 unrar stdin 会串行）。"""
+    return bool(pwd) and len(pwd) <= 1024 and not any(c in pwd for c in "\x00\r\n")
+
+
+def shared_db_candidates(
+    path: str | Path, endpoints: list[str], timeout: float = 10.0
+) -> list[str]:
+    """共享密码库指纹查询：本地算 MD5，只发指纹，文件与文件名都不出网。
+
+    指纹是整个压缩包文件内容的 MD5——端点能反查这是哪个已知资源、
+    知道该 IP 此刻持有它，这是用户配端点时要知情的（README 写明）。
+    endpoints 每项是 URL 模板，必须含 {md5} 占位符；响应支持
+    {"password": "..."} 形态的 JSON，或整段纯文本。端点为空时不算
+    指纹、不读文件、零网络请求。失败一律静默跳过，绝不把网络错误
+    算成解压失败；响应大小与候选形状都设上限（见 _valid_candidate）。
+    """
+    # 先验模板再算指纹：端点全不合法时不读整个压缩包白算一遍 MD5，
+    # 文件读不了也静默回空——失败静默跳过包括本地这一步。
+    urls: list[str] = []
+    for tpl in endpoints:
+        if not isinstance(tpl, str) or "{md5}" not in tpl:
+            continue
+        try:
+            netloc = urllib.parse.urlparse(tpl).netloc
+        except ValueError:
+            continue
+        if "{md5}" in netloc:
+            continue  # 指纹进主机名会漏进 DNS 查询，且多半是配错/诱导
+        probe = tpl.replace("{md5}", "0" * 32)
+        if _endpoint_url_ok(probe) and tpl not in urls:
+            urls.append(tpl)
+        if len(urls) >= _SHARED_DB_MAX_ENDPOINTS:
+            break
+    if not urls:
+        return []
+    try:
+        fingerprint = md5_fingerprint(path)
+    except OSError:
+        return []
+    opener = urllib.request.build_opener(_CheckedRedirect())
+    out: list[str] = []
+    for tpl in urls:
+        url = tpl.replace("{md5}", fingerprint)
+        try:
+            req = urllib.request.Request(url)
+            with opener.open(req, timeout=timeout) as resp:
+                raw = resp.read(_SHARED_DB_MAX_BODY + 1)
+            if len(raw) > _SHARED_DB_MAX_BODY:
+                continue
+            body = raw.decode("utf-8", errors="replace")
+        except Exception:
+            continue
+        pwd = ""
+        try:
+            data = json.loads(body)
+            if isinstance(data, dict) and isinstance(data.get("password"), str):
+                pwd = data["password"]
+        except (json.JSONDecodeError, ValueError):
+            pwd = body.strip()
+        if _valid_candidate(pwd) and pwd.lower() not in ("no", "null", "none") and pwd not in out:
+            out.append(pwd)
+    return out
+
+
 def default_builtin_path() -> Path:
     """内置字典在哪：环境变量优先，其次仓库 assets，其次包内 assets。
 
-    现在仓库里只有 assets/pwd_dict/README.md，builtin.json 不存在，
-    所以默认就是空字典。打包（PyInstaller/Tauri externalBin）真要带
+    仓库 assets/pwd_dict/builtin.json 带通用池首批内容（来源见该目录
+    README）；文件被删/改坏则按空字典跑。打包（PyInstaller/Tauri externalBin）真要带
     字典时，要么把文件放进包内 assets，要么由启动方设
     GG_AGENT_BUILTIN_PWD_DICT 指过去——wheel 本身不含仓库 assets，
     这一点在 docs/sidecar-api.md 里写明了，不假装它会自己跟过去。
