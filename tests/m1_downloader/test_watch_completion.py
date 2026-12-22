@@ -17,6 +17,13 @@ def _zip(path, payload=b"x" * 64):
     return path
 
 
+def _remove(path):
+    """模拟文件消失：移出监控顶层（仓库红线禁测试里真删文件）。"""
+    gone = path.parent / "_removed"
+    gone.mkdir(exist_ok=True)
+    path.rename(gone / path.name)
+
+
 def _bump_mtime(path, delta=10):
     st = path.stat()
     os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + delta * 1_000_000_000))
@@ -51,7 +58,7 @@ def test_aria2_control_file_blocks_until_removed(tmp_path):
     assert w.poll(now=100.0) == []
     assert w.poll(now=200.0) == []  # 本体大小不变也不报，控制文件在=没下完
 
-    (tmp_path / "game.zip.aria2").unlink()
+    _remove(tmp_path / "game.zip.aria2")
     assert w.poll(now=201.0) == []  # 控制文件刚删，重新稳一个窗口
     assert [p.name for p in w.poll(now=207.0)] == ["game.zip"]
 
@@ -97,7 +104,7 @@ def test_deleted_and_redownloaded_same_name_reported(tmp_path):
     _zip(tmp_path / "game.zip")
     w.poll(now=100.0)
     assert w.poll(now=106.0)
-    (tmp_path / "game.zip").unlink()
+    _remove(tmp_path / "game.zip")
     assert w.poll(now=110.0) == []  # 消失后状态清理
     _zip(tmp_path / "game.zip")
     assert w.poll(now=111.0) == []
@@ -123,7 +130,7 @@ def test_disguised_archive_reported(tmp_path):
     w = DirectoryWatcher(tmp_path, stable_seconds=5)
     _zip(tmp_path / "inner.zip")
     payload = (tmp_path / "inner.zip").read_bytes()
-    (tmp_path / "inner.zip").unlink()
+    _remove(tmp_path / "inner.zip")
     (tmp_path / "cover.jpg").write_bytes(b"\xff\xd8\xff\xe0" + b"\x00" * 32 + payload)
     assert w.poll(now=100.0) == []
     assert [p.name for p in w.poll(now=106.0)] == ["cover.jpg"]
@@ -147,7 +154,7 @@ def test_disappearing_mid_write_does_not_crash_or_report(tmp_path):
     _zip(tmp_path / "gone.zip")
     _zip(tmp_path / "kept.zip")
     assert w.poll(now=100.0) == []
-    (tmp_path / "gone.zip").unlink()  # 稳定窗口内被删
+    _remove(tmp_path / "gone.zip")  # 稳定窗口内被删
     assert [p.name for p in w.poll(now=106.0)] == ["kept.zip"]
 
     # 写一半改名走、目录整个没了，都不崩
@@ -176,7 +183,12 @@ def test_symlink_not_reported(tmp_path):
     _zip(outside / "real.zip")
     watch = tmp_path / "watch"
     watch.mkdir()
-    (watch / "link.zip").symlink_to(outside / "real.zip")
+    try:
+        (watch / "link.zip").symlink_to(outside / "real.zip")
+    except OSError:
+        import pytest
+
+        pytest.skip("本机无建符号链接权限（Windows 非管理员常见）")
     w = DirectoryWatcher(watch, stable_seconds=5)
     assert w.poll(now=100.0) == []
     assert w.poll(now=200.0) == []
