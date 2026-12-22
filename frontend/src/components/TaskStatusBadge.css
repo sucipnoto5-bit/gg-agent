@@ -1,0 +1,13 @@
+[data-gga] .gga-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font: 550 var(--type-meta)/1.45 var(--font-ui);
+  color: rgb(var(--state));
+  background: linear-gradient(rgb(var(--state) / .07) 0 100%), rgb(var(--panel));
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+[data-gga] .gga-status svg { flex: none; }

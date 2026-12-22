@@ -1,0 +1,236 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  Activity, ArrowUp, Check, ChevronRight, FileArchive, History, Library,
+  MessageSquarePlus, PanelTopOpen, Sparkles, Stethoscope, X,
+} from "lucide-react";
+import { api } from "../api";
+import { PrelaunchReportView, TaskStatusBadge } from "../components";
+import type { Game, Job, PrelaunchReport } from "../types/api";
+import { taskDetail, taskDisplay, type Page } from "./model";
+import { Tasks } from "./Panels";
+import {
+  inspectPackage, intentOf, isPackage, matchNames, planSteps, prelaunchOnce, submitPlan, titleOf, workflowError,
+  type InstallPlan, type PackageFile,
+} from "./workflow";
+import "./agent.css";
+
+type Answer = {
+  text: string;
+  packages?: PackageFile[];
+  games?: Game[];
+  plan?: InstallPlan;
+  report?: PrelaunchReport;
+  job?: Job;
+  tasks?: boolean;
+  page?: Page;
+};
+type Turn = { prompt: string; answer: Answer };
+
+const suggestions = [
+  { title: "从压缩包入库", prompt: "查看下载区的压缩包", icon: FileArchive },
+  { title: "启动前体检", prompt: "帮我做启动前体检", icon: Stethoscope },
+  { title: "查看游戏库", prompt: "我的游戏库有哪些游戏？", icon: Library },
+];
+
+async function preview(file: PackageFile): Promise<Answer> {
+  const plan = await inspectPackage(file);
+  return { text: `找到了《${plan.title}》。请核对位置，确认后才会写入。`, plan };
+}
+
+async function checkGame(game: Game): Promise<Answer> {
+  const report = await api.prelaunch(game.path);
+  return { text: `《${game.name}》的体检结果`, report };
+}
+
+async function answerLocal(text: string, previous?: Answer): Promise<Answer> {
+  const intent = intentOf(text);
+  // 追问只接受候选里的确切名称。未命中或重名时不猜，也不自动执行。
+  const exact = (name: string) => name.normalize("NFC").toLowerCase() === text.normalize("NFC").toLowerCase();
+  const packages = previous?.packages?.filter(file => exact(titleOf(file)) || exact(file.name));
+  if (packages?.length === 1) return preview(packages[0]);
+  const gamesToCheck = previous?.games?.filter(game => exact(game.name));
+  if (gamesToCheck?.length === 1) return checkGame(gamesToCheck[0]);
+  if (intent === "unsupported" && (previous?.packages || previous?.games)) {
+    return { ...previous, text: "没有找到唯一匹配项，请从下面选择。" };
+  }
+  if (intent === "link") {
+    const links = await api.detect(text);
+    const total = links.pan.length + links.direct.length;
+    if (!total) return { text: "未识别到可用分享链接，请检查链接格式。" };
+    const unavailable = links.pan.length && !links.pan_engine_configured ? "网盘服务尚未配置。" : "";
+    return { text: `识别到 ${links.direct.length} 条直链、${links.pan.length} 条网盘分享。${unavailable}尚未下载，请在获取页核对来源。`, page: "获取游戏" };
+  }
+  if (intent === "jobs") return { text: "这是本次服务运行期间的任务。", tasks: true };
+  if (intent === "install") {
+    const files = (await api.files("downloads")).files.filter(isPackage);
+    if (!files.length) return { text: "下载区暂时没有可识别的压缩包。请先下载，或把包放到 downloads 目录。", page: "获取游戏" };
+    const matches = matchNames(text, files, titleOf);
+    if (matches.length === 1) return preview(matches[0]);
+    return { text: "要添加哪个压缩包？选中后先做只读预检。", packages: matches.length ? matches : files };
+  }
+  if (intent === "library" || intent === "check") {
+    const games = (await api.games()).games.filter(game => game.exists);
+    if (!games.length) return { text: "游戏库里还没有可检查的游戏。可以先扫描游戏区。", page: "游戏库" };
+    const matches = matchNames(text, games, game => game.name);
+    if (intent === "check" && matches.length === 1) return checkGame(matches[0]);
+    return { text: `本机已收录 ${games.length} 款。选择一款做启动前体检。`, games: matches.length ? matches : games };
+  }
+  return { text: "当前使用本地指令，还不能自由对话。可以让我找压缩包、查看游戏库、做启动前体检或查询任务。" };
+}
+
+// 工作流状态留在当前窗口；不用 localStorage 保存对话、文件路径或分享文案。
+export function useAgentSession() {
+  const [turns, setTurns] = useState<Turn[]>([]);
+  const [draft, setDraft] = useState("");
+  const [share, setShare] = useState("");
+  const [busy, setBusy] = useState(false);
+  const pending = useRef(false);
+  const generation = useRef(0);
+  const last = turns[turns.length - 1]?.answer;
+  function clear() {
+    generation.current++;
+    pending.current = false;
+    setBusy(false);
+    setTurns([]);
+    setDraft("");
+    setShare("");
+  }
+  async function run(prompt: string, action: () => Promise<Answer>, source = "") {
+    if (pending.current) return;
+    const current = generation.current;
+    pending.current = true;
+    setBusy(true);
+    setShare(source);
+    setDraft("");
+    setTurns(old => [...old.slice(-29), { prompt, answer: { text: "正在核对工作区…" } }]);
+    let answer: Answer;
+    try { answer = await action(); }
+    catch (error) { answer = { text: workflowError(error), page: "解压" }; }
+    if (generation.current !== current) return;
+    pending.current = false;
+    setBusy(false);
+    setTurns(old => [...old.slice(0, -1), { prompt, answer }]);
+  }
+  function send(value: string) {
+    const text = value.trim();
+    if (!text || pending.current) return;
+    const safe = /https?:|密码|提取码|密钥|token|password|secret|[a-z]+:\/\//i.test(text) ? "已隐藏输入内容" : text;
+    void run(safe, () => answerLocal(text, last), intentOf(text) === "link" ? text : "");
+  }
+  function cancel() {
+    setTurns(old => [...old.slice(0, -1), { ...old[old.length - 1], answer: { text: "已取消计划，没有提交入库任务。" } }]);
+  }
+  function confirm(plan: InstallPlan) {
+    if (plan !== last?.plan) return;
+    void run(`确认入库 · ${plan.title}`, async () => {
+      const job = await submitPlan(plan);
+      return { text: `《${plan.title}》的入库任务`, job };
+    });
+  }
+  return { draft, setDraft, share, setShare, turns, busy, clear, send, confirm, cancel,
+    choosePackage: (file: PackageFile) => void run(file.name, () => preview(file)),
+    chooseGame: (game: Game) => void run(`体检 · ${game.name}`, () => checkGame(game)),
+  };
+}
+
+type Session = ReturnType<typeof useAgentSession>;
+
+function JobOutcome({ receipt, job }: { receipt: Job; job: Job }) {
+  const path = (job.result?.deployed as { path?: unknown } | null)?.path;
+  const target = job.status === "done" && typeof path === "string" && path.startsWith("games/") ? path : null;
+  const [report, setReport] = useState<PrelaunchReport | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (!target) return;
+    let active = true;
+    prelaunchOnce(receipt, target).then(result => { if (active) setReport(result); })
+      .catch(() => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [receipt, target]);
+  return <div className="agent-outcome">
+    <TaskStatusBadge {...taskDisplay(job)} /> {taskDetail(job)}
+    {job.status === "running" && <progress aria-label="入库进度" max={1} value={job.progress ?? undefined} />}
+    {target && (report ? <details><summary>启动前体检 · {report.summary}</summary><PrelaunchReportView report={report} /></details>
+      : <p>{failed ? "已入库，体检未完成。可以从游戏详情重新检查。" : "正在做启动前体检…"}</p>)}
+  </div>;
+}
+
+function Reply({ answer, current, session, jobs, navigate }: {
+  answer: Answer; current: boolean; session: Session; jobs: Job[]; navigate?: (page: Page) => void;
+}) {
+  const { plan, job, page } = answer;
+  return <div className="agent-reply">
+    <span className="agent-sigil"><Sparkles size={17} /></span>
+    <div>
+      <strong>GGA</strong><p>{answer.text}</p>
+      {current && (answer.packages || answer.games) && <div className="agent-options">
+        {answer.packages?.map(file => <button key={file.path} onClick={() => session.choosePackage(file)}><FileArchive size={16} />{file.path}<ChevronRight size={15} /></button>)}
+        {answer.games?.map(game => <button key={game.path} onClick={() => session.chooseGame(game)}><Stethoscope size={16} />{game.name}<ChevronRight size={15} /></button>)}
+      </div>}
+      {current && page && navigate && <button onClick={() => navigate(page)}>前往{page}<ChevronRight size={15} /></button>}
+      {plan && <div className="agent-plan">
+        <strong>入库计划</strong>
+        <ol>{planSteps(plan).map(step => <li key={step}>{step}</li>)}</ol>
+        {current && <div className="choices"><button className="primary" onClick={() => session.confirm(plan)}><Check size={16} />确认入库</button>
+          <button onClick={session.cancel}>取消计划</button></div>}
+      </div>}
+      {answer.report && <PrelaunchReportView report={answer.report} />}
+      {job && <JobOutcome key={job.id} receipt={job} job={jobs.find(item => item.id === job.id) ?? job} />}
+      {current && answer.tasks && <Tasks jobs={jobs} privacy={false} />}
+    </div>
+  </div>;
+}
+
+export function AgentWorkspace({ session, jobs, popOut, navigate, visible }: {
+  session: Session; jobs: Job[]; popOut?: () => void; navigate?: (page: Page) => void; visible: boolean;
+}) {
+  const { turns, draft, setDraft, busy, send, clear } = session;
+  const input = useRef<HTMLTextAreaElement>(null);
+  const thread = useRef<HTMLDivElement>(null);
+  const [showTasks, setShowTasks] = useState(false);
+  const empty = !turns.length;
+  const active = jobs.filter(j => j.status === "queued" || j.status === "running").length;
+  useEffect(() => {
+    if (!visible || showTasks || !thread.current) return;
+    const messages = thread.current;
+    const last = messages.lastElementChild;
+    if (last instanceof HTMLElement) messages.scrollTop = last.offsetTop;
+  }, [visible, showTasks, turns]);
+  return <section className="agent-space" aria-label="Agent 工作区" hidden={!visible}>
+    <div className="agent-toolbar">
+      <h1><Sparkles size={19} />GGA Agent</h1>
+      <button title="新对话" aria-label="新对话" disabled={busy} onClick={() => { clear(); setShowTasks(false); input.current?.focus(); }}><MessageSquarePlus size={17} /></button>
+      <button title="后台任务" aria-label="后台任务" aria-pressed={showTasks} onClick={() => setShowTasks(v => !v)}>
+        {showTasks ? <X size={17} /> : <History size={17} />}{active > 0 && active}
+      </button>
+      {popOut && <button title="打开独立助手窗口" aria-label="打开独立助手窗口" onClick={popOut}><PanelTopOpen size={17} /></button>}
+    </div>
+    <div className={`agent-body ${empty ? "agent-start" : ""}`} hidden={showTasks}>
+      {empty ? <div className="agent-welcome">
+        <div className="eyebrow"><span /> GG-AGENT　/　WORKSPACE</div>
+        <h2>今天想玩什么？</h2>
+        <p>告诉我游戏名，或粘贴分享链接。写入前会先请你核对。</p>
+      </div> : <div className="agent-thread" ref={thread} role="log" aria-label="当前对话">
+        {turns.map((turn, i) => <article key={i}>
+          <p className="agent-prompt">{turn.prompt}</p>
+          <Reply answer={turn.answer} session={session} current={i === turns.length - 1 && !busy} jobs={jobs} navigate={navigate} />
+        </article>)}
+      </div>}
+      <div className="agent-entry">
+        <form className="agent-composer" onSubmit={e => { e.preventDefault(); send(draft); }}>
+          <textarea ref={input} rows={2} aria-label="给 Agent 的指令" placeholder="例如：把海风来信装进游戏库" maxLength={4096}
+            value={draft} onChange={event => setDraft(event.target.value)} onKeyDown={e => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(draft); }
+            }} />
+          <div><span title="仅用内置规则匹配，未连接语言模型"><Activity size={15} />本地指令 · 未接模型</span>
+            <button className="primary" aria-label="发送指令" type="submit" disabled={!draft.trim() || busy}><ArrowUp size={19} /></button>
+          </div>
+        </form>
+        {empty && <div className="agent-suggestions">{suggestions.map(({ title, prompt, icon: Icon }) =>
+          <button key={title} onClick={() => send(prompt)}><Icon size={16} />{title}</button>)}</div>}
+        <div className="agent-foot">对话仅在当前窗口保留 · 后台任务可跨窗口查看</div>
+      </div>
+    </div>
+    {showTasks && <div className="agent-thread"><h2>后台任务</h2><Tasks jobs={jobs} privacy={false} /></div>}
+  </section>;
+}
