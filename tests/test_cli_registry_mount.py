@@ -5,6 +5,7 @@
 """
 
 import json
+import os
 import subprocess
 import sys
 
@@ -23,7 +24,8 @@ def _run_cli(*args, **kwargs):
 
 
 def test_help_lists_registry_commands():
-    r = _run_cli("--help")
+    # cp1252 模拟 Windows 非中文控制台：中文 help 不得 UnicodeEncodeError
+    r = _run_cli("--help", env={**os.environ, "PYTHONIOENCODING": "cp1252"})
     assert r.returncode == 0, r.stderr
     assert "mcp" in r.stdout
     assert "pipeline" in r.stdout

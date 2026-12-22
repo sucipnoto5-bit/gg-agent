@@ -23,9 +23,17 @@ def main(argv: list[str] | None = None) -> int:
         gg-agent --help             帮助
     """
     import argparse
+    import sys
 
     from gg_agent import cli_registry
     from gg_agent.core import db
+
+    # Windows 非中文控制台（cp1252 等）下中文 help/输出会 UnicodeEncodeError；
+    # 统一 utf-8，编不出的字符替换而不是崩。mcp stdio 本来就要求 utf-8。
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")
 
     parser = argparse.ArgumentParser(
         prog="gg-agent",
