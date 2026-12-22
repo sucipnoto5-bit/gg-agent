@@ -12,6 +12,12 @@
 - 清理/卸载是计划 → 确认 → 执行三步：计划存在服务端，GUI 拿不到也改不了
   计划本体；确认 token 本地生成、一次性、绑定计划哈希（agent.tools 与
   m5_library.uninstall 的既有确认门，这里不复制逻辑）。
+- 隔离区恢复/过期清理（issue #59）走同一套三步形状：计划是服务端快照，
+  确认 token 一次性、绑定计划哈希、10 分钟过期，执行只认 plan_id+token，
+  GUI 传的路径到执行步一概不认。purge 是文件真删的唯一入口，只清超过
+  30 天保留期的条目（不整块清空，待 Sato 拍板），确认时还要显式
+  acknowledge_permanent，执行前后写 op_log；真删本体只在
+  core.safety.purge_quarantine_entries，路径严格限定在已知隔离区根内。
 - 密码（解压/提取码）只在内存里过手，不进 op_log、不进错误消息、不进 SSE。
   密码库列表根本不解密；看明文是单独的 POST 端点，响应 no-store，
   审计日志只记条目 id。坏记录（DPAPI 失效、钥匙串条目没了）逐条跳过
@@ -29,6 +35,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import queue
@@ -47,7 +54,7 @@ from pathlib import Path
 
 from gg_agent import __version__
 from gg_agent.agent.tools import ConfirmationRequired, ToolRegistry, Workspace
-from gg_agent.core import db
+from gg_agent.core import db, safety
 from gg_agent.core.crypto import CryptoUnavailable, default_crypto
 from gg_agent.core.safety import SafetyError
 from gg_agent.m1_downloader.driver import USER_NOTICE, TaskQueue
@@ -77,6 +84,7 @@ from gg_agent.m5_library.uninstall import UninstallGate, build_uninstall_plan
 
 ZONES = ("downloads", "extracted", "games", "backups")
 PLAN_TTL_SECONDS = 1800
+QUARANTINE_TOKEN_TTL_SECONDS = 600
 MAX_BODY_BYTES = 1 << 20
 # Tauri webview 与 Vite dev 的来源。token 才是门，CORS 只是让浏览器肯发请求；
 # 不反射任意 Origin，免得随便一个本地网页都能探这个端口的响应形状。
@@ -151,6 +159,7 @@ class SidecarApp:
         openlist_client=None,
         watch_stable_seconds: float = 10.0,
         watch_interval: float = 2.0,
+        quarantine_token_ttl_seconds: float = QUARANTINE_TOKEN_TTL_SECONDS,
     ):
         workspace.root = workspace.root.resolve()  # DB 路径与四区校验要同一个基准
         workspace.db_path = workspace.root / "gg_agent.db"
@@ -182,6 +191,11 @@ class SidecarApp:
         self._jobs: dict[str, dict] = {}
         self._cleanup_plans: dict[str, dict] = {}
         self._uninstall_plans: dict[str, dict] = {}
+        self._quarantine_restore_plans: dict[str, dict] = {}
+        self._quarantine_purge_plans: dict[str, dict] = {}
+        # token -> {kind, plan_id, plan_hash, expires_at}，一次性且过期
+        self._quarantine_tokens: dict[str, dict] = {}
+        self._quarantine_token_ttl = quarantine_token_ttl_seconds
         self._lock = threading.Lock()
         self._destructive = threading.Lock()
         # 监控目录（issue #37）：downloads 区手动落稳的新包发 SSE 提示，
@@ -514,6 +528,11 @@ class SidecarApp:
                 "localization_search": {
                     "configured": False,
                     "detail": "没有资源站 fetch 源；文案解析与质量排序可用，在线搜索不假装有",
+                },
+                "quarantine": {
+                    "configured": True,
+                    "detail": "隔离区列表/恢复/过期清理 API 已接（计划→确认→执行，"
+                    "purge 只清超过 30 天的条目）；存储页隔离区卡片待前端切片",
                 },
                 "watch_downloads": {
                     "configured": True,
@@ -1112,6 +1131,411 @@ class SidecarApp:
         publish_event("cleanup", {"stage": "done", "quarantined": len(quarantined)})
         return {"quarantined": quarantined, "restorable": True}
 
+    # -- 隔离区：列表 / 恢复 / 过期清理（issue #59）--------------------------
+    # 枚举口径同 storage_report：根目录 .quarantine（清理/卸载）+ 各区
+    # <zone>/.quarantine（解压残留）。更深层的 .quarantine（嵌套解压在
+    # extracted/<游戏>/ 下留的）存储统计也不计，本切片不枚举、不真删。
+    def _quarantine_roots(self) -> tuple[list[tuple[Path, str]], list[str]]:
+        roots: list[tuple[Path, str]] = []
+        warnings: list[str] = []
+        candidates = [(self.ws.root / ".quarantine", ".quarantine")] + [
+            (self.ws.root / zone / ".quarantine", zone) for zone in ZONES
+        ]
+        for qroot, zone in candidates:
+            zone_dir = qroot.parent
+            if zone != ".quarantine" and (
+                zone_dir.is_symlink() or bool(getattr(zone_dir, "is_junction", lambda: False)())
+            ):
+                warnings.append(f"{zone} 区是符号链接，其隔离区已跳过")
+                continue
+            roots.append((qroot, zone))
+        return roots, warnings
+
+    def _scan_quarantine(self) -> tuple[safety.QuarantineScan, list[tuple[Path, str]]]:
+        roots, warnings = self._quarantine_roots()
+        scan = safety.scan_quarantine(roots)
+        # warnings 里的绝对路径换成工作区相对，GUI 不需要本机全路径
+        prefix = str(self.ws.root) + os.sep
+        scan.warnings = warnings + [w.replace(prefix, "") for w in scan.warnings]
+        return scan, roots
+
+    def _rel_lexical(self, path: str | Path) -> str | None:
+        """字面相对路径，不 resolve：链接条目的 resolve 会落到区外，
+        但它在隔离区里的字面位置才是 API 该认的 id。"""
+        try:
+            return Path(os.path.normpath(str(path))).relative_to(self.ws.root).as_posix()
+        except ValueError:
+            return None
+
+    def _quarantine_entry_dict(self, entry: safety.QuarantineEntry) -> dict:
+        original_rel = self.rel(entry.original) if entry.original else None
+        original = original_rel or (str(entry.original) if entry.original else None)
+        original_exists = bool(entry.original and os.path.lexists(entry.original))
+        blocked: str | None = None
+        if entry.orphan_meta:
+            blocked = "孤儿 .meta（本体已不在），不能恢复"
+        elif entry.original is None:
+            blocked = "缺少 .meta 原路径记录，不能自动恢复"
+        else:
+            try:
+                safety.validate_restore_target(entry.original, self.ws.root, ZONES)
+            except SafetyError as e:
+                blocked = str(e)
+        return {
+            "id": self._rel_lexical(entry.location),
+            "path": self._rel_lexical(entry.location),
+            "name": entry.original.name if entry.original else entry.location.name,
+            "disk_name": entry.location.name,
+            "zone": entry.zone,
+            "quarantine": self._rel_lexical(entry.quarantine_dir),
+            "original": original,
+            "original_exists": original_exists,
+            "conflict": original_exists and blocked is None,
+            "reason": entry.reason,
+            "ts": entry.ts,
+            "expires_at": entry.ts + safety.QUARANTINE_RETAIN_DAYS * 86400,
+            "expired": entry.expired,
+            "size": entry.size,
+            "meta_size": entry.meta_size,
+            "is_dir": entry.is_dir,
+            "is_link": entry.is_link,
+            "orphan_meta": entry.orphan_meta,
+            "restorable": blocked is None,
+            "restore_blocked_reason": blocked,
+        }
+
+    def quarantine_list(self) -> dict:
+        scan, _ = self._scan_quarantine()
+        entries = [self._quarantine_entry_dict(e) for e in scan.entries]
+        expired = [e for e in scan.entries if e.expired]
+        orphan_bytes = sum(e.size for e in scan.orphan_metas)
+        return {
+            "entries": entries,
+            "total_bytes": sum(e.size + e.meta_size for e in scan.entries) + orphan_bytes,
+            "expired_count": len(expired),
+            "expired_bytes": sum(e.size + e.meta_size for e in expired)
+            + sum(e.size for e in scan.orphan_metas if e.expired),
+            "orphan_meta": {"count": len(scan.orphan_metas), "bytes": orphan_bytes},
+            "retain_days": safety.QUARANTINE_RETAIN_DAYS,
+            "warnings": scan.warnings,
+            "detail": "purge 只清超过保留期的条目，不整块清空隔离区（待 Sato 拍板）",
+        }
+
+    def _parse_quarantine_path(self, value, *, field: str = "path") -> Path:
+        """GUI 传的隔离区相对路径钉死在已知隔离区根内，穿越一律 422。"""
+        if not isinstance(value, str) or not value.strip() or "\x00" in value:
+            raise _bad("invalid_path", f"{field} 必须是非空的隔离区相对路径")
+        raw = value.strip().replace("\\", "/")
+        if raw.startswith("/") or _DRIVE.match(raw):
+            raise _bad("path_outside_workspace", f"{field} 不接受绝对路径，只认隔离区相对路径")
+        parts = [p for p in raw.split("/") if p not in ("", ".")]
+        if not parts or ".." in parts:
+            raise _bad("path_outside_workspace", f"{field} 含路径穿越，拒绝")
+        roots, _ = self._quarantine_roots()
+        location = self.ws.root.joinpath(*parts)
+        try:
+            safety.validate_quarantine_location(location, roots)
+        except SafetyError as e:
+            if "不存在" in str(e):
+                raise ApiError(404, "quarantine_entry_not_found", str(e)) from e
+            raise _bad("path_outside_workspace", str(e)) from e
+        return location
+
+    def _quarantine_plan(self, kind: str, items: list[safety.QuarantineEntry]) -> dict:
+        canonical = json.dumps(
+            [
+                {
+                    "path": self._rel_lexical(e.location),
+                    "original": str(e.original) if e.original else None,
+                    "ts": e.ts,
+                    "size": e.size,
+                    "identity": e.identity,
+                }
+                for e in items
+            ],
+            sort_keys=True,
+            ensure_ascii=False,
+            default=str,
+        )
+        return {
+            "plan_id": uuid.uuid4().hex,
+            "kind": kind,
+            "items": items,
+            "plan_hash": hashlib.sha256(canonical.encode()).hexdigest(),
+        }
+
+    def quarantine_restore_plan(self, body: dict) -> dict:
+        raw = body.get("path") if body.get("path") is not None else body.get("id")
+        if (
+            body.get("path") is not None
+            and body.get("id") is not None
+            and body["path"] != body["id"]
+        ):
+            raise _bad("invalid_path", "path 与 id 不一致，只给一个")
+        location = self._parse_quarantine_path(raw)
+        if location.name.endswith(".meta"):
+            raise _bad("invalid_path", ".meta 不是可恢复条目")
+        scan, roots = self._scan_quarantine()
+        entry = next((e for e in scan.entries if e.location == location), None)
+        if entry is None:
+            raise ApiError(404, "quarantine_entry_not_found", f"隔离区条目不存在：{raw}")
+        if entry.original is None:
+            raise ApiError(422, "safety_error", "缺少 .meta 原路径记录，不能自动恢复")
+        try:
+            safety.validate_restore_target(entry.original, self.ws.root, ZONES)
+        except SafetyError as e:
+            raise ApiError(422, "safety_error", str(e)) from e
+        plan = self._quarantine_plan("restore", [entry])
+        self._store_plan(self._quarantine_restore_plans, plan["plan_id"], plan)
+        item = self._quarantine_entry_dict(entry)
+        return {
+            "plan_id": plan["plan_id"],
+            "entry": item,
+            "conflict": item["conflict"],
+            "detail": (
+                "原处已有文件，执行会被拒绝且不覆盖；先处理原处文件再重新计划"
+                if item["conflict"]
+                else "确认后把条目移回原处；原处出现文件时执行拒绝覆盖"
+            ),
+        }
+
+    def quarantine_purge_plan(self, body: dict) -> dict:
+        if "retain_days" in body:
+            raise _bad(
+                "retain_days_fixed",
+                f"保留期固定 {safety.QUARANTINE_RETAIN_DAYS} 天，不能通过请求改小来整块清空",
+            )
+        scan, _ = self._scan_quarantine()
+        expired = [e for e in scan.entries if e.expired] + [
+            e for e in scan.orphan_metas if e.expired
+        ]
+        paths = body.get("paths")
+        if paths is not None:
+            if not isinstance(paths, list) or not paths:
+                raise _bad("invalid_paths", "paths 要么不给（全部过期条目），要么是非空列表")
+            by_location = {e.location: e for e in expired}
+            known = {e.location for e in scan.entries + scan.orphan_metas}
+            items = []
+            seen: set[Path] = set()
+            for raw in paths:
+                location = self._parse_quarantine_path(raw, field="paths")
+                if location in seen:
+                    continue
+                seen.add(location)
+                if location not in by_location:
+                    if location in known:
+                        raise _bad(
+                            "quarantine_not_expired",
+                            f"条目未超过保留期，purge 不删：{raw}",
+                        )
+                    raise ApiError(404, "quarantine_entry_not_found", f"隔离区条目不存在：{raw}")
+                items.append(by_location[location])
+            items.sort(key=lambda e: str(e.location))
+        else:
+            items = sorted(expired, key=lambda e: str(e.location))
+        plan = self._quarantine_plan("purge", items)
+        self._store_plan(self._quarantine_purge_plans, plan["plan_id"], plan)
+        return {
+            "plan_id": plan["plan_id"],
+            "items": [self._quarantine_entry_dict(e) for e in items],
+            "total_bytes": sum(e.size + (0 if e.orphan_meta else e.meta_size) for e in items),
+            "retain_days": safety.QUARANTINE_RETAIN_DAYS,
+            "warnings": scan.warnings,
+            "detail": "真删只清超过保留期的条目，不整块清空隔离区（待 Sato 拍板）；"
+            "执行不可恢复，确认时需显式 acknowledge_permanent: true",
+        }
+
+    def _quarantine_confirm(self, body: dict, store: dict, kind: str, what: str) -> dict:
+        entry = self._get_plan(store, body.get("plan_id"), what)
+        self._require_confirmed(body, entry)
+        if kind == "purge" and body.get("acknowledge_permanent") is not True:
+            raise _bad(
+                "permanent_ack_required",
+                "purge 是真删、不可恢复，确认时必须显式传 acknowledge_permanent: true",
+            )
+        token = secrets.token_hex(16)
+        expires_at = time.time() + self._quarantine_token_ttl
+        with self._lock:
+            now = time.time()
+            for key in [k for k, v in self._quarantine_tokens.items() if v["expires_at"] < now]:
+                self._quarantine_tokens.pop(key, None)
+            self._quarantine_tokens[token] = {
+                "kind": kind,
+                "plan_id": entry["plan"]["plan_id"],
+                "plan_hash": entry["plan"]["plan_hash"],
+                "expires_at": expires_at,
+            }
+        return {
+            "plan_id": entry["plan"]["plan_id"],
+            "confirmation_token": token,
+            "expires_at": expires_at,
+            "detail": "token 一次性、绑定这份计划，过期或执行过一次后作废",
+        }
+
+    def quarantine_restore_confirm(self, body: dict) -> dict:
+        return self._quarantine_confirm(body, self._quarantine_restore_plans, "restore", "恢复")
+
+    def quarantine_purge_confirm(self, body: dict) -> dict:
+        return self._quarantine_confirm(body, self._quarantine_purge_plans, "purge", "隔离区清理")
+
+    def _consume_quarantine_token(self, body: dict, plan: dict, kind: str) -> None:
+        token = str(body.get("confirmation_token") or "")
+        with self._lock:
+            record = self._quarantine_tokens.get(token)
+            if (
+                record is None
+                or record["kind"] != kind
+                or record["plan_id"] != plan["plan_id"]
+                or record["plan_hash"] != plan["plan_hash"]
+            ):
+                raise ApiError(403, "confirmation_invalid", "确认 token 无效，重新确认")
+            self._quarantine_tokens.pop(token, None)  # 一次性：尝试即消耗
+            if record["expires_at"] < time.time():
+                raise ApiError(403, "confirmation_invalid", "确认 token 已过期，重新确认")
+
+    def _log_quarantine(self, action: str, target: str, status: str, detail: dict, op: str) -> None:
+        with db.connect(self.ws.db_path) as conn:
+            db.log_op(
+                conn,
+                "core",
+                action,
+                target=target,
+                status=status,
+                detail=json.dumps(detail, ensure_ascii=False),
+                operation_id=op,
+            )
+
+    def quarantine_restore_execute(self, body: dict) -> dict:
+        entry = self._get_plan(self._quarantine_restore_plans, body.get("plan_id"), "恢复")
+        if entry["executed"]:
+            raise ApiError(409, "plan_already_executed", "这份计划已经执行过了，确认不能重放")
+        plan = entry["plan"]
+        snap: safety.QuarantineEntry = plan["items"][0]
+        op = uuid.uuid4().hex[:12]
+        with self._destructive:
+            if entry["executed"]:
+                raise ApiError(409, "plan_already_executed", "这份计划已经执行过了，确认不能重放")
+            self._consume_quarantine_token(body, plan, "restore")
+            entry["executed"] = True  # 计划单次尝试：失败也重新计划+确认
+            roots, _ = self._quarantine_roots()
+            target_rel = self.rel(snap.original) if snap.original else None
+            self._log_quarantine(
+                "quarantine_restore",
+                self._rel_lexical(snap.location) or str(snap.location),
+                "started",
+                {"plan_id": plan["plan_id"], "original": target_rel},
+                op,
+            )
+            try:
+                current = safety.quarantine_entry_at(snap.location, roots)
+                if current.identity != snap.identity:
+                    raise SafetyError("隔离区条目在计划后已变化，重新生成计划再确认")
+                if current.original is None:
+                    raise SafetyError("缺少 .meta 原路径记录，不能自动恢复")
+                target = safety.validate_restore_target(current.original, self.ws.root, ZONES)
+                restored = safety.restore(
+                    safety.RecycleResult(target, current.location, "quarantine")
+                )
+            except safety.RestoreConflict as e:
+                self._log_quarantine(
+                    "quarantine_restore",
+                    self._rel_lexical(snap.location) or str(snap.location),
+                    "failed",
+                    {"plan_id": plan["plan_id"], "error": str(e)},
+                    op,
+                )
+                raise ApiError(409, "restore_conflict", str(e)) from e
+            except SafetyError as e:
+                self._log_quarantine(
+                    "quarantine_restore",
+                    self._rel_lexical(snap.location) or str(snap.location),
+                    "failed",
+                    {"plan_id": plan["plan_id"], "error": str(e)},
+                    op,
+                )
+                raise ApiError(422, "safety_error", str(e)) from e
+            except OSError as e:
+                self._log_quarantine(
+                    "quarantine_restore",
+                    self._rel_lexical(snap.location) or str(snap.location),
+                    "failed",
+                    {"plan_id": plan["plan_id"], "error": str(e)},
+                    op,
+                )
+                raise ApiError(500, "restore_failed", f"恢复失败：{e}") from e
+            self._log_quarantine(
+                "quarantine_restore",
+                self._rel_lexical(snap.location) or str(snap.location),
+                "success",
+                {"plan_id": plan["plan_id"], "restored_to": self.rel(restored)},
+                op,
+            )
+        publish_event("quarantine", {"stage": "restored", "path": self.rel(restored)})
+        return {
+            "restored": self.rel(restored),
+            "entry": self._rel_lexical(snap.location),
+            "operation_id": op,
+        }
+
+    def quarantine_purge_execute(self, body: dict) -> dict:
+        entry = self._get_plan(self._quarantine_purge_plans, body.get("plan_id"), "隔离区清理")
+        if entry["executed"]:
+            raise ApiError(409, "plan_already_executed", "这份计划已经执行过了，确认不能重放")
+        plan = entry["plan"]
+        items: list[safety.QuarantineEntry] = plan["items"]
+        op = uuid.uuid4().hex[:12]
+        with self._destructive:
+            if entry["executed"]:
+                raise ApiError(409, "plan_already_executed", "这份计划已经执行过了，确认不能重放")
+            self._consume_quarantine_token(body, plan, "purge")
+            entry["executed"] = True  # 计划单次尝试：部分失败也重新计划+确认
+            roots, _ = self._quarantine_roots()
+            planned = [self._rel_lexical(e.location) for e in items]
+            # 先写审计再真删：op_log 写不进去就不删，不留无审计的真删
+            self._log_quarantine(
+                "quarantine_purge",
+                f"{len(items)} entries",
+                "started",
+                {"plan_id": plan["plan_id"], "items": planned},
+                op,
+            )
+            result = safety.purge_quarantine_entries(items, roots)
+            purged = [self._rel_lexical(e.location) for e in result["purged"]]
+            skipped = [
+                {"path": self._rel_lexical(s["entry"].location), "reason": s["reason"]}
+                for s in result["skipped"]
+            ]
+            failed = [
+                {"path": self._rel_lexical(f["entry"].location), "error": f["error"]}
+                for f in result["failed"]
+            ]
+            status = "success" if not skipped and not failed else "failed"
+            self._log_quarantine(
+                "quarantine_purge",
+                f"{len(items)} entries",
+                status,
+                {
+                    "plan_id": plan["plan_id"],
+                    "purged": purged,
+                    "purged_bytes": result["purged_bytes"],
+                    "skipped": skipped,
+                    "failed": failed,
+                },
+                op,
+            )
+        publish_event(
+            "quarantine",
+            {"stage": "purged", "purged": len(purged), "purged_bytes": result["purged_bytes"]},
+        )
+        return {
+            "purged": purged,
+            "purged_bytes": result["purged_bytes"],
+            "skipped": skipped,
+            "failed": failed,
+            "operation_id": op,
+            "detail": "只清了超过保留期的条目；未过期条目未动",
+        }
+
     # -- 卸载 ---------------------------------------------------------------
     def uninstall_plan(self, body: dict) -> dict:
         game = self.zone_path(body.get("game"), ("games",), field="game", kind="dir")
@@ -1254,6 +1678,7 @@ def make_server(
     openlist_client=None,
     watch_stable_seconds: float = 10.0,
     watch_interval: float = 2.0,
+    quarantine_token_ttl_seconds: float = QUARANTINE_TOKEN_TTL_SECONDS,
 ) -> tuple[ThreadingHTTPServer, str]:
     """建服务，返回 (server, token)。port=0 随机端口，避免冲突。
 
@@ -1278,6 +1703,7 @@ def make_server(
             else _openlist_client_from_env(),
             watch_stable_seconds=watch_stable_seconds,
             watch_interval=watch_interval,
+            quarantine_token_ttl_seconds=quarantine_token_ttl_seconds,
         )
 
     class Handler(BaseHTTPRequestHandler):
@@ -1423,6 +1849,31 @@ def make_server(
                     ("POST", "/api/cleanup/plan"): lambda: (200, app.cleanup_plan(body)),
                     ("POST", "/api/cleanup/confirm"): lambda: (200, app.cleanup_confirm(body)),
                     ("POST", "/api/cleanup/execute"): lambda: (200, app.cleanup_execute(body)),
+                    ("GET", "/api/quarantine"): lambda: (200, app.quarantine_list()),
+                    ("POST", "/api/quarantine/restore/plan"): lambda: (
+                        200,
+                        app.quarantine_restore_plan(body),
+                    ),
+                    ("POST", "/api/quarantine/restore/confirm"): lambda: (
+                        200,
+                        app.quarantine_restore_confirm(body),
+                    ),
+                    ("POST", "/api/quarantine/restore"): lambda: (
+                        200,
+                        app.quarantine_restore_execute(body),
+                    ),
+                    ("POST", "/api/quarantine/purge/plan"): lambda: (
+                        200,
+                        app.quarantine_purge_plan(body),
+                    ),
+                    ("POST", "/api/quarantine/purge/confirm"): lambda: (
+                        200,
+                        app.quarantine_purge_confirm(body),
+                    ),
+                    ("POST", "/api/quarantine/purge"): lambda: (
+                        200,
+                        app.quarantine_purge_execute(body),
+                    ),
                     ("POST", "/api/uninstall/plan"): lambda: (200, app.uninstall_plan(body)),
                     ("POST", "/api/uninstall/confirm"): lambda: (200, app.uninstall_confirm(body)),
                     ("POST", "/api/uninstall/execute"): lambda: (200, app.uninstall_execute(body)),

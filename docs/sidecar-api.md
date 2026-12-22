@@ -34,6 +34,14 @@ Windows PowerShell 里环境变量要分开设：`$env:GG_AGENT_PORT="8765"` 这
 - 清理和卸载是计划 → 确认 → 执行。计划存在服务端（30 分钟过期），GUI 只能拿
   `plan_id`，改不了计划本体；确认 token 本地生成、一次性、绑定计划哈希，
   用的是既有确认门，没复制逻辑。执行过再重放同一 token 会拿到 409。
+- 隔离区恢复和过期清理（issue #59）走同一套三步形状，确认 token 一次性、
+  绑定计划哈希、10 分钟过期，计划单次尝试（失败也重新计划+确认）。
+  `purge` 是文件真删的唯一入口：只清超过 30 天保留期的条目，不整块清空
+  （待 Sato 拍板，保留期也不能通过请求改小），确认时除 `confirmed: true`
+  还要显式 `acknowledge_permanent: true`，执行前后写 `op_log`
+  （`quarantine_purge`）。真删本体只在 `core.safety.purge_quarantine_entries`，
+  路径严格限定在已知隔离区根内，中间层链接、解析逃逸、计划后条目被换过
+  都会拒绝/跳过；链接条目只删链接本身。
 - 错误统一是 `{"error": {"code", "message", "details"}}`。`code` 给 GUI 分支，
   `message` 给人看。
 - 解压密码只在内存里过手，不进 op_log、任务记录、SSE 事件或错误消息，
@@ -63,6 +71,9 @@ Windows PowerShell 里环境变量要分开设：`$env:GG_AGENT_PORT="8765"` 这
 | `POST /api/downloads` · `GET /api/downloads` | 直链下载任务（续传/校验/进度）、任务列表 |
 | `POST /api/cleanup/plan|confirm|execute` | 清理中间文件，可勾选子集，进隔离区 |
 | `POST /api/uninstall/plan|confirm|execute` | 卸载游戏，存档在删除面内会拒绝执行 |
+| `GET /api/quarantine` | 隔离区条目：原路径/原因/时间/大小/所在区、是否过期、能否恢复；孤儿 `.meta` 只报计数 |
+| `POST /api/quarantine/restore/plan|confirm` + `POST /api/quarantine/restore` | 恢复一条：计划→确认→执行，原处已有文件 409 拒绝覆盖（`SafetyError` 原样返回） |
+| `POST /api/quarantine/purge/plan|confirm` + `POST /api/quarantine/purge` | 真删过期条目（可勾选子集）：二次确认+一次性 token+`op_log`，未过期不删 |
 | `POST /api/translate/parse-share` | 路线A 文案解析 + 候选质量排序 |
 | `POST /api/translate/engine` | 引擎检测 + Luna 配置预览 |
 | `POST /api/translate/search` | 501：在线搜汉化还没有资源站源 |
@@ -106,6 +117,41 @@ Windows PowerShell 里环境变量要分开设：`$env:GG_AGENT_PORT="8765"` 这
 
 Windows DPAPI 的真存取、GNOME Keyring 的解锁提示和 `clear` 退出码都还没在真机
 上跑过；Linux 这边用假 `secret-tool` 验了完整协议链路（见下面的测试）。
+
+### 隔离区
+
+枚举口径和存储统计一致：根目录 `.quarantine`（清理/卸载）+ 各区
+`<zone>/.quarantine`（解压残留），条目是 `<隔离区>/<日期>/<名字>.<hash>`
+加同名 `.meta`（原路径/原因/时间）。更深层的 `.quarantine`（嵌套解压在
+`extracted/<游戏>/` 下留的）存储统计也不计，本切片不枚举、不真删。
+隔离区根或日期层是符号链接时整根/整层跳过并在 `warnings` 里明说，
+绝不顺着链接列或删区外文件。
+
+- **列表** `GET /api/quarantine`：每条带 `path`/`id`（隔离区相对路径，
+  恢复计划认这个）、`original`、`reason`、`ts`、`size`、`zone`、
+  `quarantine`、`expired`、`restorable`/`restore_blocked_reason`、
+  `conflict`（原处已有文件）。缺 `.meta`、原路径不在当前工作区四区内
+  （工作区搬过家）的条目 `restorable: false` 并说明原因，不按后缀猜
+  新位置。恢复后留下的孤儿 `.meta` 不进条目列表，只报计数，过保留期
+  由 purge 一并清。
+- **恢复** `restore/plan`（`{"path": ...}`）→ `restore/confirm`
+  （`confirmed: true`）→ `POST /api/quarantine/restore`
+  （`plan_id` + `confirmation_token`）。执行时复核条目身份没变、
+  原路径仍在四区内且祖先层无链接；原处已有文件（包括断链符号链接）
+  回 409 `restore_conflict`，消息就是 `safety.restore()` 的
+  `SafetyError` 原文「原处已有文件，拒绝覆盖」，不覆盖。成败都写
+  `op_log`（`quarantine_restore`）。
+- **过期清理** `purge/plan`（`{}` 全部过期条目，或 `{"paths": [...]}` 子集）
+  → `purge/confirm`（`confirmed: true` + `acknowledge_permanent: true`）
+  → `POST /api/quarantine/purge`。只删超过 30 天保留期的条目连同其
+  `.meta`（含过期孤儿 `.meta`）；未过期条目点名进计划直接 422，
+  请求里带 `retain_days` 想改小保留期也 422。整块清空还是只清过期
+  issue #59 还没定，本切片选保守的只清过期，待 Sato 拍板。执行时逐条
+  复核位置/身份/过期状态，计划后变过的跳过并在 `skipped` 里说明，
+  单条失败进 `failed` 不拖死整批；`op_log` 先写 `started` 再真删，
+  写不进去就不删。
+- 存储页「隔离区」卡片还没接（前端切片），`status` 的
+  `capabilities.quarantine` 里如实标了。
 
 ## 还没接的，别误会
 
@@ -163,6 +209,11 @@ macOS arm64 上跑通过（2026-12-21，`cargo build --locked --features custom-
   数据库文件里都断言不存在。内置字典另有一条：测试现造的字典文件真能开包。
   Linux 上还有一条不注入 crypto 的真进程用例，假 `secret-tool` 验默认后端
   从 PATH 查找、引用落库到删除清钥匙串。真钥匙串和 DPAPI 待真机。
+- `tests/test_quarantine_api.py`：隔离区真 HTTP+真文件系统——条目用
+  `recycle` 真造，正常恢复、原处冲突拒绝覆盖、过期 purge、未过期不删、
+  token 重放/过期、路径穿越、符号链接逃逸（日期层/隔离区根/链接条目）、
+  计划后条目被改跳过、`op_log` 断言；外加 safety_scan 只放行
+  `core/safety.py` 真删的真子进程用例。
 - `frontend/tests/api.test.ts`（vitest）：SSE 分帧、错误形态、token 头、密码
   只进 POST 请求体、清理和卸载只请求计划。
 - `frontend/tests/workflow.test.ts`：指令分流、路径筛选、重名候选、异常阻断、计划变化、
