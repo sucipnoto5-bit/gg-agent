@@ -2893,6 +2893,13 @@ def make_server(
 
 
 def main() -> int:
+    # Windows 非中文控制台（cp1252 等）下，启动行里的中文路径/来源说明
+    # 会 UnicodeEncodeError 把侧车打崩（2026-12-22 CI 实测）；与 CLI
+    # 入口同口径统一 utf-8，编不出的字符替换而不是崩。
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")
     # 父进程看门狗（issue #54）：桌面壳设 GG_AGENT_PARENT_PID +
     # GG_AGENT_WATCH_STDIN=1，壳消失（崩溃/强杀/正常退出没收掉我们）
     # 侧车就自己关。手动独立服务不设标记，完全不受影响。配置写错

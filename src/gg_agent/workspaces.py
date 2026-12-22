@@ -183,7 +183,9 @@ def validate_workspace_path(raw) -> tuple[Path, list[dict]]:
                 f"目录不可写（权限位只读）：{root}",
                 {"path": str(root)},
             )
-    if not os.access(root, os.W_OK | os.X_OK) or not _probe_writable(root):
+    # 只查 W_OK：Windows 上 os.access 对目录的 X_OK 不可靠（会误报不可写，
+    # 2026-12-22 CI 实测 config 恢复因此退回默认）；真写探针才是准绳。
+    if not os.access(root, os.W_OK) or not _probe_writable(root):
         raise WorkspacePathError(
             422,
             "workspace_not_writable",
