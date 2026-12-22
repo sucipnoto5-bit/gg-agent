@@ -18,10 +18,13 @@ def main(argv: list[str] | None = None) -> int:
         gg-agent --version          显示版本
         gg-agent db init <path>     初始化数据库
         gg-agent db selftest        数据库自检
+        gg-agent mcp <root>         启动 stdio MCP server（注册表命令）
+        gg-agent pipeline ...       下载/本地包→解压→部署（注册表命令）
         gg-agent --help             帮助
     """
     import argparse
 
+    from gg_agent import cli_registry
     from gg_agent.core import db
 
     parser = argparse.ArgumentParser(
@@ -39,7 +42,16 @@ def main(argv: list[str] | None = None) -> int:
     db_init.add_argument("path", help="数据库文件路径")
     db_sub.add_parser("selftest", help="数据库自检（临时库）")
 
+    # 注册表命令（cli_registry）：新命令注册进来即可，不改 main()。
+    # 参数原样透传给注册函数（list[str]），各自解析。
+    for name, (help_text, _fn) in sorted(cli_registry.COMMANDS.items()):
+        cmd_p = sub.add_parser(name, help=help_text)
+        cmd_p.add_argument("rest", nargs=argparse.REMAINDER)
+
     args = parser.parse_args(argv)
+
+    if args.cmd in cli_registry.COMMANDS:
+        return cli_registry.COMMANDS[args.cmd][1](args.rest)
 
     if args.cmd == "db":
         if args.db_cmd == "init":
