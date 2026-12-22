@@ -18,6 +18,23 @@ export function Collection({ games, loading, error, grid, setGrid, changePage, a
   const [notice, setNotice] = useState("");
   const missing = games.filter(game => !game.exists).length;
   const shown = games.filter(game => filter === "all" || game.exists === (filter === "installed"));
+  // 封面图数据不在列表响应里（issue #58）：列表只报来源，有真封面的
+  // 再逐款取 meta 的 data_url。隐私模式不取图，卡片继续占位隐藏。
+  const [covers, setCovers] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (privacy) return;
+    let active = true;
+    const wanted = games.filter(game => game.cover && game.cover.source !== "placeholder");
+    void Promise.all(wanted.map(async game => {
+      try {
+        const result = await api.gameMeta(game.name);
+        if (active && result.cover.data_url) {
+          setCovers(prev => ({ ...prev, [game.path]: result.cover.data_url as string }));
+        }
+      } catch { /* 取不到封面就留占位图，不堵游戏库 */ }
+    }));
+    return () => { active = false; };
+  }, [games, privacy]);
   async function rescan() {
     setScanning(true);
     setNotice("");
@@ -55,12 +72,13 @@ export function Collection({ games, loading, error, grid, setGrid, changePage, a
         onAction={() => games.length ? setFilter("all") : changePage("解压")} /> :
       <div className={grid ? "cover-grid" : "game-rows"}>
         {shown.map(game => grid ?
-          <GameCoverCard key={game.path} privacy={privacy} title={game.name}
+          <GameCoverCard key={game.path} privacy={privacy} title={game.title ?? game.name}
+            cover={covers[game.path]}
             subtitle={game.exists ? `已安装  ·  ${formatBytes(game.size_bytes)}` : "目录缺失"}
             selected={!privacy && game.path === choice} onClick={() => { setChoice(game.path); showGame(game); }}
             onToneChange={setTone} onSelectedToneChange={setSelectionTone} /> :
           <button key={game.path} className="game-row" onClick={() => showGame(game)}>
-            <BookOpen size={19} /><strong>{privacy ? "游戏" : game.name}</strong>
+            <BookOpen size={19} /><strong>{privacy ? "游戏" : game.title ?? game.name}</strong>
             <span>{game.exists ? "已安装" : "目录缺失"}</span><span>{formatBytes(game.size_bytes)}</span><ArrowRight size={16} />
           </button>)}
       </div>}
@@ -88,12 +106,16 @@ export function GameDetails({ game, onManage }: { game: Game; onManage: () => vo
     finally { setChecking(false); }
   }
   return <section className="detail-body">
-    <h2>{game.name}</h2>
+    <h2>{game.title ?? game.name}</h2>
     <dl><dt>本机状态</dt><dd>{game.exists ? "已安装" : "目录缺失"}</dd>
       <dt>空间占用</dt><dd>{formatBytes(game.size_bytes)}</dd>
       <dt>游戏目录</dt><dd>{game.path}</dd>
       <dt>存档位置</dt><dd>{game.save_path ?? "未识别"}</dd>
       {game.version && <><dt>版本</dt><dd>{game.version}</dd></>}
+      {game.maker && <><dt>厂商</dt><dd>{game.maker}</dd></>}
+      {game.release_date && <><dt>发售日</dt><dd>{game.release_date}</dd></>}
+      {game.tags?.length > 0 && <><dt>标签</dt><dd>{game.tags.join("、")}</dd></>}
+      {game.memo && <><dt>备注</dt><dd>{game.memo}</dd></>}
       {engine && <><dt>游戏引擎</dt><dd role="status">{engine}</dd></>}
     </dl>
     <div className="choices"><button className="primary" disabled={!game.exists} onClick={detect}><Sparkles size={16} />检测引擎</button>
