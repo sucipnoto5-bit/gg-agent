@@ -447,9 +447,12 @@ class UnrarBackend:
     def _parse_list(stdout: str) -> list[Entry]:
         # Windows 中文版的键名是「名称/类型/大小」，Linux/英文版是 Name/Type/Size
         field = {
-            "Name": "Name", "名称": "Name",
-            "Type": "Type", "类型": "Type",
-            "Size": "Size", "大小": "Size",
+            "Name": "Name",
+            "名称": "Name",
+            "Type": "Type",
+            "类型": "Type",
+            "Size": "Size",
+            "大小": "Size",
         }
         out, cur = [], {}
         for line in stdout.splitlines():
@@ -466,8 +469,7 @@ class UnrarBackend:
             Entry(
                 c["Name"],
                 int(c.get("Size") or 0),
-                is_link="link" in c.get("Type", "").lower()
-                or "链接" in c.get("Type", ""),
+                is_link="link" in c.get("Type", "").lower() or "链接" in c.get("Type", ""),
                 is_dir=c.get("Type", "") in ("Directory", "目录"),
             )
             for c in out
