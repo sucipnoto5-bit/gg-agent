@@ -21,18 +21,21 @@ list 一切正常、解到一半才抛 BadZipFile（issue #27），当时 extrac
 from __future__ import annotations
 
 import importlib.util
+import inspect
 import os
 import re
 import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
 import uuid
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
+from gg_agent.core.cancel import JobCancelled, check_cancel
 from gg_agent.core.safety import SafetyError, validate_archive_entries
 from gg_agent.m2_extractor import diagnose as diag
 from gg_agent.m2_extractor.detect import Detection, probe
@@ -81,7 +84,9 @@ class ExtractorBackend(Protocol):
     formats: set[str]
 
     def list(self, archive: Path, password: str | None = None) -> list[Entry]: ...
-    def extract(self, archive: Path, dest: Path, password: str | None = None) -> None: ...
+    def extract(
+        self, archive: Path, dest: Path, password: str | None = None, should_cancel=None
+    ) -> None: ...
     def test(self, archive: Path, password: str | None = None) -> bool: ...
 
 
@@ -115,9 +120,10 @@ class TarBackend:
         except tarfile.TarError as e:
             raise BackendUnavailable(f"tar 解析失败: {e}") from e
 
-    def extract(self, archive, dest, password=None, det=None, names=None):
+    def extract(self, archive, dest, password=None, det=None, names=None, should_cancel=None):
         with tarfile.open(archive) as t:
             for m in t.getmembers():
+                check_cancel(should_cancel)  # 逐成员查：取消停在成员边界
                 if m.islnk() or m.issym():
                     raise SafetyError(f"拒绝链接条目: {m.name}")
                 rel = names.apply(m.name) if names else m.name
@@ -161,11 +167,12 @@ class ZipBackend:
                 for i in z.infolist()
             ]
 
-    def extract(self, archive, dest, password=None, det=None, names=None):
+    def extract(self, archive, dest, password=None, det=None, names=None, should_cancel=None):
         pwd = password.encode() if password else None
         with self._open(archive, det) as stream, zipfile.ZipFile(stream) as z:
             enc = guess_encoding([i.filename for i in z.infolist()])
             for i in z.infolist():
+                check_cancel(should_cancel)  # 逐成员查；大成员 copyfileobj 内不停
                 name = fix_name(i.filename, enc)
                 # 名字在写盘前就映射好：Windows 上冒号和保留名等不到
                 # 产物核对那步，open() 自己就先抛了
@@ -192,6 +199,40 @@ class ZipBackend:
             return False
 
 
+def _run_cancellable(argv, *, timeout, stdin_data, should_cancel, **popen_kw):
+    """subprocess.run 的可取消版（issue #57）：轮询等待，取消就 kill。
+
+    只在调用方给了 should_cancel 时走这条；没给的保持 subprocess.run
+    原路径，行为一寸不变。communicate 超时后可重复调用（官方文档的
+    重试姿势），input 只在第一次传。kill 后等进程真退出再抛
+    JobCancelled，免得暂存目录还在被写就被移进隔离区。
+    """
+    check_cancel(should_cancel)
+    proc = subprocess.Popen(
+        argv,
+        stdin=subprocess.PIPE if stdin_data is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        **popen_kw,
+    )
+    deadline = time.monotonic() + timeout
+    data = stdin_data
+    while True:
+        try:
+            out, err = proc.communicate(input=data, timeout=0.2)
+            return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+        except subprocess.TimeoutExpired:
+            data = None  # 已喂过/正在喂，重复传 input 会报错
+            if should_cancel is not None and should_cancel():
+                proc.kill()
+                proc.wait()
+                raise JobCancelled("任务已取消，外部解压进程已终止") from None
+            if time.monotonic() > deadline:
+                proc.kill()
+                proc.wait()
+                raise subprocess.TimeoutExpired(argv, timeout) from None
+
+
 class SevenZipBackend:
     """7-Zip 外部进程，格式覆盖最全的那一个。
 
@@ -215,12 +256,27 @@ class SevenZipBackend:
         return bool(self.exe)
 
     def _run(
-        self, args: list[str], timeout: int = 600, stdin_text: str | None = None
+        self,
+        args: list[str],
+        timeout: int = 600,
+        stdin_text: str | None = None,
+        should_cancel=None,
     ) -> subprocess.CompletedProcess:
         if not self.exe:
             raise BackendUnavailable("7-Zip 未安装（待真机/引导下载）")
         # stdin 必须关掉：加密包没给密码时 7z 会在终端等输入，进程直接挂死（实测）。
         # 密码经 stdin 喂入（红线：`-p密码` 不进进程命令行），空 -p 只在包真加密时才触发提示。
+        if should_cancel is not None:
+            return _run_cancellable(
+                [self.exe, "-sccUTF-8", *args],
+                timeout=timeout,
+                stdin_data=stdin_text,
+                should_cancel=should_cancel,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env={**os.environ, "LC_ALL": "C.UTF-8"},
+            )
         return subprocess.run(
             [self.exe, "-sccUTF-8", *args],
             capture_output=True,
@@ -310,16 +366,16 @@ class SevenZipBackend:
             if "Path" in e
         ]
 
-    def extract(self, archive, dest, password=None, det=None, names=None):
+    def extract(self, archive, dest, password=None, det=None, names=None, should_cancel=None):
         # names 用不上：7-Zip 没有改名钩子，产物在调度器移动时再映射
         args = ["x", "-y", f"-o{dest}"] + ([f"-p{password}"] if password else []) + [str(archive)]
-        self._check(self._run(args), "extract")
+        self._check(self._run(args, should_cancel=should_cancel), "extract")
 
-    def extract_best_effort(self, archive, dest, password=None):
+    def extract_best_effort(self, archive, dest, password=None, should_cancel=None):
         """救援：7z 本来就逐文件报错继续解，退出码 2 时产物已经在盘上。
         回 (点名报错的文件, 原文)。"""
         args = ["x", "-y", f"-o{dest}"] + ([f"-p{password}"] if password else []) + [str(archive)]
-        r = self._run(args)
+        r = self._run(args, should_cancel=should_cancel)
         text = r.stdout + r.stderr
         errored = {
             m.group(2).strip(): m.group(1)
@@ -405,18 +461,26 @@ class UnrarBackend:
         )
         return r.stdout[:limit] if r.returncode == 0 and r.stdout else None
 
-    def _run(self, args, stdin_text: str | None = None):
+    def _run(self, args, stdin_text: str | None = None, should_cancel=None):
         if not self.exe:
             raise BackendUnavailable("unrar 未安装")
         # 密码不进命令行：不带 -p 时 unrar 遇加密包会在 stdin 等输入，喂入即可
-        r = subprocess.run(
-            [self.exe, *args],
-            capture_output=True,
-            timeout=600,
-            check=False,
-            input=stdin_text.encode() if stdin_text is not None else None,
-            stdin=None if stdin_text is not None else subprocess.DEVNULL,
-        )
+        if should_cancel is not None:
+            r = _run_cancellable(
+                [self.exe, *args],
+                timeout=600,
+                stdin_data=stdin_text.encode() if stdin_text is not None else None,
+                should_cancel=should_cancel,
+            )
+        else:
+            r = subprocess.run(
+                [self.exe, *args],
+                capture_output=True,
+                timeout=600,
+                check=False,
+                input=stdin_text.encode() if stdin_text is not None else None,
+                stdin=None if stdin_text is not None else subprocess.DEVNULL,
+            )
         # Windows UnRAR 的输出跟系统区域走：中文系统是 GBK，Linux 是
         # UTF-8。先按 UTF-8 解，解不动退 GBK——键名、文件名、错误短语
         # 都要能读，否则清单解析和密码检测全瞎（实测 utf-8/replace 全变
@@ -475,11 +539,12 @@ class UnrarBackend:
             for c in out
         ]
 
-    def extract(self, archive, dest, password=None, det=None, names=None):
+    def extract(self, archive, dest, password=None, det=None, names=None, should_cancel=None):
         dest.mkdir(parents=True, exist_ok=True)
         r = self._run(
             ["x", "-y", str(archive), str(dest) + "/"],
             stdin_text=f"{password}\n" if password else None,
+            should_cancel=should_cancel,
         )
         if r.returncode != 0:
             text = r.stdout + r.stderr
@@ -490,13 +555,14 @@ class UnrarBackend:
                 f"unrar extract 失败 rc={r.returncode}: {' / '.join(tail[-3:])}"
             )
 
-    def extract_best_effort(self, archive, dest, password=None):
+    def extract_best_effort(self, archive, dest, password=None, should_cancel=None):
         """救援：-kb 让 unrar 把 CRC 对不上和截断的残文件留在盘上，
         不加这个开关它会自己删掉，我们连残文件都拿不到。"""
         dest.mkdir(parents=True, exist_ok=True)
         r = self._run(
             ["x", "-y", "-kb", str(archive), str(dest) + "/"],
             stdin_text=f"{password}\n" if password else None,
+            should_cancel=should_cancel,
         )
         text = r.stdout + r.stderr
         # 错误行的措辞跟系统区域走：英文 checksum error，中文 校验和错误/数据错误
@@ -569,12 +635,15 @@ class Py7zrBackend:
                 for f in z.list()
             ]
 
-    def extract(self, archive, dest, password=None, det=None, names=None):
+    def extract(self, archive, dest, password=None, det=None, names=None, should_cancel=None):
         import lzma
 
         from py7zr.exceptions import PasswordRequired as Py7zrPasswordRequired
         from py7zr.exceptions import UnsupportedCompressionMethodError
 
+        # extractall 没有逐文件钩子（issue #57 如实标注）：单包内不可
+        # 中断，取消在它返回后的调度器检查点生效，暂存照样进隔离区。
+        check_cancel(should_cancel)
         stream, z = self._open(archive, password, det)
         with stream, z:
             try:
@@ -925,6 +994,19 @@ class Scheduler:
         ]
         return [diag.antivirus(vanished=gone).as_dict()] if gone else []
 
+    @staticmethod
+    def _cancel_kw(fn, should_cancel) -> dict:
+        """后端支持 should_cancel 才传；旧签名后端（测试替身/外部注入）
+        不该因为新参数 TypeError，取消退化为调度器检查点生效。"""
+        if should_cancel is None:
+            return {}
+        params = inspect.signature(fn).parameters
+        if "should_cancel" in params or any(
+            v.kind is inspect.Parameter.VAR_KEYWORD for v in params.values()
+        ):
+            return {"should_cancel": should_cancel}
+        return {}
+
     def extract(
         self,
         archive: str | Path,
@@ -932,12 +1014,19 @@ class Scheduler:
         password: str | None = None,
         budget: int | None = None,
         recover: bool = False,
+        should_cancel=None,
     ) -> ExtractResult:
         """recover=True 时，全部后端都失败就逐文件救援（见 recover.py）。
 
         默认关：残缺的游戏不该在用户没点头时落进目标目录。密码错误
         和安全拦截永远不救援——前者救出来是垃圾，后者是门本身。
+
+        should_cancel（issue #57）：检查点在每个后端尝试前、产物移入
+        dest 前；后端内部能停的（zip/tar 逐成员、7z/unrar kill 子进程）
+        透传进去。命中抛 JobCancelled，finally 照常把暂存残留移入
+        隔离区，绝不真删。
         """
+        check_cancel(should_cancel)
         archive, dest = Path(archive), Path(dest)
         archive, det, vol, volume_error = self._resolve(archive)
         fmt = det.format
@@ -964,6 +1053,7 @@ class Scheduler:
         source = _Source(archive, det)
         try:
             for backend in cands:
+                check_cancel(should_cancel)
                 # 每个后端一块干净的隔离目录：上一个解到一半崩了
                 # （APK 重叠、BCJ2），残留不能混进下一个的产物核对
                 attempt = staging / backend.name
@@ -990,8 +1080,15 @@ class Scheduler:
                     # 搬进 dest 后只会更短。
                     budget_dir = max((dest, attempt), key=lambda p: len(str(p)))
                     names = plan_names([e.name for e in entries], str(budget_dir))
-                    backend.extract(source.path(backend), attempt, password, det, names=names)
-                except (PasswordRequired, SafetyError):
+                    backend.extract(
+                        source.path(backend),
+                        attempt,
+                        password,
+                        det,
+                        names=names,
+                        **self._cancel_kw(backend.extract, should_cancel),
+                    )
+                except (PasswordRequired, SafetyError, JobCancelled):
                     raise  # 换后端解决不了，见模块 docstring
                 except OSError as e:
                     d = diag.from_os_error(e)
@@ -1014,6 +1111,7 @@ class Scheduler:
                 except Exception as e:
                     errors.append(f"{backend.name}: {type(e).__name__} {e}")
                     continue
+                check_cancel(should_cancel)  # 产物还没进 dest：取消就整块进隔离区
                 moved, product_plan = self._move_products(attempt, dest, limit)
                 return ExtractResult(
                     archive,
@@ -1026,7 +1124,9 @@ class Scheduler:
                 )
             d = diag.diagnose(errors, fmt=fmt, volume=vol, password_supplied=bool(password))
             if recover and d.recoverable:
-                got = self._recover(archive, det, source, staging, dest, password, limit, d)
+                got = self._recover(
+                    archive, det, source, staging, dest, password, limit, d, should_cancel
+                )
                 if got is not None:
                     return got
             return ExtractResult(
@@ -1047,7 +1147,8 @@ class Scheduler:
                 if not remove_empty_tree(staging):
                     recycle(staging, dest.parent / ".quarantine")
 
-    def _recover(self, archive, det, source, staging, dest, password, limit, d):
+    def _recover(self, archive, det, source, staging, dest, password, limit, d, should_cancel=None):
+        check_cancel(should_cancel)
         attempt = staging / "recovery"
         attempt.mkdir()
         if det.format == "zip":
@@ -1096,7 +1197,12 @@ class Scheduler:
                     container=det.container,
                     diagnosis=d2.as_dict(),
                 )
-            errored, text2 = backend_obj.extract_best_effort(path, attempt, password)
+            errored, text2 = backend_obj.extract_best_effort(
+                path,
+                attempt,
+                password,
+                **self._cancel_kw(backend_obj.extract_best_effort, should_cancel),
+            )
             tail = rc != 0 or "unexpected end" in (text + text2).lower()
             report = reconcile(
                 entries,
@@ -1106,6 +1212,7 @@ class Scheduler:
                 note=f"{want} 尽力解压后拿清单对产物；清单本身可能不全",
             )
             backend = f"{want}-recovery"
+        check_cancel(should_cancel)
         moved, plan = self._move_products(attempt, dest, limit)
         if not moved:
             return ExtractResult(

@@ -23,7 +23,12 @@
   审计日志只记条目 id。坏记录（DPAPI 失效、钥匙串条目没了）逐条跳过
   并计数，不让一条拖死整库。
 
-长任务（解压/下载）进任务表跑后台线程，进度经 SSE 推；同步端点只做
+长任务（解压/下载）进任务表跑后台线程，进度经 SSE 推。任务落 SQLite
+（issue #57）：历史、筛选分页、取消、重试都以 jobs 表为准，重启后还在，
+上个进程没跑完的标 interrupted 可重试。取消是协作式的：下载逐块查、
+解压逐成员/子进程 kill/层边界查，暂存与残产物进隔离区、.part 保留、
+已部署不回滚；停不下的窗口（py7zr 单包内、部署拷贝中途）如实标注，
+不假装即时。同步端点只做
 计划和确认门这种快操作。清理/卸载的移动同盘通常瞬间完成，所以同步执行
 但照样发 SSE 事件；跨盘大游戏会占住那一个请求线程，ThreadingHTTPServer
 下其它请求不受影响，这条在文档里写明了。
@@ -36,6 +41,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import inspect
 import json
 import os
 import queue
@@ -56,8 +62,9 @@ from pathlib import Path
 from gg_agent import __version__
 from gg_agent.agent.tools import ConfirmationRequired, ToolRegistry, Workspace
 from gg_agent.core import db, safety
+from gg_agent.core.cancel import JobCancelled, check_cancel
 from gg_agent.core.crypto import CryptoUnavailable, default_crypto
-from gg_agent.core.safety import SafetyError
+from gg_agent.core.safety import SafetyError, recycle, remove_empty_tree
 from gg_agent.m1_downloader.driver import USER_NOTICE, TaskQueue
 from gg_agent.m1_downloader.fallback import (
     DirectoryWatcher,
@@ -113,6 +120,11 @@ _PAN_HOST = re.compile(r"(pan\.quark\.cn|pan\.baidu\.com|123pan|123865|mega\.nz)
 # 与 m5_library.prelaunch._SAVE_DIR_NAMES 同口径：吉里吉里 savedata 等不能漏，
 # 否则卸载保护认不出存档、整目录进隔离区。
 _SAVE_NAMES = ("save", "saves", "savedata", "savefile", "savefiles", "sav", "存档", "save_data")
+JOB_STATUSES = ("queued", "running", "done", "failed", "cancelled")
+JOB_KINDS = ("extract", "download", "openlist")
+# 本进程真在跑的任务 id：启动对账时豁免，免得同进程第二个 SidecarApp
+# 把第一个正在跑的任务误标中断。跨进程靠状态本身（上个进程已死）。
+_ACTIVE_JOB_IDS: set[str] = set()
 
 # SSE 订阅者：每个连接一个队列；publish_event 广播进度事件
 _SUBSCRIBERS: set[queue.Queue] = set()
@@ -178,9 +190,9 @@ class SidecarApp:
         workspace.root = workspace.root.resolve()  # DB 路径与四区校验要同一个基准
         workspace.db_path = workspace.root / "gg_agent.db"
         self.ws = workspace
-        self.reg = ToolRegistry(workspace)
-        self.uninstall_gate = UninstallGate()
         self.scheduler = Scheduler()
+        self.reg = ToolRegistry(workspace, scheduler=self.scheduler)
+        self.uninstall_gate = UninstallGate()
         self._pan_cmd = pan_cmd
         # 凭证后端可注入只是为了测试（FakeCrypto/假 secret-tool）；生产
         # 默认 DPAPI/Secret Service，不可用时密码库端点 503，绝不降级明文。
@@ -211,6 +223,7 @@ class SidecarApp:
         self._switch_lock = threading.Lock()
         self._switching = False
         self._jobs: dict[str, dict] = {}
+        self._job_ctl: dict[str, dict] = {}
         self._cleanup_plans: dict[str, dict] = {}
         self._uninstall_plans: dict[str, dict] = {}
         self._quarantine_restore_plans: dict[str, dict] = {}
@@ -218,7 +231,7 @@ class SidecarApp:
         # token -> {kind, plan_id, plan_hash, expires_at}，一次性且过期
         self._quarantine_tokens: dict[str, dict] = {}
         self._quarantine_token_ttl = quarantine_token_ttl_seconds
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._destructive = threading.Lock()
         # 监控目录（issue #37）：downloads 区手动落稳的新包发 SSE 提示，
         # 不自动解压——用户在 GUI 点头才动。构造时建基线，启动前已有的
@@ -231,6 +244,7 @@ class SidecarApp:
         self._watch_interval = watch_interval
         self._watch_stop = threading.Event()
         self._watch_thread: threading.Thread | None = None
+        self._reconcile_interrupted()
 
     # -- 监控目录 ----------------------------------------------------------
     def poll_watch(self, now: float | None = None) -> list[dict]:
@@ -313,14 +327,120 @@ class SidecarApp:
             raise ApiError(404, "not_found", f"目录不存在：{raw}")
         return resolved
 
-    # -- 任务表 -------------------------------------------------------------
-    def _new_job(self, kind: str, label: str) -> dict:
+    # -- 任务表（issue #57：落 SQLite，重启后历史还在） ----------------------
+    # 内存里只留运行控制（取消事件/清理钩子）；任务本体、状态、结果、
+    # 重试参数都在 jobs 表。params 只存非敏感参数：密码/提取码绝不落库，
+    # password_required 重试时由请求重新带密码，网盘文案重试要重新贴。
+    def _persist_new_job(self, job: dict, params: dict | None) -> None:
+        with db.connect(self.ws.db_path) as conn:
+            conn.execute(
+                "INSERT INTO jobs(id,kind,label,status,progress,message,result_json,"
+                "error_json,params_json,retry_of,cancel_requested,created_at,updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    job["id"],
+                    job["kind"],
+                    job["label"],
+                    job["status"],
+                    job["progress"],
+                    job["message"],
+                    None,
+                    None,
+                    json.dumps(params, ensure_ascii=False) if params else None,
+                    job["retry_of"],
+                    0,
+                    job["created_at"],
+                    job["updated_at"],
+                ),
+            )
+            conn.commit()
+
+    def _persist_job(self, job: dict) -> None:
+        with db.connect(self.ws.db_path) as conn:
+            conn.execute(
+                "UPDATE jobs SET status=?,progress=?,message=?,result_json=?,error_json=?,"
+                "cancel_requested=?,updated_at=? WHERE id=?",
+                (
+                    job["status"],
+                    job["progress"],
+                    job["message"],
+                    json.dumps(job["result"], ensure_ascii=False, default=str)
+                    if job["result"] is not None
+                    else None,
+                    json.dumps(job["error"], ensure_ascii=False, default=str)
+                    if job["error"] is not None
+                    else None,
+                    1 if job["cancel_requested"] else 0,
+                    job["updated_at"],
+                    job["id"],
+                ),
+            )
+            conn.commit()
+
+    @staticmethod
+    def _row_to_job(row) -> dict:
+        def parse(raw):
+            if not raw:
+                return None
+            with contextlib.suppress(ValueError):
+                return json.loads(raw)
+            return None
+
+        return {
+            "id": row["id"],
+            "kind": row["kind"],
+            "label": row["label"],
+            "status": row["status"],
+            "progress": row["progress"],
+            "message": row["message"],
+            "result": parse(row["result_json"]),
+            "error": parse(row["error_json"]),
+            "retry_of": row["retry_of"],
+            "cancel_requested": bool(row["cancel_requested"]),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def _reconcile_interrupted(self) -> None:
+        """启动对账：上个进程留下的 queued/running 是中断，不是还在跑。
+
+        标 failed/interrupted 才能重试；本进程真在跑的（同进程第二个
+        SidecarApp 构造时）靠 _ACTIVE_JOB_IDS 豁免，不误杀。
+        """
+        with db.connect(self.ws.db_path) as conn:
+            rows = conn.execute(
+                "SELECT id FROM jobs WHERE status IN ('queued','running')"
+            ).fetchall()
+            stale = [r["id"] for r in rows if r["id"] not in _ACTIVE_JOB_IDS]
+            for job_id in stale:
+                conn.execute(
+                    "UPDATE jobs SET status='failed',message=?,error_json=?,updated_at=? "
+                    "WHERE id=?",
+                    (
+                        "侧车重启时任务未完成，已标记中断，可重试",
+                        json.dumps(
+                            {
+                                "code": "interrupted",
+                                "message": "侧车重启，任务中断；.part 和已解压产物保留原地",
+                            },
+                            ensure_ascii=False,
+                        ),
+                        time.time(),
+                        job_id,
+                    ),
+                )
+            conn.commit()
+
+    def _new_job(
+        self, kind: str, label: str, params: dict | None = None, retry_of: str | None = None
+    ) -> dict:
         with self._lock:
             switching = self._switching
         if switching:
             # 切换窗口里新任务的路径基准说不清属于哪个工作区，直接拒，
             # GUI 收到 workspace 事件刷新后重提（issue #60）。
             raise ApiError(409, "workspace_switching", "正在切换工作区，稍后再提交任务")
+        now = time.time()
         job = {
             "id": uuid.uuid4().hex[:12],
             "kind": kind,
@@ -330,29 +450,87 @@ class SidecarApp:
             "message": "",
             "result": None,
             "error": None,
-            "created_at": time.time(),
-            "updated_at": time.time(),
+            "retry_of": retry_of,
+            "cancel_requested": False,
+            "created_at": now,
+            "updated_at": now,
         }
+        self._persist_new_job(job, params)
         with self._lock:
-            self._jobs[job["id"]] = job
-            while len(self._jobs) > 100:  # 内存任务表只留最近 100 个，历史在 op_log
-                oldest = min(self._jobs.values(), key=lambda j: j["created_at"])
-                if oldest["id"] == job["id"]:
-                    break
-                self._jobs.pop(oldest["id"], None)
+            self._job_ctl[job["id"]] = {
+                "event": threading.Event(),
+                "on_cancel": None,
+                "job": job,
+                "finalized": False,
+            }
+        publish_event("job", dict(job))
         return job
 
     def _update_job(self, job: dict, **kw) -> None:
         with self._lock:
+            ctl = self._job_ctl.get(job["id"])
+            if (
+                ctl is not None
+                and ctl["finalized"]
+                and job["status"] == "cancelled"
+                and kw.get("status") not in (None, "cancelled")
+            ):
+                return  # 已取消定版：迟到的 running/done 不许覆盖
             job.update(kw, updated_at=time.time())
+            self._persist_job(job)
             snapshot = dict(job)
         publish_event("job", snapshot)
 
-    def _run_job(self, job: dict, fn) -> None:
-        def work():
-            self._update_job(job, status="running")
+    def _should_cancel(self, job: dict):
+        ctl = self._job_ctl.get(job["id"])
+        return ctl["event"].is_set if ctl else (lambda: False)
+
+    def _finalize_cancelled(self, job: dict) -> bool:
+        """取消定版（只跑一次）：清理钩子 + 状态 cancelled + SSE job 帧。
+
+        钩子做各任务自己的善后（解压暂存/残产物进隔离区、下载任务行
+        记 cancelled 且 .part 保留），回的 dict 进 result 让 GUI 看得见
+        文件去哪了。钩子抛错也不能把状态卡在 running：如实记进 result。
+        """
+        with self._lock:
+            ctl = self._job_ctl.get(job["id"])
+            if ctl is None or ctl["finalized"]:
+                return False
+            ctl["finalized"] = True
+            hook = ctl["on_cancel"]
+        cleanup: dict = {}
+        if hook is not None:
             try:
+                cleanup = hook() or {}
+            except Exception as e:  # 善后失败要看见，但状态仍须定版
+                cleanup = {"cleanup_error": f"{type(e).__name__}: {e}"}
+        self._update_job(
+            job,
+            status="cancelled",
+            cancel_requested=True,
+            message=cleanup.pop("message", "任务已取消"),
+            result=cleanup or None,
+            error=None,
+        )
+        return True
+
+    def _run_job(self, job: dict, fn, on_cancel=None) -> None:
+        with self._lock:
+            ctl = self._job_ctl[job["id"]]
+            ctl["on_cancel"] = on_cancel
+        _ACTIVE_JOB_IDS.add(job["id"])
+
+        def work():
+            try:
+                with self._lock:
+                    if ctl["finalized"]:
+                        return
+                    if ctl["event"].is_set():
+                        raise JobCancelled("任务已取消")
+                    self._update_job(job, status="running")
                 result = fn()
+            except JobCancelled:
+                self._finalize_cancelled(job)
             except ApiError as e:
                 self._update_job(
                     job,
@@ -384,20 +562,188 @@ class SidecarApp:
                     error={"code": "job_failed", "message": f"{type(e).__name__}: {e}"},
                 )
             else:
-                self._update_job(job, status="done", progress=1.0, result=result)
+                # fn 正常返回说明活真干完了：取消请求晚于完成时 done 胜，
+                # 已部署的不回滚（issue #57），message 里如实说明。
+                note = ""
+                if ctl["event"].is_set():
+                    deployed = isinstance(result, dict) and result.get("deployed")
+                    note = (
+                        "取消请求到达时已部署完成，不回滚"
+                        if deployed
+                        else "取消请求到达时任务已完成"
+                    )
+                self._update_job(
+                    job,
+                    status="done",
+                    progress=1.0,
+                    result=result,
+                    message=note or job["message"],
+                )
+            finally:
+                _ACTIVE_JOB_IDS.discard(job["id"])
+                with self._lock:
+                    self._job_ctl.pop(job["id"], None)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def jobs(self) -> list[dict]:
-        with self._lock:
-            return sorted((dict(j) for j in self._jobs.values()), key=lambda j: -j["created_at"])
+    def jobs(self, query: dict | None = None) -> dict:
+        """GET /api/jobs：按状态/类型/创建时间筛选 + 分页，重启后还在。
+
+        query 是 parse_qs 形状（值是 list）。since/until 是 epoch 秒
+        （含 since、不含 until），limit 默认 100 上限 500。回
+        {jobs,total,limit,offset}，jobs 键与旧响应兼容。
+        """
+        query = query or {}
+
+        def one(name):
+            values = query.get(name) or []
+            return values[0] if values else None
+
+        where, args = [], []
+        status, kind = one("status"), one("kind")
+        if status is not None:
+            if status not in JOB_STATUSES:
+                raise _bad("invalid_filter", f"status 必须是 {'/'.join(JOB_STATUSES)} 之一")
+            where.append("status=?")
+            args.append(status)
+        if kind is not None:
+            if kind not in JOB_KINDS:
+                raise _bad("invalid_filter", f"kind 必须是 {'/'.join(JOB_KINDS)} 之一")
+            where.append("kind=?")
+            args.append(kind)
+        for name, op in (("since", ">="), ("until", "<")):
+            raw = one(name)
+            if raw is not None:
+                try:
+                    value = float(raw)
+                except ValueError:
+                    raise _bad("invalid_filter", f"{name} 必须是 epoch 秒（数字）") from None
+                where.append(f"created_at{op}?")
+                args.append(value)
+        try:
+            limit = int(one("limit")) if one("limit") is not None else 100
+            offset = int(one("offset")) if one("offset") is not None else 0
+        except ValueError:
+            raise _bad("invalid_filter", "limit/offset 必须是整数") from None
+        if not 1 <= limit <= 500 or offset < 0:
+            raise _bad("invalid_filter", "limit 须在 1..500，offset 须 ≥0")
+        clause = f"WHERE {' AND '.join(where)}" if where else ""
+        with db.connect(self.ws.db_path) as conn:
+            total = conn.execute(f"SELECT COUNT(*) FROM jobs {clause}", args).fetchone()[0]
+            rows = conn.execute(
+                f"SELECT * FROM jobs {clause} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+                [*args, limit, offset],
+            ).fetchall()
+        return {
+            "jobs": [self._row_to_job(r) for r in rows],
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+        }
 
     def job(self, job_id: str) -> dict:
-        with self._lock:
-            job = self._jobs.get(job_id)
-        if job is None:
+        with db.connect(self.ws.db_path) as conn:
+            row = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if row is None:
             raise ApiError(404, "not_found", f"任务不存在：{job_id}")
-        return dict(job)
+        return self._row_to_job(row)
+
+    def _job_params(self, job_id: str) -> dict:
+        with db.connect(self.ws.db_path) as conn:
+            row = conn.execute("SELECT params_json FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if row is None or not row["params_json"]:
+            return {}
+        with contextlib.suppress(ValueError):
+            parsed = json.loads(row["params_json"])
+            return parsed if isinstance(parsed, dict) else {}
+        return {}
+
+    def cancel_job(self, job_id: str) -> tuple[int, dict]:
+        """POST /api/jobs/<id>/cancel。
+
+        queued 立即定版 cancelled（200）；running 置取消事件等检查点
+        停下（202，cancel_requested=true，SSE job 帧随后报 cancelled）；
+        已 cancelled 幂等 200；done/failed 是 409。检查点覆盖：下载
+        逐块、解压逐成员/子进程 kill/层边界；py7zr 单包内、部署
+        copytree 中途停不下，晚到的取消按 done+说明处理，不假装。
+        """
+        current = self.job(job_id)  # 404 在这里
+        if current["status"] == "cancelled":
+            return 200, current
+        if current["status"] in ("done", "failed"):
+            raise ApiError(409, "job_not_cancellable", f"任务已{current['status']}，不能取消")
+        with self._lock:
+            ctl = self._job_ctl.get(job_id)
+        if ctl is None:
+            raise ApiError(409, "job_not_cancellable", "任务不在本进程运行，无法取消")
+        ctl["event"].set()
+        if current["status"] == "queued":
+            self._finalize_cancelled(ctl["job"])
+            return 200, dict(ctl["job"])
+        self._update_job(ctl["job"], cancel_requested=True, message="已请求取消，等待当前步骤停下")
+        return 202, dict(ctl["job"])
+
+    def retry_job(self, job_id: str, body: dict) -> dict:
+        """POST /api/jobs/<id>/retry：用原参数新建任务，带 retry_of。
+
+        只重试 failed/cancelled。密码/提取码不落库：extract 可在 body
+        带 password（password_required 失败的主路径），网盘任务要重新
+        贴 text。同步校验不过（如密码仍错、包没了）直接回那个错误，
+        不造一个注定失败的任务行。
+        """
+        current = self.job(job_id)
+        if current["status"] not in ("failed", "cancelled"):
+            raise ApiError(
+                409,
+                "job_not_retryable",
+                f"只有 failed/cancelled 能重试，当前是 {current['status']}",
+            )
+        params = self._job_params(job_id)
+        kind = current["kind"]
+        if kind == "extract":
+            if not params.get("archive"):
+                raise _bad("retry_unsupported", "这个解压任务没存原参数，重新从解压页提交")
+            password = body.get("password")
+            if password is not None and (
+                not isinstance(password, str) or len(password) > 1024 or "\x00" in password
+            ):
+                raise _bad("invalid_password", "password 必须是字符串（≤1024 字，不含 NUL）")
+            return self.extract_job(
+                {
+                    "archive": params["archive"],
+                    "password": password,
+                    "deploy_as": params.get("deploy_as"),
+                    "recover": bool(params.get("recover")),
+                    "share_text": body.get("share_text"),
+                },
+                retry_of=job_id,
+            )
+        if kind == "download":
+            if params.get("route") == "pan-engine":
+                text = body.get("text") or body.get("url")
+                if not text:
+                    raise _bad(
+                        "retry_unsupported",
+                        "网盘分享文案含提取码，不落库；重试时把文案重新贴在 text 里",
+                    )
+                return self.download_job({"text": text}, retry_of=job_id)
+            url = params.get("url") or body.get("text") or body.get("url")
+            if not url:
+                raise _bad("retry_unsupported", "这个下载任务没存原链接，重新提交")
+            return self.download_job(
+                {
+                    "text": url,
+                    "expected_sha256": params.get("expected_sha256"),
+                    "_dest_rel": params.get("dest"),
+                    "_task_id": params.get("task_id"),
+                },
+                retry_of=job_id,
+            )
+        if kind == "openlist":
+            if not params.get("path"):
+                raise _bad("retry_unsupported", "这个 OpenList 任务没存原路径，重新提交")
+            return self.openlist_download({"path": params["path"]}, retry_of=job_id)
+        raise _bad("retry_unsupported", f"任务类型 {kind} 不支持重试")
 
     # -- 密码库 -------------------------------------------------------------
     def _vault(self, conn) -> PasswordVault:
@@ -535,7 +881,18 @@ class SidecarApp:
     # -- 状态与文件 ---------------------------------------------------------
     def status(self) -> dict:
         backends = {b.name: bool(getattr(b, "exe", True)) for b in self.scheduler.backends}
+        with db.connect(self.ws.db_path) as conn:
+            counts = {
+                r["status"]: r["n"]
+                for r in conn.execute("SELECT status, COUNT(*) AS n FROM jobs GROUP BY status")
+            }
         return {
+            # 进行中任务数（issue #57）：queued+running，GUI 角标不用拉全表
+            "jobs": {
+                "active": counts.get("queued", 0) + counts.get("running", 0),
+                "queued": counts.get("queued", 0),
+                "running": counts.get("running", 0),
+            },
             "version": __version__,
             "platform": sys.platform,
             "workspace": str(self.ws.root),
@@ -1210,7 +1567,7 @@ class SidecarApp:
         )
         return found or None, skipped
 
-    def extract_job(self, body: dict) -> dict:
+    def extract_job(self, body: dict, retry_of: str | None = None) -> dict:
         archive = self.zone_path(
             body.get("archive"), ("downloads", "extracted"), field="archive", kind="file"
         )
@@ -1240,7 +1597,7 @@ class SidecarApp:
             raise _bad("safety_blocked", plan["safety_error"], {"diagnosis": plan.get("diagnosis")})
         if (plan.get("diagnosis") or {}).get("code") == "disk_full":
             raise _bad("disk_full", plan["diagnosis"]["message"], {"diagnosis": plan["diagnosis"]})
-        if plan["dest_exists"]:
+        if plan["dest_exists"] and not retry_of:
             raise ApiError(
                 409,
                 "extracted_exists",
@@ -1271,7 +1628,26 @@ class SidecarApp:
         deploy_as = body.get("deploy_as") or None
         if deploy_as is not None and (not isinstance(deploy_as, str) or not deploy_as.strip()):
             raise _bad("invalid_game_name", "deploy_as 要么不给，要么是非空游戏名")
-        job = self._new_job("extract", archive.name)
+        # 重试时上次的残产物先移隔离区（可复原、零真删），不然
+        # password_required 重试会被 extracted_exists 挡死。只动
+        # extracted/<包名> 这一个确定目录，且在全部同步校验之后。
+        dest_dir = self.ws.root / "extracted" / archive.stem
+        quarantined_previous = None
+        if retry_of and dest_dir.is_dir() and any(dest_dir.iterdir()):
+            quarantined_previous = self.rel(
+                recycle(dest_dir, self.ws.root / ".quarantine").location
+            )
+        job = self._new_job(
+            "extract",
+            archive.name,
+            params={
+                "archive": self.rel(archive),
+                "deploy_as": deploy_as,
+                "recover": recover,
+            },
+            retry_of=retry_of,
+        )
+        should_cancel = self._should_cancel(job)
 
         def work():
             if not archive.is_relative_to(self.ws.root):
@@ -1297,8 +1673,13 @@ class SidecarApp:
                 found, _source, _skipped = self._find_password(Path(path))
                 return found or password
 
+            check_cancel(should_cancel)
             result = self.reg.extract(
-                str(archive), password_for=password_for, on_progress=progress, recover=recover
+                str(archive),
+                password_for=password_for,
+                on_progress=progress,
+                recover=recover,
+                should_cancel=should_cancel,
             )
             out = {
                 "archive": self.rel(archive),
@@ -1310,15 +1691,29 @@ class SidecarApp:
                 "operation_id": result["operation_id"],
                 "password_source": password_source,
                 "deployed": None,
+                "quarantined_previous_dest": quarantined_previous,
             }
             if deploy_as:
+                check_cancel(should_cancel)  # 部署前最后一道：部署后不回滚
                 self._update_job(job, message=f"部署到游戏区：{deploy_as}")
                 out["deployed"] = self.deploy(
                     {"extracted": out["dest"], "game_name": deploy_as.strip()}
                 )
             return out
 
-        self._run_job(job, work)
+        def on_cancel() -> dict:
+            # 暂存残留已由调度器 finally 移入 extracted/.quarantine；
+            # 这里处理已移入 dest 的残产物，同样只进隔离区不真删。
+            out = {"message": "解压已取消，暂存与残产物已移入隔离区（可复原）"}
+            if dest_dir.is_dir() and any(dest_dir.iterdir()):
+                out["quarantined_dest"] = self.rel(
+                    recycle(dest_dir, self.ws.root / ".quarantine").location
+                )
+            elif dest_dir.is_dir():
+                remove_empty_tree(dest_dir)
+            return out
+
+        self._run_job(job, work, on_cancel=on_cancel)
         return job
 
     # -- 下载 ---------------------------------------------------------------
@@ -1341,7 +1736,7 @@ class SidecarApp:
             )
         return self._pan
 
-    def download_job(self, body: dict) -> dict:
+    def download_job(self, body: dict, retry_of: str | None = None) -> dict:
         text = body.get("text") or body.get("url") or ""
         if not isinstance(text, str) or not text.strip():
             raise _bad("invalid_link", "把直链或分享文案放在 text 里")
@@ -1358,19 +1753,49 @@ class SidecarApp:
                     "不假装入队：配置引擎后重试，或手动下到 downloads 区再解压。",
                     {"pan": found["pan"]},
                 )
-            return self._pan_job(text)
+            return self._pan_job(text, retry_of=retry_of)
         if not found["direct"]:
             raise _bad("no_link_found", "文案里没找到可下载的直链或网盘链接")
         url = found["direct"][0]
-        name = safe_filename(url)
-        dest = self.ws.root / "downloads" / name
-        n = 1
-        while dest.exists():  # 不静默覆盖已下的包；.part 续传不受影响
-            dest = self.ws.root / "downloads" / f"{Path(name).stem}-{n}{Path(name).suffix}"
-            n += 1
+        # 重试复用原 dest/.part 和原 download_tasks 行（续传接着下）；
+        # _dest_rel/_task_id 只在 retry_of 时认，HTTP 直传不生效，
+        # 免得外部调用方指定落点或劫持别人的任务行。
+        dest = None
+        task_id = None
+        if retry_of and body.get("_dest_rel"):
+            dest = self.zone_path(body["_dest_rel"], ("downloads",), field="dest")
+            if dest.parent != (self.ws.root / "downloads").resolve():
+                raise _bad("invalid_path", "重试落点必须是 downloads 区顶层文件")
+        if dest is None:
+            name = safe_filename(url)
+            dest = self.ws.root / "downloads" / name
+            n = 1
+            while dest.exists():  # 不静默覆盖已下的包；.part 续传不受影响
+                dest = self.ws.root / "downloads" / f"{Path(name).stem}-{n}{Path(name).suffix}"
+                n += 1
         with db.connect(self.ws.db_path) as conn:
-            task_id = TaskQueue(conn).add(url, str(dest), provider="direct")
-        job = self._new_job("download", dest.name)
+            queue = TaskQueue(conn)
+            if retry_of and body.get("_task_id"):
+                with contextlib.suppress(Exception):
+                    row = queue.get(str(body["_task_id"]))
+                    if row["status"] in ("failed", "cancelled"):
+                        queue.transition(row["id"], "queued")
+                        task_id = row["id"]
+            if task_id is None:
+                task_id = queue.add(url, str(dest), provider="direct")
+        job = self._new_job(
+            "download",
+            dest.name,
+            params={
+                "route": "direct",
+                "url": url,
+                "expected_sha256": expected,
+                "dest": self.rel(dest),
+                "task_id": task_id,
+            },
+            retry_of=retry_of,
+        )
+        should_cancel = self._should_cancel(job)
 
         def work():
             if not dest.is_relative_to(self.ws.root):
@@ -1382,9 +1807,11 @@ class SidecarApp:
                 with db.connect(self.ws.db_path) as conn:
                     TaskQueue(conn).transition(task_id, status, detail)
 
+            check_cancel(should_cancel)
             transition("downloading")
             try:
                 health = health_check(url)
+                check_cancel(should_cancel)
                 if not health["ok"]:
                     raise _bad("download_unreachable", f"链接探活失败：{health.get('error')}")
                 last = [0.0]
@@ -1400,7 +1827,15 @@ class SidecarApp:
                         message=f"已下 {done} 字节" + (f" / {total}" if total else "（总长未知）"),
                     )
 
-                path = direct_download(url, dest, expected_sha256=expected, on_progress=progress)
+                path = direct_download(
+                    url,
+                    dest,
+                    expected_sha256=expected,
+                    on_progress=progress,
+                    should_cancel=should_cancel,
+                )
+            except JobCancelled:
+                raise  # 任务行由 on_cancel 记 cancelled，.part 保留
             except Exception as e:
                 with contextlib.suppress(Exception):
                     transition("failed", f"{type(e).__name__}: {e}"[:300])
@@ -1413,17 +1848,36 @@ class SidecarApp:
                 "size": path.stat().st_size,
             }
 
-        self._run_job(job, work)
+        def on_cancel() -> dict:
+            part = dest.with_name(dest.name + ".part")
+            with contextlib.suppress(Exception), db.connect(self.ws.db_path) as conn:
+                TaskQueue(conn).transition(task_id, "cancelled")
+            return {
+                "message": "下载已取消，.part 保留，重试可续传",
+                "route": "direct",
+                "task_id": task_id,
+                "part": self.rel(part) if part.exists() else None,
+                "part_size": part.stat().st_size if part.exists() else 0,
+            }
+
+        self._run_job(job, work, on_cancel=on_cancel)
         return {**job, "task_id": task_id}
 
-    def _pan_job(self, text: str) -> dict:
-        job = self._new_job("download", "网盘任务")
+    def _pan_job(self, text: str, retry_of: str | None = None) -> dict:
+        # 分享文案含提取码，不落库（红线7）：params 只记路线，
+        # 重试时 retry_job 要求重新贴 text。
+        job = self._new_job(
+            "download", "网盘任务", params={"route": "pan-engine"}, retry_of=retry_of
+        )
+        should_cancel = self._should_cancel(job)
 
         def work():
+            check_cancel(should_cancel)
             client = self._pan_client()
             shares = client.detect(text)
             if not shares:
                 raise _bad("pan_no_share", "pan-engine 没识别到分享（链接可能过期）")
+            check_cancel(should_cancel)  # 提交引擎前最后一道；提交后无法召回
             task = client.download(shares[0], str(self.ws.root / "downloads"))
             # 任务只是交给了引擎，下载本身在引擎里跑、进度走 pan 事件。
             # 这里说 submitted，不说 done，免得 GUI 以为文件已经在了。
@@ -1435,7 +1889,11 @@ class SidecarApp:
                 "detail": "已提交引擎；完成状态看引擎任务列表，真账号链路待真机扫码验证",
             }
 
-        self._run_job(job, work)
+        self._run_job(
+            job,
+            work,
+            on_cancel=lambda: {"message": "网盘任务已取消（尚未提交引擎）"},
+        )
         return job
 
     def downloads(self) -> dict:
@@ -1468,7 +1926,7 @@ class SidecarApp:
             "entries": [{k: f.get(k) for k in ("name", "is_dir", "size")} for f in entries],
         }
 
-    def openlist_download(self, body: dict) -> dict:
+    def openlist_download(self, body: dict, retry_of: str | None = None) -> dict:
         if self.openlist is None:
             raise _bad(
                 "openlist_not_configured",
@@ -1477,19 +1935,37 @@ class SidecarApp:
         src = body.get("path") or ""
         if not isinstance(src, str) or not src.strip() or "\x00" in src:
             raise _bad("invalid_path", "path 必须是 OpenList 内的路径")
-        job = self._new_job("openlist", Path(src).name)
+        job = self._new_job(
+            "openlist", Path(src).name, params={"path": src.strip()}, retry_of=retry_of
+        )
+        should_cancel = self._should_cancel(job)
 
         def work():
+            last = [0.0]
+
             def progress(done, total):
+                now = time.time()
+                if now - last[0] < 0.2 and done != total:
+                    return  # 与直链同节流：进度落库不用每 256KB 一写
+                last[0] = now
                 self._update_job(
                     job,
                     progress=(done / total) if total else None,
                     message=f"已下 {done} 字节" + (f" / {total}" if total else "（总长未知）"),
                 )
 
+            check_cancel(should_cancel)
+            # 旧签名客户端（测试替身）不传 should_cancel，取消退化为
+            # 入口检查点；真 OpenListClient 透传到 direct_download 逐块查。
+            extra = {}
+            params = inspect.signature(self.openlist.download).parameters
+            if "should_cancel" in params or any(
+                v.kind is inspect.Parameter.VAR_KEYWORD for v in params.values()
+            ):
+                extra["should_cancel"] = should_cancel
             try:
                 path = self.openlist.download(
-                    src.strip(), self.ws.root / "downloads", on_progress=progress
+                    src.strip(), self.ws.root / "downloads", on_progress=progress, **extra
                 )
             except OpenListError as e:
                 raise _openlist_api_error(e) from e
@@ -1499,7 +1975,14 @@ class SidecarApp:
                 "size": path.stat().st_size,
             }
 
-        self._run_job(job, work)
+        self._run_job(
+            job,
+            work,
+            on_cancel=lambda: {
+                "message": "OpenList 下载已取消，.part 保留在 downloads 区，重试可续传",
+                "route": "openlist",
+            },
+        )
         return job
 
     # -- 清理：计划 → 确认 → 执行 -------------------------------------------
@@ -2251,7 +2734,7 @@ def make_server(
                         "侧车没配置工作区（GG_AGENT_WORKSPACE），业务端点不可用",
                     )
                 body = self._body() if method in ("POST", "PATCH") else {}
-                job_match = re.fullmatch(r"/api/jobs/([0-9a-f]+)", path)
+                job_match = re.fullmatch(r"/api/jobs/([0-9a-f]+)(?:/(cancel|retry))?", path)
                 meta_match = re.fullmatch(r"/api/library/games/(.+)/meta", path)
                 if meta_match:
                     # <name> 是单个目录名（URL 编码）；解码后含分隔符等
@@ -2304,7 +2787,7 @@ def make_server(
                         202,
                         {"job": app.verify_volumes_job(body)},
                     ),
-                    ("GET", "/api/jobs"): lambda: (200, {"jobs": app.jobs()}),
+                    ("GET", "/api/jobs"): lambda: (200, app.jobs(query)),
                     ("POST", "/api/downloads/detect"): lambda: (
                         200,
                         app.detect_links(str(body.get("text") or "")),
@@ -2354,8 +2837,16 @@ def make_server(
                         {"job": app.openlist_download(body)},
                     ),
                 }
-                if method == "GET" and job_match:
-                    return self._send(200, {"job": app.job(job_match.group(1))})
+                if job_match:
+                    job_id, action = job_match.group(1), job_match.group(2)
+                    if action is None and method == "GET":
+                        return self._send(200, {"job": app.job(job_id)})
+                    if action == "cancel" and method == "POST":
+                        code, cancelled = app.cancel_job(job_id)
+                        return self._send(code, {"job": cancelled})
+                    if action == "retry" and method == "POST":
+                        return self._send(202, {"job": app.retry_job(job_id, body)})
+                    raise ApiError(405, "method_not_allowed", f"{path} 不支持 {method}")
                 handler = routes.get((method, path))
                 if handler is None:
                     if any(p == path for _, p in routes):
