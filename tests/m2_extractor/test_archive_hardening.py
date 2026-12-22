@@ -287,8 +287,16 @@ def test_huge_mp4_plus_rar(tmp_path, src):
     assert det.offset == det.container_end == 32 + pad + 8 + len(MP4) - 32
     assert elapsed < 2, f"探测读了媒体数据？用了 {elapsed:.1f}s"
     # unrar 自己打不开这个偏移，解开靠物化
-    probe_unrar = subprocess.run([UNRAR, "lt", str(arc)], capture_output=True, text=True)
-    assert "not RAR archive" in probe_unrar.stdout  # 它自己找不到这个偏移的包
+    probe_unrar = subprocess.run([UNRAR, "lt", str(arc)], capture_output=True)
+    # 中文 Windows 上 unrar 输出 GBK 且措辞是中文，text=True/utf-8 会
+    # 直接抛 UnicodeDecodeError。先 utf-8、解不动退 GBK（同 #44 的
+    # _decode_console），措辞双语都认（unrar 这情形返回码是 0，
+    # Linux 实测，不能拿返回码断言）。
+    try:
+        out = probe_unrar.stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        out = probe_unrar.stdout.decode("gbk", errors="replace")
+    assert "not RAR archive" in out or "不是" in out  # 它自己找不到这个偏移的包
     r = Scheduler().extract(arc, tmp_path / "out")
     assert "game.exe" in {p.name for p in r.files}, r.degraded
 
@@ -518,6 +526,35 @@ def test_zip_with_windows_hostile_names(tmp_path):
     with pytest.raises(SafetyError):
         Scheduler().extract(evil, tmp_path / "o2")
     assert Scheduler().inspect(evil)["diagnosis"]["code"] == "safety_blocked"
+
+
+def test_long_name_budget_counts_staging_attempt(tmp_path):
+    """#45：dest 刚好放得下、staging attempt 放不下时也要削名。
+
+    隔离区是 dest.parent/.staging-xxxxxxxx/<backend>，比 dest 长
+    二十来字符。只按 dest 算预算，Windows 上写进隔离区就超
+    MAX_PATH，整个任务被误诊成包损坏。Linux 上用长度断言复现：
+    映射后的名字拼上 attempt 长度也必须 ≤259。
+    """
+    deep = tmp_path / ("d" * 60)
+    dest = deep / "out"
+    arc = tmp_path / "g.zip"
+    with zipfile.ZipFile(arc, "w") as z:
+        z.writestr("long/" + "n" * 280 + ".bin", "z")
+        z.writestr("ok.txt", "x")
+    r = Scheduler().extract(arc, dest)
+    assert len(r.files) == 2, r.degraded
+    attempt = str(dest.parent / ".staging-12345678" / "zip-stdlib")
+    for p in r.files:
+        rel = p.relative_to(dest).as_posix()
+        assert windows_violations(rel, attempt) == [], rel
+
+
+def test_windows_long_path_winerror_diagnosis():
+    """Windows 长路径 winerror=206、errno 却是通用值，不能误诊损坏。"""
+    e = OSError(2, "The filename or extension is too long")
+    e.winerror = 206
+    assert diagnose.from_os_error(e).code == "path_too_long"
 
 
 # -- 损坏救援 -----------------------------------------------------------------

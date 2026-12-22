@@ -981,7 +981,13 @@ class Scheduler:
                             container=det.container,
                             diagnosis=d.as_dict(),
                         )
-                    names = plan_names([e.name for e in entries], str(dest))
+                    # 名字预算按实际写盘的 attempt 算：staging 比 dest
+                    # 长一截（.staging-xxxxxxxx/<backend>），只按 dest
+                    # 削名会在 Windows 上写进隔离区时超 MAX_PATH（#45
+                    # 实测 dest 刚好 259、attempt 280）。取两者较长者，
+                    # 搬进 dest 后只会更短。
+                    budget_dir = max((dest, attempt), key=lambda p: len(str(p)))
+                    names = plan_names([e.name for e in entries], str(budget_dir))
                     backend.extract(source.path(backend), attempt, password, det, names=names)
                 except (PasswordRequired, SafetyError):
                     raise  # 换后端解决不了，见模块 docstring
@@ -1041,7 +1047,8 @@ class Scheduler:
         attempt = staging / "recovery"
         attempt.mkdir()
         if det.format == "zip":
-            report = recover_zip(archive, det, attempt, password, limit, str(dest))
+            budget_dir = max((dest, attempt), key=lambda p: len(str(p)))
+            report = recover_zip(archive, det, attempt, password, limit, str(budget_dir))
             backend = "zip-recovery"
         else:
             want = "unrar" if det.format in ("rar", "rar5") else "7zip"
