@@ -1453,12 +1453,20 @@ def make_server(
     if app is not None:
         app.start_watcher()
         _close = server.server_close
+        _shutdown = server.shutdown
 
         def server_close() -> None:
             app.stop_watcher()
             _close()
 
+        def shutdown() -> None:
+            # 只调 shutdown 不调 server_close 的调用方（不少测试）也不能
+            # 把监控线程漏出去：它会继续往全局 SSE 订阅者发 watch 事件。
+            app.stop_watcher()
+            _shutdown()
+
         server.server_close = server_close  # type: ignore[method-assign]
+        server.shutdown = shutdown  # type: ignore[method-assign]
     return server, token
 
 
