@@ -79,7 +79,9 @@ from gg_agent.m2_extractor.password_harvest import harvest_passwords
 from gg_agent.m2_extractor.passwords import (
     PasswordVault,
     default_builtin_path,
+    dictionary_candidates,
     load_builtin,
+    shared_db_candidates,
     try_passwords,
 )
 from gg_agent.m2_extractor.scheduler import PasswordRequired, Scheduler
@@ -135,6 +137,31 @@ def publish_event(kind: str, data: dict) -> None:
     for q in list(_SUBSCRIBERS):
         with contextlib.suppress(queue.Full):  # 慢订阅者丢事件，绝不堵住发布方
             q.put_nowait({"kind": kind, "data": data, "ts": time.time()})
+
+
+def _shared_db_endpoints() -> list[str]:
+    """共享密码库端点列表：assets/pwd_dict/endpoints.json，形如 ["https://…?md5={md5}"]。
+
+    文件不存在或坏了都返回空列表（不发网络请求）。指纹查询只发 MD5，
+    不发文件名与内容；端点自担可用性，失败在查询处静默跳过。
+    """
+    cfg = default_builtin_path().parent / "endpoints.json"
+    try:
+        if not cfg.exists() or cfg.stat().st_size > 64 * 1024:
+            return []  # 配置是手写小文件，超大当坏配置，不整读进内存
+    except OSError:
+        return []
+    try:
+        data = json.loads(cfg.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+        return []
+    # 形状必须核：字符串/数字顶层、endpoints 写成字符串之类一律当坏
+    # 配置回空列表，不能让它在解压时抛 AttributeError 或逐字当端点。
+    if isinstance(data, dict):
+        data = data.get("endpoints", [])
+    if not isinstance(data, list):
+        return []
+    return [u.strip() for u in data if isinstance(u, str) and u.strip()][:64]
 
 
 class ApiError(Exception):
@@ -1529,12 +1556,15 @@ class SidecarApp:
             if self.scheduler.test_password(archive, c.value):
                 return c.value, c.source, []
         fmt = self.scheduler.inspect(archive)["format"]
-        found, skipped = self._vault_password(archive, fmt)
-        return found, ("vault" if found else None), skipped
+        found, source, skipped = self._vault_password(archive, fmt)
+        return found, (source if found else None), skipped
 
-    def _vault_password(self, archive: Path, fmt: str) -> tuple[str | None, list[int]]:
-        """没给密码时试密码库（用户库+内置字典）。回 (密码, 跳过的坏记录 id)。
+    def _vault_password(self, archive: Path, fmt: str) -> tuple[str | None, str | None, list[int]]:
+        """没给密码时试密码库（用户库+内置字典）→ 本地字典 → 共享密码库。
 
+        来源如实回报：vault / dict / shared-db。共享库只发本地算的 MD5
+        指纹，文件与文件名都不出网；端点在 assets/pwd_dict/endpoints.json
+        配了才查，失败静默跳过（端点可能下线，实测 cjtecc 已锁 APP 端）。
         坏记录不再拖死整库：candidates 逐条跳过，这里把计数记进 op_log
         （只记 id，不记任何明文），调用方再把条数带进错误 details，用户
         在 GUI 里看得见「有 N 条读不了」，而不是莫名其妙密码全失效。
@@ -1555,16 +1585,52 @@ class SidecarApp:
                         detail=f"{len(skipped)} 条密码记录解不开已跳过，id={skipped}",
                     )
         except ApiError:
-            return None, skipped  # 本机没凭证后端：没候选，不是解压的错
+            candidates = []  # 本机没凭证后端：密码本没候选，字典/共享库照试
         except (sqlite3.Error, OSError):
-            return None, skipped  # 库锁/IO 都只是没候选；真 bug 不吞
-        if not candidates:
-            return None, skipped
+            candidates = []  # 库锁/IO 都只是密码本没候选；真 bug 不吞
         backends = self.scheduler.candidates(fmt)
-        found = try_passwords(
-            archive, candidates, lambda path, pwd: any(b.test(path, pwd) for b in backends)
-        )
-        return found or None, skipped
+
+        def test_fn(path, pwd):
+            return any(b.test(path, pwd) for b in backends)
+
+        # 三级懒顺序：上一级命中就不读下一级、更不发网络请求。先把
+        # 三级候选全收集再试，会在本地明明能开时也把指纹发给共享库。
+        # tried 跨级去重，同一密码不重复验证。
+        tried: set[str] = set()
+        found = try_passwords(archive, candidates, test_fn)
+        if found == "":
+            # 无密码就能开（inspect 误判/竞态）：到此为止。继续走字典
+            # 会把任意候选误报成密码（未加密 zip 忽略 pwd），走共享库
+            # 更会为一个不需要密码的包白白披露指纹。
+            return None, None, skipped
+        if found:
+            return found, "vault", skipped
+        tried.update(candidates)
+        # 本地字典：assets 内置 + 工作区 pwd_dict/*.txt（一行一条，# 注释）。
+        # 7z/rar 后端逐条是全量 test，大字典给总预算防挂死（单条耗时
+        # 不在预算内）；超预算停试并记 op_log，不假装试完了。
+        dict_candidates = [
+            p
+            for p in dictionary_candidates(
+                [default_builtin_path().parent, self.ws.root / "pwd_dict"]
+            )
+            if p not in tried
+        ]
+        deadline = time.monotonic() + 300
+        found = try_passwords(archive, dict_candidates, test_fn, test_none=False, deadline=deadline)
+        if found:
+            return found, "dict", skipped
+        if dict_candidates and time.monotonic() >= deadline:
+            self.ws.log("m2", "password_dict_budget", "", status="failed", target=archive.name)
+        tried.update(dict_candidates)
+        # 共享密码库指纹查询：本地两级都 miss 且配了端点才算指纹发请求
+        endpoints = _shared_db_endpoints()
+        if endpoints:
+            shared = [p for p in shared_db_candidates(archive, endpoints) if p not in tried]
+            found = try_passwords(archive, shared, test_fn, test_none=False)
+            if found:
+                return found, "shared-db", skipped
+        return None, None, skipped
 
     def extract_job(self, body: dict, retry_of: str | None = None) -> dict:
         archive = self.zone_path(
