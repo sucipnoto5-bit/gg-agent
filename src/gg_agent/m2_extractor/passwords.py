@@ -1,7 +1,7 @@
 """密码库（D5）：匹配策略 + 自动试密码 + 用户库加密存储 + GUI 管理面。
 
-内置字典只接线不放内容：具体资源站密码要不要进公开仓库等 Sato 拍板
-（人工清单），所以 assets 占位为空，文件在就加载、不在就是空字典。
+内置字典在 assets/pwd_dict/builtin.json（通用池内容经 Sato 拍板落地，
+来源见该目录 README），文件在就加载、不在就是空字典。
 密码绝不进日志/op_log（红线7）。
 
 管理面的形状是刻意的：
@@ -21,6 +21,8 @@ import json
 import os
 import re
 import sqlite3
+import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -155,11 +157,26 @@ class PasswordVault:
         return out
 
 
-def try_passwords(archive, candidates: list[str], test_fn) -> str | None:
-    """低成本逐个验证；无密码能开返回空串，全失败返回 None（报告用户）。"""
-    if test_fn(archive, None):
+def try_passwords(
+    archive,
+    candidates: list[str],
+    test_fn,
+    *,
+    test_none: bool = True,
+    deadline: float | None = None,
+) -> str | None:
+    """逐个验证；无密码能开返回空串，全失败返回 None（报告用户）。
+
+    验证成本看后端：zip 标准库只读首条目 1 字节，7z/rar 后端是全量
+    test，大字典逐个试可能很久——deadline（time.monotonic 时刻）给
+    调用方一个总预算，超了就停（单条验证本身的耗时不在预算内）。
+    test_none=False 供分级调用避免每级重复验无密码。
+    """
+    if test_none and test_fn(archive, None):
         return ""
     for pwd in candidates:
+        if deadline is not None and time.monotonic() >= deadline:
+            return None
         if test_fn(archive, pwd):
             return pwd
     return None
@@ -168,8 +185,10 @@ def try_passwords(archive, candidates: list[str], test_fn) -> str | None:
 def dictionary_candidates(dict_dirs: list[str | Path], limit: int = 20000) -> list[str]:
     """本地字典文件里的密码：*.txt 一行一条，# 开头按注释跳过。
 
-    去重保序，条数上限挡住失控大字典（数万条约几百 KB，验证一条只读
-    包头，成本可控但要有限度）。目录不存在就是空列表，不是错误。
+    去重保序，条数上限挡住失控大字典；流式逐行读（整读会让 GB 级
+    文件/symlink 先撑爆内存才轮到上限），超长行跳过。只认 UTF-8，
+    GBK 字典请先转码（errors=replace 会静默乱码，宁可文档写明）。
+    带首尾空格或 # 开头的密码进不了字典。目录不存在就是空列表。
     """
     out: list[str] = []
     seen: set[str] = set()
@@ -179,17 +198,18 @@ def dictionary_candidates(dict_dirs: list[str | Path], limit: int = 20000) -> li
             continue
         for txt in sorted(root.glob("*.txt")):
             try:
-                lines = txt.read_text(encoding="utf-8", errors="replace").splitlines()
+                fh = txt.open(encoding="utf-8", errors="replace")
             except OSError:
                 continue
-            for line in lines:
-                line = line.strip()
-                if not line or line.startswith("#") or line in seen:
-                    continue
-                seen.add(line)
-                out.append(line)
-                if len(out) >= limit:
-                    return out
+            with fh:
+                for raw in fh:
+                    line = raw.strip()
+                    if not line or len(line) > 1024 or line.startswith("#") or line in seen:
+                        continue
+                    seen.add(line)
+                    out.append(line)
+                    if len(out) >= limit:
+                        return out
     return out
 
 
@@ -201,33 +221,81 @@ def md5_fingerprint(path: str | Path, chunk: int = 1 << 20) -> str:
     return h.hexdigest()
 
 
+_SHARED_DB_MAX_BODY = 64 * 1024
+_SHARED_DB_MAX_ENDPOINTS = 8
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def _endpoint_url_ok(url: str) -> bool:
+    """端点 URL 只许 https（本机 http 供自建/测试）。file:// 等 scheme
+    会把本地文件读成候选密码，http 公网会让指纹与响应被中间人看/改，
+    内网地址则是 SSRF——配置被篡改或被诱导下载时这道门挡放大面。"""
+    try:
+        u = urllib.parse.urlparse(url)
+    except ValueError:
+        return False
+    if u.scheme == "https":
+        return bool(u.hostname)
+    if u.scheme == "http":
+        return u.hostname in _LOCAL_HOSTS
+    return False
+
+
+class _CheckedRedirect(urllib.request.HTTPRedirectHandler):
+    """重定向目标过同一道 scheme 门，防公网端点 302 跳内网/本机。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _endpoint_url_ok(newurl):
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _valid_candidate(pwd: str) -> bool:
+    """共享库回的候选是不可信输入：限长、拒 NUL/换行（进子进程参数
+    会抛 ValueError 崩解压，进 unrar stdin 会串行）。"""
+    return bool(pwd) and len(pwd) <= 1024 and not any(c in pwd for c in "\x00\r\n")
+
+
 def shared_db_candidates(
     path: str | Path, endpoints: list[str], timeout: float = 10.0
 ) -> list[str]:
     """共享密码库指纹查询：本地算 MD5，只发指纹，文件与文件名都不出网。
 
-    endpoints 每项是 URL 模板，{md5} 占位符会被替换；响应支持
-    {"password": "..."} 形态的 JSON，或整段纯文本（按首尾空白裁掉）。
-    端点可能下线或改协议（实测 cjtecc 已锁 APP 端），失败一律静默跳过，
-    绝不把网络错误算成解压失败。
+    指纹是整个压缩包文件内容的 MD5——端点能反查这是哪个已知资源、
+    知道该 IP 此刻持有它，这是用户配端点时要知情的（README 写明）。
+    endpoints 每项是 URL 模板，必须含 {md5} 占位符；响应支持
+    {"password": "..."} 形态的 JSON，或整段纯文本。端点为空时不算
+    指纹、不读文件、零网络请求。失败一律静默跳过，绝不把网络错误
+    算成解压失败；响应大小与候选形状都设上限（见 _valid_candidate）。
     """
+    if not endpoints:
+        return []
     fingerprint = md5_fingerprint(path)
+    opener = urllib.request.build_opener(_CheckedRedirect())
     out: list[str] = []
-    for tpl in endpoints:
+    for tpl in endpoints[:_SHARED_DB_MAX_ENDPOINTS]:
+        if not isinstance(tpl, str) or "{md5}" not in tpl:
+            continue
+        url = tpl.replace("{md5}", fingerprint)
+        if not _endpoint_url_ok(url):
+            continue
         try:
-            req = urllib.request.Request(tpl.format(md5=fingerprint))
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                body = resp.read().decode("utf-8", errors="replace")
+            req = urllib.request.Request(url)
+            with opener.open(req, timeout=timeout) as resp:
+                raw = resp.read(_SHARED_DB_MAX_BODY + 1)
+            if len(raw) > _SHARED_DB_MAX_BODY:
+                continue
+            body = raw.decode("utf-8", errors="replace")
         except Exception:
             continue
         pwd = ""
         try:
             data = json.loads(body)
-            if isinstance(data, dict):
-                pwd = str(data.get("password") or "")
+            if isinstance(data, dict) and isinstance(data.get("password"), str):
+                pwd = data["password"]
         except (json.JSONDecodeError, ValueError):
             pwd = body.strip()
-        if pwd and pwd.lower() not in ("no", "null", "none") and pwd not in out:
+        if _valid_candidate(pwd) and pwd.lower() not in ("no", "null", "none") and pwd not in out:
             out.append(pwd)
     return out
 

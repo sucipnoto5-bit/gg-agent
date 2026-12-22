@@ -87,3 +87,97 @@ def test_vault_password_uses_dictionary(tmp_path):
     assert found == "secret123"
     assert source == "dict"
     assert skipped == []
+
+
+def _mock_server(body: bytes, hits: list):
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd
+
+
+def test_shared_db_no_endpoints_no_file_read(tmp_path):
+    # 端点未配置：不算指纹、不读文件（文件不存在也不该抛）、零请求
+    assert shared_db_candidates(tmp_path / "不存在.bin", []) == []
+
+
+def test_shared_db_rejects_bad_schemes_and_templates(tmp_path):
+    payload = tmp_path / "blob.bin"
+    payload.write_bytes(b"hello")
+    secret = tmp_path / "secret.txt"
+    secret.write_text("localfilecontent", encoding="utf-8")
+    # file:// 读本地文件、公网 http、模板缺 {md5}：一律不发起
+    assert shared_db_candidates(payload, [f"file://{secret}?md5={{md5}}"]) == []
+    assert shared_db_candidates(payload, ["http://example.com/q?md5={md5}"]) == []
+    assert shared_db_candidates(payload, ["https://example.com/admin"]) == []
+
+
+def test_shared_db_malicious_responses_rejected(tmp_path):
+    payload = tmp_path / "blob.bin"
+    payload.write_bytes(b"hello")
+    for body in (
+        b"x" * 200_000,  # 超大响应
+        b'{"password": "a\\u0000b"}',  # NUL
+        b'{"password": "a\\nb"}',  # 换行
+        json.dumps({"password": "y" * 5000}).encode(),  # 超长候选
+    ):
+        hits: list = []
+        httpd = _mock_server(body, hits)
+        try:
+            url = f"http://127.0.0.1:{httpd.server_address[1]}/q?md5={{md5}}"
+            assert shared_db_candidates(payload, [url]) == []
+        finally:
+            httpd.shutdown()
+
+
+def test_shared_db_endpoints_config_shape(tmp_path, monkeypatch):
+    from gg_agent.server import _shared_db_endpoints
+
+    monkeypatch.setenv("GG_AGENT_BUILTIN_PWD_DICT", str(tmp_path / "builtin.json"))
+    cfg = tmp_path / "endpoints.json"
+    for bad in ('"https://x/?md5={md5}"', "42", '{"endpoints": "https://x"}', "[123]"):
+        cfg.write_text(bad, encoding="utf-8")
+        assert _shared_db_endpoints() == []
+    cfg.write_text('["https://x/?md5={md5}"]', encoding="utf-8")
+    assert _shared_db_endpoints() == ["https://x/?md5={md5}"]
+
+
+@needs_7z
+def test_vault_password_lazy_no_shared_request_on_dict_hit(tmp_path, monkeypatch):
+    """字典命中时不查共享库：配了端点也不发请求（指纹不白披露）。"""
+    hits: list = []
+    httpd = _mock_server(b'{"password": "sharedpass"}', hits)
+    try:
+        monkeypatch.setenv("GG_AGENT_BUILTIN_PWD_DICT", str(tmp_path / "builtin.json"))
+        (tmp_path / "endpoints.json").write_text(
+            json.dumps([f"http://127.0.0.1:{httpd.server_address[1]}/q?md5={{md5}}"]),
+            encoding="utf-8",
+        )
+        ws = Workspace(tmp_path / "ws")
+        app = SidecarApp(ws, pan_cmd=[])
+        secret = tmp_path / "data.txt"
+        secret.write_text("game data", encoding="utf-8")
+        arc = tmp_path / "enc.zip"
+        subprocess.run(
+            [SEVENZ, "a", "-tzip", "-psecret123", str(arc), str(secret)],
+            check=True,
+            capture_output=True,
+        )
+        dict_dir = ws.root / "pwd_dict"
+        dict_dir.mkdir(parents=True)
+        (dict_dir / "mine.txt").write_text("secret123\n", encoding="utf-8")
+        found, source, _skipped = app._vault_password(arc, "zip")
+        assert (found, source) == ("secret123", "dict")
+        assert hits == []
+    finally:
+        httpd.shutdown()

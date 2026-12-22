@@ -120,8 +120,13 @@ def _shared_db_endpoints() -> list[str]:
         data = json.loads(cfg.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, UnicodeDecodeError, OSError):
         return []
-    items = data if isinstance(data, list) else data.get("endpoints", [])
-    return [str(u) for u in items if str(u).strip()]
+    # 形状必须核：字符串/数字顶层、endpoints 写成字符串之类一律当坏
+    # 配置回空列表，不能让它在解压时抛 AttributeError 或逐字当端点。
+    if isinstance(data, dict):
+        data = data.get("endpoints", [])
+    if not isinstance(data, list):
+        return []
+    return [u.strip() for u in data if isinstance(u, str) and u.strip()]
 
 
 class ApiError(Exception):
@@ -771,29 +776,48 @@ class SidecarApp:
                         detail=f"{len(skipped)} 条密码记录解不开已跳过，id={skipped}",
                     )
         except ApiError:
-            return None, None, skipped  # 本机没凭证后端：没候选，不是解压的错
+            candidates = []  # 本机没凭证后端：密码本没候选，字典/共享库照试
         except (sqlite3.Error, OSError):
-            return None, skipped, skipped  # 库锁/IO 都只是没候选；真 bug 不吞
-        sources: dict[str, str] = {p: "vault" for p in candidates}
-        # 本地字典：assets 内置 + 工作区 pwd_dict/*.txt（一行一条，# 注释）
-        for pwd in dictionary_candidates(
-            [default_builtin_path().parent, self.ws.root / "pwd_dict"]
-        ):
-            if pwd not in sources:
-                sources[pwd] = "dict"
-                candidates.append(pwd)
-        # 共享密码库指纹查询：端点配置文件存在才发起网络请求
-        for pwd in shared_db_candidates(archive, _shared_db_endpoints()):
-            if pwd not in sources:
-                sources[pwd] = "shared-db"
-                candidates.append(pwd)
-        if not candidates:
-            return None, None, skipped
+            candidates = []  # 库锁/IO 都只是密码本没候选；真 bug 不吞
         backends = self.scheduler.candidates(fmt)
-        found = try_passwords(
-            archive, candidates, lambda path, pwd: any(b.test(path, pwd) for b in backends)
-        )
-        return (found or None), (sources.get(found, "vault") if found else None), skipped
+
+        def test_fn(path, pwd):
+            return any(b.test(path, pwd) for b in backends)
+
+        # 三级懒顺序：上一级命中就不读下一级、更不发网络请求。先把
+        # 三级候选全收集再试，会在本地明明能开时也把指纹发给共享库。
+        # tried 跨级去重，同一密码不重复验证。
+        tried: set[str] = set()
+        stages: list[tuple[str, list[str], float | None]] = [("vault", candidates, None)]
+        found = try_passwords(archive, stages[0][1], test_fn)
+        if found:
+            return found, "vault", skipped
+        tried.update(candidates)
+        # 本地字典：assets 内置 + 工作区 pwd_dict/*.txt（一行一条，# 注释）。
+        # 7z/rar 后端逐条是全量 test，大字典给总预算防挂死（单条耗时
+        # 不在预算内）；超预算停试并记 op_log，不假装试完了。
+        dict_candidates = [
+            p
+            for p in dictionary_candidates(
+                [default_builtin_path().parent, self.ws.root / "pwd_dict"]
+            )
+            if p not in tried
+        ]
+        deadline = time.monotonic() + 300
+        found = try_passwords(archive, dict_candidates, test_fn, test_none=False, deadline=deadline)
+        if found:
+            return found, "dict", skipped
+        if dict_candidates and time.monotonic() >= deadline:
+            self.ws.log("m2", "password_dict_budget", "", status="failed", target=archive.name)
+        tried.update(dict_candidates)
+        # 共享密码库指纹查询：本地两级都 miss 且配了端点才算指纹发请求
+        endpoints = _shared_db_endpoints()
+        if endpoints:
+            shared = [p for p in shared_db_candidates(archive, endpoints) if p not in tried]
+            found = try_passwords(archive, shared, test_fn, test_none=False)
+            if found:
+                return found, "shared-db", skipped
+        return None, None, skipped
 
     def extract_job(self, body: dict) -> dict:
         archive = self.zone_path(
