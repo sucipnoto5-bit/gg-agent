@@ -19,6 +19,23 @@ describe("任务中心", () => {
     expect(taskDisplay({ ...job, error: null }).state).toBe("blocked");
     expect(taskDetail(job)).not.toContain("内部事件文本");
   });
+  it("逐卷校验任务按结果状态显示，不把校验报告当成下载回执", () => {
+    const noList = {
+      ...example, kind: "volume-verify", status: "done", result: { status: "no_checklist" },
+    } as Job;
+    const problems = {
+      ...example, kind: "volume-verify", status: "done", result: { status: "problems" },
+    } as Job;
+    const ok = {
+      ...example, kind: "volume-verify", status: "done", result: { status: "ok" },
+    } as Job;
+    expect(taskDisplay(noList)).toEqual({ state: "needs_you", label: "需要校验列表" });
+    expect(taskDetail(noList)).toContain("无法点名");
+    expect(taskDisplay(problems)).toEqual({ state: "blocked", label: "发现分卷问题" });
+    expect(taskDetail(problems)).toContain("缺卷、坏卷");
+    expect(taskDisplay(ok)).toEqual({ state: "done", label: "校验通过" });
+    expect(taskDetail(ok)).toBe("已完成逐卷校验。");
+  });
   it("断线后迟到的旧快照不覆盖较新的任务结果", () => {
     const done = { ...example, status: "done", updated_at: 2 } as const;
     expect(combineJobs([done], [example])).toEqual([done]);

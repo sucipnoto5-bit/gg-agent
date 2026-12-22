@@ -108,6 +108,10 @@ export const api = {
     post<"extractPlan">("/api/extract/plan", { archive, password }),
   extractJob: (archive: string, password?: string, deploy_as?: string) =>
     post<"extractJob">("/api/extract/jobs", { archive, password, deploy_as }),
+  repairVolumes: (archive: string, renames: { from: string; to: string }[]) =>
+    post<"repairVolumes">("/api/extract/volumes/repair", { archive, renames }),
+  verifyVolumes: (archive: string, checklist: string) =>
+    post<"verifyVolumes">("/api/extract/volumes/verify", { archive, checklist }),
   jobs: () => request<ApiResponse<"jobs">>("GET", "/api/jobs"),
   job: (id: string) => request<ApiResponse<"job">>("GET", `/api/jobs/${encodeURIComponent(id)}`),
   detect: (text: string) => post<"detect">("/api/downloads/detect", { text }),

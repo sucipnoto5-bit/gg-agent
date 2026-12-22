@@ -62,6 +62,11 @@ export function taskDisplay(job: Job): { state: TaskState; label?: string } {
   }
   if (job.status === "queued") return { state: "idle" };
   if (job.status === "running") return { state: "working" };
+  if (job.kind === "volume-verify") {
+    if (job.result?.status === "no_checklist") return { state: "needs_you", label: "需要校验列表" };
+    if (job.result?.status === "problems") return { state: "blocked", label: "发现分卷问题" };
+    return { state: "done", label: "校验通过" };
+  }
   if (job.result?.route === "pan-engine" && job.result.state === "submitted") {
     return { state: "idle", label: "已提交网盘" };
   }
@@ -92,6 +97,11 @@ export function taskDetail(job: Job) {
   if (job.status === "failed") return "请检查文件和本地运行环境，再重新发起任务。";
   if (job.result?.state === "submitted") return "等待网盘返回文件，暂未确认下载完成。";
   if (job.status !== "done") return job.status === "queued" ? "等待处理" : "正在处理";
+  if (job.kind === "volume-verify") {
+    if (job.result?.status === "no_checklist") return "没有可解析的校验列表，无法点名分卷。";
+    if (job.result?.status === "problems") return "报告含有缺卷、坏卷、多余卷或无法判定项。";
+    return "已完成逐卷校验。";
+  }
   if (job.kind === "extract") return job.result?.deployed ? "已解压并加入游戏库" : "已解压至工作区";
   return "已保存至下载区";
 }

@@ -20,7 +20,18 @@ import {
 import { AppShell } from "./shell/AppShell";
 import { combineJobs, isUserArea, taskDetail, taskDisplay, topDirs } from "./shell/model";
 import { PrelaunchReportView, SafetyConfirmModal, SecretField, TaskStatusBadge, TranslateOverlay } from "./components";
-import type { CleanupPlan, PrelaunchReport, SidecarStatus, StorageReport, UninstallPlan } from "./types/api";
+import type {
+  CleanupPlan,
+  PrelaunchReport,
+  SidecarStatus,
+  StorageReport,
+  UninstallPlan,
+  VolumeRename,
+  VolumeRepair,
+  VolumeVerifyEntry,
+  VolumeVerifyJob,
+  VolumeVerifyRowStatus,
+} from "./types/api";
 import "./App.css";
 import "./PanLogin.css";
 
@@ -353,12 +364,20 @@ function ExtractPage({ jobs, refreshKey }: any) {
   // 「加密了且库里没有」的失败单独记：它有明确的下一步（加密码），
   // 不该和别的错误一样只剩一行红字。
   const [needPassword, setNeedPassword] = useState<{ archive: string; unreadable: number } | null>(null);
+  const [repairChecked, setRepairChecked] = useState(false);
+  const [repairBusy, setRepairBusy] = useState(false);
+  const [repairNotice, setRepairNotice] = useState("");
+  const [localRefresh, setLocalRefresh] = useState(0);
+  const [checklist, setChecklist] = useState("");
+  const [verifyJob, setVerifyJob] = useState<VolumeVerifyJob | null>(null);
+  const [verifyBusy, setVerifyBusy] = useState(false);
+  const [verifyError, setVerifyError] = useState("");
 
   useEffect(() => {
     Promise.all([api.files("downloads"), api.files("extracted")])
       .then(([d, e]) => setFiles([...d.files, ...e.files].filter((f) => f.path !== null && isUserArea(f.path))))
       .catch((e) => setError(errorText(e)));
-  }, [refreshKey]);
+  }, [refreshKey, localRefresh]);
 
   const run = async (fn: () => Promise<void>) => {
     setError("");
@@ -389,10 +408,77 @@ function ExtractPage({ jobs, refreshKey }: any) {
     }
   };
 
+  const loadPlan = async () => {
+    const next = await api.extractPlan(archive, password || undefined);
+    setPlan(next);
+    setRepairChecked(false);
+    setRepairNotice("");
+  };
+
+  const repairVolumes = async () => {
+    const repair: VolumeRepair | null = plan?.volume_repair ?? null;
+    if (
+      !plan?.archive ||
+      !repair?.renames.length ||
+      repair.conflicts.length ||
+      repair.incomplete.length ||
+      !repairChecked
+    ) return;
+    setError("");
+    setRepairNotice("");
+    setRepairBusy(true);
+    try {
+      const done = await api.repairVolumes(
+        plan.archive,
+        repair.renames.map((item: VolumeRename) => ({ from: item.from, to: item.to })),
+      );
+      setPlan(done.plan);
+      setArchive(done.plan.archive ?? plan.archive);
+      setRepairChecked(false);
+      setRepairNotice(`已改名 ${done.renamed.length} 个文件，并按新名字重新检查。`);
+      setLocalRefresh((key) => key + 1);
+    } catch (e) {
+      if (e instanceof SidecarError && e.code === "repair_plan_stale") {
+        setRepairChecked(false);
+        try {
+          const fresh = await api.extractPlan(plan.archive);
+          setPlan(fresh);
+          setArchive(fresh.archive ?? plan.archive);
+          setError("磁盘在计划之后变过，已重新检查。请核对新的改名清单。");
+        } catch (inner) {
+          setError(errorText(inner));
+        }
+      } else {
+        setError(errorText(e));
+      }
+    } finally {
+      setRepairBusy(false);
+    }
+  };
+
+  const startVolumeVerify = async () => {
+    if (!archive) return;
+    setVerifyError("");
+    setVerifyBusy(true);
+    try {
+      const response = await api.verifyVolumes(archive, checklist);
+      setVerifyJob(response.job);
+    } catch (e) {
+      setVerifyError(errorText(e));
+    } finally {
+      setVerifyBusy(false);
+    }
+  };
+
   // 内层包要密码是任务跑起来之后才知道的，那种失败也要有下一步
   const failedForPassword = jobs.find(
     (j: Job) => j.kind === "extract" && j.status === "failed" && j.error?.code === "password_required",
   );
+  const repair: VolumeRepair | null = plan?.volume_repair ?? null;
+  const repairBlocked = !!repair && (repair.conflicts.length > 0 || repair.incomplete.length > 0);
+  const verifyJobState = verifyJob
+    ? (jobs.find((job: Job) => job.id === verifyJob.id) as VolumeVerifyJob | undefined) ?? verifyJob
+    : jobs.find((job: Job) => job.kind === "volume-verify") as VolumeVerifyJob | undefined;
 
   return (
     <>
@@ -400,7 +486,12 @@ function ExtractPage({ jobs, refreshKey }: any) {
         <h2>检查压缩包</h2>
         <p className="muted">先检查格式、缺卷和目标目录。填入游戏名后，解压完成会自动入库。</p>
         <div className="row">
-          <select aria-label="选择压缩包" value={archive} onChange={(e) => { setArchive(e.target.value); setPlan(null); }}>
+          <select aria-label="选择压缩包" value={archive} onChange={(e) => {
+            setArchive(e.target.value);
+            setPlan(null);
+            setRepairChecked(false);
+            setRepairNotice("");
+          }}>
             <option value="">选择工作区里的压缩包…</option>
             {files.map((f) => (
               <option key={f.path} value={f.path}>
@@ -410,7 +501,7 @@ function ExtractPage({ jobs, refreshKey }: any) {
           </select>
           <button
             disabled={!archive}
-            onClick={() => run(async () => setPlan(await api.extractPlan(archive, password || undefined)))}
+            onClick={() => run(loadPlan)}
           >
             看计划
           </button>
@@ -463,6 +554,49 @@ function ExtractPage({ jobs, refreshKey }: any) {
                 更省事，以后同站的包不用再填。
               </p>
             )}
+            {repair && repair.renames.length > 0 && (
+              <div className="plan">
+                <strong>分卷命名需要修复 · {repair.renames.length} 个文件</strong>
+                <p className="muted">
+                  网盘改名会让解压后端找不到后续分卷。这里只改文件名，不动内容；磁盘在计划之后变化会要求重新检查。
+                </p>
+                <ul>
+                  {repair.renames.map((item) => (
+                    <li key={`${item.from}->${item.to}`}>
+                      <code>{item.from}</code> → <code>{item.to}</code>
+                      <span className="muted">（{item.reasons.join("；")}）</span>
+                    </li>
+                  ))}
+                </ul>
+                {repair.missing.length > 0 && (
+                  <p className="error">仍缺分卷：{repair.missing.join(", ")}。改名后还要补齐这些卷。</p>
+                )}
+                {repair.conflicts.length > 0 && (
+                  <p className="error">有 {repair.conflicts.length} 组分卷重名冲突，先手动处理再回来检查。</p>
+                )}
+                {repair.incomplete.length > 0 && (
+                  <p className="warn-text">还有分卷在下载中（{repair.incomplete.join("、")}），下完再改名。</p>
+                )}
+                {!repairBlocked && (
+                  <>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={repairChecked}
+                        onChange={(event) => setRepairChecked(event.target.checked)}
+                      />
+                      我已核对上面的改名清单
+                    </label>
+                    <div className="row">
+                      <button disabled={!repairChecked || repairBusy} onClick={repairVolumes}>
+                        {repairBusy ? "改名中…" : "确认改名并重新检查"}
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+            {repairNotice && <p className="ok">{repairNotice}</p>}
             {plan.volumes?.missing?.length > 0 && (
               <p className="error">分卷不完整：缺 {plan.volumes.missing.join(", ")}</p>
             )}
@@ -485,6 +619,35 @@ function ExtractPage({ jobs, refreshKey }: any) {
           </div>
         )}
       </section>
+      <section className="card">
+        <h2>逐卷哈希校验</h2>
+        <p className="muted">
+          粘贴发布页提供的 MD5、SHA-1 或 SHA-256 校验列表。逐卷读取并对照，不会修改或重命名文件；
+          只有纯哈希且条数对不上时会标为无法对应，不猜哪卷损坏。
+        </p>
+        <p className="muted">
+          当前选择：{archive ? <code>{archive}</code> : "先在上方选择一份压缩包或分卷文件。"}
+        </p>
+        <label htmlFor="volume-checklist">校验列表</label>
+        <textarea
+          id="volume-checklist"
+          aria-label="粘贴逐卷校验列表"
+          rows={6}
+          placeholder={'d41d8cd98f00b204e9800998ecf8427e  game.part1.rar\ngame.part2.rar: 5e884898da28047151d0e56f8dc62927'}
+          value={checklist}
+          onChange={(event) => setChecklist(event.target.value)}
+        />
+        <div className="row">
+          <button disabled={!archive || verifyBusy} onClick={startVolumeVerify}>
+            {verifyBusy ? "提交校验任务…" : "开始逐卷校验"}
+          </button>
+        </div>
+        <p className="muted">没有可用校验列表也可以提交；报告会明确说明无法据此点名坏卷。</p>
+        <ErrorBox error={verifyError} />
+        {verifyJobState && <VolumeVerifyResult job={verifyJobState} />}
+        <h3>逐卷校验任务</h3>
+        <JobList jobs={jobs} kind="volume-verify" />
+      </section>
       <PasswordVaultCard
         refreshKey={refreshKey}
         forArchive={needPassword?.archive ?? ""}
@@ -504,6 +667,105 @@ function ExtractPage({ jobs, refreshKey }: any) {
         <JobList jobs={jobs} kind="extract" />
       </section>
     </>
+  );
+}
+
+function volumeVerifyStatusLabel(status: VolumeVerifyRowStatus) {
+  const labels: Record<VolumeVerifyRowStatus, string> = {
+    ok: "匹配",
+    mismatch: "哈希不符",
+    missing: "未找到",
+    ambiguous: "无法对应",
+    symlink_refused: "拒绝符号链接",
+    not_a_file: "不是普通文件",
+    unreadable: "读取失败",
+  };
+  return labels[status];
+}
+
+function VolumeVerifyResult({ job }: { job: VolumeVerifyJob }) {
+  if (job.status === "failed") {
+    return <div className="plan"><strong>逐卷校验任务失败</strong><p className="error">检查本地文件和服务状态后重试。</p></div>;
+  }
+  if (job.status !== "done") {
+    return (
+      <div className="plan">
+        <strong>{job.status === "queued" ? "校验任务已排队" : "正在逐卷校验"}</strong>
+        <p className="muted"><code>{job.label}</code> · 任务在后台只读计算哈希。</p>
+        {job.progress !== null && job.status === "running" && <progress value={job.progress} max={1} />}
+      </div>
+    );
+  }
+  if (!job.result) return <div className="plan"><strong>校验任务已结束，但没有返回报告。</strong></div>;
+
+  const report = job.result;
+  const statusLabel = report.status === "ok"
+    ? "校验列表匹配"
+    : report.status === "no_checklist" ? "没有可用校验列表，无法点名坏卷" : "发现分卷问题";
+  const rowLabel = (row: VolumeVerifyEntry) => volumeVerifyStatusLabel(row.status);
+
+  return (
+    <div className="plan">
+      <strong>{statusLabel}</strong>
+      <p className="muted">校验文件：<code>{report.archive}</code></p>
+      {report.status !== "problems" && report.diagnosis.message && <p>{report.diagnosis.message}</p>}
+      {report.diagnosis.suggestion && <p className="muted">下一步：{report.diagnosis.suggestion}</p>}
+      {report.ok.length > 0 && <p className="ok">匹配 {report.ok.length} 个校验条目。</p>}
+      {report.bad_volumes.length > 0 && <p className="error">哈希不符：{report.bad_volumes.join("、")}</p>}
+      {report.missing.length > 0 && <p className="error">缺少文件：{report.missing.join("、")}</p>}
+      {report.extra.length > 0 && (
+        <p className="warn-text">
+          列表未提及的本地文件：{report.extra.map((item) =>
+            `${item.name}${item.symlink ? "（符号链接，未跟随）" : ""}`
+          ).join("、")}
+        </p>
+      )}
+      {report.ambiguous.length > 0 && (
+        <div>
+          <strong>无法对应的校验项</strong>
+          <ul>{report.ambiguous.map((item, index) => (
+            <li key={`${item.line}:${index}`}>
+              第 {item.line} 行 · {item.name ?? "未标注文件名"} · {item.algorithm.toUpperCase()} · <code>{item.expected}</code>
+            </li>
+          ))}</ul>
+        </div>
+      )}
+      {report.issues.length > 0 && (
+        <ul className="muted">{report.issues.map((item, index) => <li key={`${index}:${item}`}>{item}</li>)}</ul>
+      )}
+      {report.unparsed_lines.length > 0 && (
+        <div>
+          <strong>未识别的列表行</strong>
+          <ul>{report.unparsed_lines.map((item) => (
+            <li key={`${item.line}:${item.text}`}>第 {item.line} 行：<code>{item.text}</code></li>
+          ))}</ul>
+        </div>
+      )}
+      {report.entries.length > 0 && (
+        <>
+          <table>
+            <thead><tr><th>分卷</th><th>结果</th><th>哈希对照</th><th>说明</th></tr></thead>
+            <tbody>
+              {report.entries.slice(0, 100).map((row, index) => (
+                <tr key={`${row.line}:${row.name ?? ""}:${row.algorithm}:${index}`}>
+                  <td className="mono">{row.local_name ?? row.name ?? "按卷序"}</td>
+                  <td className={row.status === "ok" ? "ok" : row.status === "ambiguous" ? "warn-text" : "error"}>
+                    <strong>{rowLabel(row)}</strong>
+                    <div className="muted">{row.algorithm.toUpperCase()}</div>
+                  </td>
+                  <td>
+                    <div><span className="muted">列表 </span><code className="mono" style={{ overflowWrap: "anywhere" }}>{row.expected}</code></div>
+                    <div><span className="muted">本地 </span><code className="mono" style={{ overflowWrap: "anywhere" }}>{row.actual ?? "—"}</code></div>
+                  </td>
+                  <td>{row.note ?? ""}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {report.entries.length > 100 && <p className="muted">只显示前 100 条，共 {report.entries.length} 条。</p>}
+        </>
+      )}
+    </div>
   );
 }
 

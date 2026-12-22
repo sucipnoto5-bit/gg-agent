@@ -136,7 +136,14 @@ export interface ExtractPlan {
   archive: string | null;
   dest: string;
   dest_exists: boolean;
-  volumes: { base: string; present: number[]; missing: number[] } | null;
+  volumes: {
+    base: string;
+    present: number[];
+    missing: number[];
+    kind: string;
+    suspect_truncated: boolean;
+  } | null;
+  volume_repair?: VolumeRepair | null;
   password_supplied: boolean;
   format: string;
   backend: string | null;
@@ -149,6 +156,71 @@ export interface ExtractPlan {
   safety_error: string | null;
   diagnosis?: { code: string } | null;
 }
+
+export interface VolumeRename {
+  from: string;
+  to: string;
+  volume: number;
+  reasons: string[];
+}
+
+export interface VolumeRepair {
+  kind: string;
+  base: string;
+  renames: VolumeRename[];
+  missing: number[];
+  present: number[];
+  conflicts: { volume: number; keep: string | null; duplicates?: string[] }[];
+  incomplete: string[];
+  complete_after_repair: boolean;
+}
+
+export type VolumeVerifyRowStatus =
+  | "ok"
+  | "mismatch"
+  | "missing"
+  | "ambiguous"
+  | "symlink_refused"
+  | "not_a_file"
+  | "unreadable";
+
+export interface VolumeVerifyEntry {
+  name: string | null;
+  local_name: string | null;
+  volume: number | null;
+  algorithm: string;
+  expected: string;
+  actual: string | null;
+  status: VolumeVerifyRowStatus;
+  size: number | null;
+  note: string | null;
+  line: number;
+}
+
+export type VolumeVerifyReport = {
+  archive: string;
+  status: "no_checklist" | "ok" | "problems";
+  entries: VolumeVerifyEntry[];
+  ok: string[];
+  bad_volumes: string[];
+  missing: string[];
+  extra: { name: string; volume: number | null; size: number | null; symlink: boolean }[];
+  ambiguous: { name: string | null; algorithm: string; expected: string; line: number }[];
+  unparsed_lines: { line: number; text: string }[];
+  issues: string[];
+  diagnosis: {
+    code: string;
+    message: string;
+    suggestion: string;
+    detail: string;
+    recoverable: boolean;
+    bad_volumes: string[];
+    missing: string[];
+    extra: string[];
+  };
+};
+
+export type VolumeVerifyJob = Job<VolumeVerifyReport> & { kind: "volume-verify" };
 
 export type ExtractResult = {
   archive: string | null;
@@ -410,6 +482,18 @@ export interface ApiEndpoints {
   prelaunch: Endpoint<{ game: string; target_path?: string }, PrelaunchReport>;
   extractPlan: Endpoint<ArchiveInput, ExtractPlan>;
   extractJob: Endpoint<ArchiveInput & { deploy_as?: string }, { job: ExtractJob }>;
+  repairVolumes: Endpoint<
+    { archive: string; renames: { from: string; to: string }[] },
+    {
+      renamed: { from: string; to: string }[];
+      volume_repair: VolumeRepair | null;
+      plan: ExtractPlan;
+    }
+  >;
+  verifyVolumes: Endpoint<
+    { archive: string; checklist?: string | null },
+    { job: VolumeVerifyJob }
+  >;
   jobs: Endpoint<void, { jobs: Job[] }>;
   job: Endpoint<{ id: string }, { job: Job }>;
   detect: Endpoint<{ text: string }, DetectedLinks>;

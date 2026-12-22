@@ -62,6 +62,29 @@ describe("侧车契约", () => {
     expect(job.result).toEqual(result);
     expect(job.result).not.toHaveProperty("path");
   });
+
+  it("分卷修复原样带回计划里的改名清单", async () => {
+    const fetchMock = vi.fn(async (_path: string, _init: RequestInit) => Response.json({ plan: {} }));
+    vi.stubGlobal("fetch", fetchMock);
+    const renames = [{ from: "g.002 (1)", to: "g.002" }];
+    await api.repairVolumes("downloads/g.001", renames);
+    expect(fetchMock.mock.calls.map(([path, init]) => [path, init.method, JSON.parse(String(init.body))])).toEqual([
+      ["/api/extract/volumes/repair", "POST", { archive: "downloads/g.001", renames }],
+    ]);
+  });
+
+  it("逐卷校验提交清单并返回后台任务", async () => {
+    const job = {
+      id: "a12b34c56d78", kind: "volume-verify", label: "g.001", status: "queued",
+      progress: null, message: "", result: null, error: null, created_at: 1, updated_at: 1,
+    };
+    const fetchMock = vi.fn(async (_path: string, _init: RequestInit) => Response.json({ job }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(api.verifyVolumes("downloads/g.001", "MD5  g.001\\n")).resolves.toEqual({ job });
+    expect(fetchMock.mock.calls.map(([path, init]) => [path, init.method, JSON.parse(String(init.body))])).toEqual([
+      ["/api/extract/volumes/verify", "POST", { archive: "downloads/g.001", checklist: "MD5  g.001\\n" }],
+    ]);
+  });
 });
 
 describe("parseSseBuffer", () => {
