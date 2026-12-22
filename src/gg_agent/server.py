@@ -51,7 +51,12 @@ from gg_agent.core import db
 from gg_agent.core.crypto import CryptoUnavailable, default_crypto
 from gg_agent.core.safety import SafetyError
 from gg_agent.m1_downloader.driver import USER_NOTICE, TaskQueue
-from gg_agent.m1_downloader.fallback import direct_download, health_check, safe_filename
+from gg_agent.m1_downloader.fallback import (
+    DirectoryWatcher,
+    direct_download,
+    health_check,
+    safe_filename,
+)
 from gg_agent.m2_extractor import diagnose as extract_diag
 from gg_agent.m2_extractor.nested import check_volumes
 from gg_agent.m2_extractor.password_harvest import harvest_passwords
@@ -162,6 +167,14 @@ class SidecarApp:
         self._uninstall_plans: dict[str, dict] = {}
         self._lock = threading.Lock()
         self._destructive = threading.Lock()
+        # 监控 downloads 区：新包稳定下来就广播 download_watch 事件，GUI
+        # 提示「要解压吗」——不自动解压，用户点头才动（#37 第四项）。
+        self._watcher = DirectoryWatcher(self.ws.root / "downloads")
+        self._watch_stop = threading.Event()
+        self._watch_thread = threading.Thread(
+            target=self._watch_downloads, name="downloads-watcher", daemon=True
+        )
+        self._watch_thread.start()
 
     # -- 路径：四区相对路径是 API 唯一认的路径形状 --------------------------
     def rel(self, path: str | Path) -> str | None:
@@ -956,6 +969,28 @@ class SidecarApp:
 
         self._run_job(job, work)
         return job
+
+    def _watch_poll_once(self):
+        """单次轮询 downloads 区，稳定的新文件广播 download_watch 事件。
+
+        独立成方法：测试手动驱动单次轮询，不必等真实计时。
+        """
+        for p in self._watcher.poll():
+            rel = self.rel(p) or str(p)
+            size = p.stat().st_size if p.exists() else 0
+            publish_event("download_watch", {"path": rel, "size": size})
+
+    def _watch_downloads(self):
+        """后台轮询 downloads 区：出现稳定的新文件就广播 download_watch 事件。
+
+        单轮失败静默跳过，下一轮再试；轮询间隔 3 秒，文件大小稳定 2 秒
+        才算「稳定下来」（防下载中的半包误报，.part 已被 Watcher 排除）。
+        """
+        while not self._watch_stop.wait(3.0):
+            try:
+                self._watch_poll_once()
+            except Exception:
+                continue
 
     # -- 清理：计划 → 确认 → 执行 -------------------------------------------
     def _store_plan(self, store: dict, plan_id: str, plan) -> None:
