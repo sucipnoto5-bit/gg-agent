@@ -137,6 +137,25 @@ def recycle(
     return RecycleResult(src, dest, "quarantine")
 
 
+def remove_empty_tree(path: str | Path) -> bool:
+    """清掉只剩空目录的树（无任何文件/链接时才动手），返回是否已清。
+
+    这是 recycle 的例外口：没有数据可保留，进隔离区只会堆无意义条目
+    （issue #53 的解压暂存空壳）。只要树里还有文件或链接就拒绝，
+    调用方应改走 recycle。删除函数仍只集中在本模块。
+    """
+    root = Path(path)
+    if not root.is_dir() or root.is_symlink():
+        return False
+    entries = list(root.rglob("*"))
+    if any(p.is_file() or p.is_symlink() for p in entries):
+        return False
+    for d in sorted(entries, key=lambda p: len(p.parts), reverse=True):
+        d.rmdir()
+    root.rmdir()
+    return True
+
+
 def restore(result: RecycleResult) -> Path:
     """把隔离区文件移回原处；原处已有文件则拒绝，不覆盖。"""
     if result.original.exists():

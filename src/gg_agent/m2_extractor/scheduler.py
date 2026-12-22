@@ -1038,10 +1038,12 @@ class Scheduler:
         finally:
             source.close()
             if staging.exists():
-                # 隔离目录残留移入隔离区而非真删（红线1）
-                from gg_agent.core.safety import recycle
+                # 产物已全部移走只剩空壳时清掉空目录（无数据，issue #53）；
+                # 有残留文件仍移入隔离区而非真删（红线1）
+                from gg_agent.core.safety import recycle, remove_empty_tree
 
-                recycle(staging, dest.parent / ".quarantine")
+                if not remove_empty_tree(staging):
+                    recycle(staging, dest.parent / ".quarantine")
 
     def _recover(self, archive, det, source, staging, dest, password, limit, d):
         attempt = staging / "recovery"

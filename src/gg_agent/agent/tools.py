@@ -156,13 +156,18 @@ class ToolRegistry:
                 p = Path(raw)
                 if not p.is_file() or not p.is_relative_to(self.ws.root):
                     continue
-                zone = p.relative_to(self.ws.root).parts[0]
-                if zone in ("downloads", "extracted"):
+                rel = p.relative_to(self.ws.root)
+                zone = rel.parts[0]
+                if zone in ("downloads", "extracted") and not any(
+                    part.startswith(".") for part in rel.parts[1:]
+                ):
                     items.append({"path": str(p), "size": p.stat().st_size, "zone": zone})
         else:
             for zone in ("downloads", "extracted"):
                 for p in (self.ws.root / zone).rglob("*"):
-                    if p.is_file():
+                    if p.is_file() and not any(
+                        part.startswith(".") for part in p.relative_to(self.ws.root / zone).parts
+                    ):
                         items.append({"path": str(p), "size": p.stat().st_size, "zone": zone})
         items.sort(key=lambda i: i["path"])  # 计划哈希不能跟文件系统遍历顺序走
         plan = {"items": items, "created": time.time()}
@@ -194,6 +199,7 @@ class ToolRegistry:
                 p.exists()
                 and p.is_relative_to(self.ws.root)
                 and p.relative_to(self.ws.root).parts[0] in ("downloads", "extracted")
+                and not any(part.startswith(".") for part in p.relative_to(self.ws.root).parts[1:])
             ):
                 moved.append(str(recycle(p, self.ws.root / ".quarantine").location))
         return {"quarantined": moved}
