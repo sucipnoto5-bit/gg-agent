@@ -281,7 +281,9 @@ def download_with_fallbacks(
     url = next((w for w in text.split() if w.startswith(("http://", "https://"))), None)
     if url and health_check(url)["ok"]:
         dest = Path(save_dir) / safe_filename(url)
-        return {"route": "direct", "path": str(direct_download(url, dest)), "errors": errors}
+        from gg_agent.m1_downloader.aria2_client import download_url
+
+        return {"route": "direct", "path": str(download_url(url, dest)), "errors": errors}
     if watcher is not None:
         return {"route": "watch", "ready": [str(p) for p in watcher.poll()], "errors": errors}
     return {"route": "none", "errors": errors + ["无可用路线，请手动下载到监控目录"]}

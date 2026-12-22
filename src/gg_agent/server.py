@@ -65,10 +65,10 @@ from gg_agent.core import db, safety
 from gg_agent.core.cancel import JobCancelled, check_cancel
 from gg_agent.core.crypto import CryptoUnavailable, default_crypto
 from gg_agent.core.safety import SafetyError, recycle, remove_empty_tree
+from gg_agent.m1_downloader.aria2_client import download_url
 from gg_agent.m1_downloader.driver import USER_NOTICE, TaskQueue
 from gg_agent.m1_downloader.fallback import (
     DirectoryWatcher,
-    direct_download,
     health_check,
     safe_filename,
 )
@@ -1892,7 +1892,7 @@ class SidecarApp:
                         message=f"已下 {done} 字节" + (f" / {total}" if total else "（总长未知）"),
                     )
 
-                path = direct_download(
+                path = download_url(
                     url,
                     dest,
                     expected_sha256=expected,
