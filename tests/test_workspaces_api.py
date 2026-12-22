@@ -167,7 +167,7 @@ def test_open_rejects_bad_paths_and_keeps_current(api, tmp_path):
     cases.append(({"path": str(a_file)}, 422, "workspace_not_directory"))
     conflict = tmp_path / "conflict"
     conflict.mkdir()
-    (conflict / "downloads").write_text("占位文件")
+    (conflict / "downloads").write_text("占位文件", encoding="utf-8")
     cases.append(({"path": str(conflict)}, 422, "workspace_zone_conflict"))
     for body, want_code, want_err in cases:
         code, data = c.post("/api/workspaces/open", body)
@@ -384,6 +384,8 @@ def _run_sidecar(tmp_path, config, extra_env):
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     try:
         lines = {}

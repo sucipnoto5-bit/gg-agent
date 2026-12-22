@@ -31,7 +31,22 @@ jobs:
         run: uv run ruff format --check src/ tests/ scripts/
 
       - name: Test (pytest + coverage)
-        run: uv run pytest tests/ -v --cov=src/gg_agent --cov-report=term-missing
+        shell: pwsh
+        run: |
+          # 失败时把 FAILED/ERROR 行写成 annotation：只看 check-runs API
+          # 的人（agent 巡检）也能知道挂了哪条用例，不必下日志。
+          uv run pytest tests/ -v --tb=line --cov=src/gg_agent --cov-report=term-missing 2>&1 |
+            Tee-Object -FilePath pytest.log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            Get-Content pytest.log |
+              Select-String -Pattern '^(FAILED|ERROR) |^tests[\\/].*:[0-9]+: ' |
+              ForEach-Object {
+                $line = $_.Line -replace '%', '%25'
+                Write-Host "::error::$line"
+              }
+          }
+          exit $code
 
       - name: Upload coverage
         if: always()
