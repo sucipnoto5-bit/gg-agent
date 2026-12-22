@@ -37,14 +37,23 @@ fn sidecar_command() -> Command {
         let python = std::env::var("GG_AGENT_PYTHON").unwrap_or_else(|_| "python".into());
         let mut c = Command::new(python);
         c.args(["-m", "gg_agent.server"]);
-        if let Ok(src) = std::env::var("GG_AGENT_SRC") {
-            let sep = if cfg!(windows) { ";" } else { ":" };
-            let path = match std::env::var("PYTHONPATH") {
-                Ok(old) if !old.is_empty() => format!("{src}{sep}{old}"),
-                _ => src,
-            };
-            c.env("PYTHONPATH", path);
-        }
+        // 开发模式默认用 src-tauri 的兄弟目录 src（真机第一跑实测：不设
+        // GG_AGENT_SRC 时 python -m gg_agent.server 找不到模块，侧车秒退）；
+        // 打包后走 GG_AGENT_SIDECAR_EXE，这条分支用不到。
+        let src = std::env::var("GG_AGENT_SRC").unwrap_or_else(|_| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .expect("src-tauri 必有父目录")
+                .join("src")
+                .to_string_lossy()
+                .into_owned()
+        });
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        let path = match std::env::var("PYTHONPATH") {
+            Ok(old) if !old.is_empty() => format!("{src}{sep}{old}"),
+            _ => src,
+        };
+        c.env("PYTHONPATH", path);
         c
     };
     // token 只经这根父子管道传，不进命令行（进程列表看得见）、不落盘。
