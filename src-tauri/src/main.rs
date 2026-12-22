@@ -3,7 +3,9 @@
 // ⚠️ 待 Windows 真机：这份代码最初是在没有 Rust 工具链的 Linux 机器上写的。
 // macOS arm64 上已 cargo check 并真机跑过（2026-12-21）：spawn 命令、读 stdout
 // 三行、正常退出收子进程都正常，见 docs/sidecar-api.md「Tauri」一节。
-// 已知缺口：应用被强杀时侧车不会自己退（服务端没有父进程看门狗）。
+// 应用被强杀/崩溃时侧车靠父进程看门狗自退（issue #54）：stdin 管道 EOF +
+// 父 PID 轮询，见 sidecar_command 里的环境标记。Linux 已真进程回归，
+// Windows/macOS 异常退出路径待真机复验。
 //
 // 侧车怎么找，按优先级：
 //   1. GG_AGENT_SIDECAR_EXE：打包后的侧车可执行文件（PyInstaller/externalBin 还没做）
@@ -59,9 +61,19 @@ fn sidecar_command() -> Command {
     // token 只经这根父子管道传，不进命令行（进程列表看得见）、不落盘。
     cmd.env("GG_AGENT_EMIT_TOKEN", "1")
         .env("PYTHONIOENCODING", "utf-8")
+        // 父进程看门狗（issue #54）：告诉侧车壳的 PID，并让它盯 stdin
+        // 管道 EOF。壳无论怎么死（崩溃/强杀），操作系统都会关掉 stdin
+        // 写端，侧车读到 EOF 自行退出；PID 轮询是第二道。手动启动的
+        // 独立服务不带这两个标记，不受影响。
+        .env("GG_AGENT_PARENT_PID", std::process::id().to_string())
+        .env("GG_AGENT_WATCH_STDIN", "1")
+        .env_remove("GG_AGENT_WATCH_PARENT") // 已显式给 PID，不让环境里的旧标记掺和
+        .env_remove("GG_AGENT_PARENT_POLL_SECONDS") // 用侧车默认 1 秒轮询
         .env_remove("GG_AGENT_TOKEN") // 每次启动现生成，不复用环境里的
         .env_remove("GG_AGENT_PORT") // 随机端口，避免和开发侧车撞
-        .stdin(Stdio::null())
+        // stdin 必须是管道且写端要一直握在 Child 里（存在 SidecarState，
+        // 退出收子进程时才放）：提前 drop 写端等于立刻给侧车发 EOF。
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
     #[cfg(windows)]

@@ -35,6 +35,7 @@ import queue
 import re
 import secrets
 import shlex
+import signal
 import sqlite3
 import sys
 import threading
@@ -74,6 +75,7 @@ from gg_agent.m3_translator.realtime import build_luna_config, detect_engine
 from gg_agent.m5_library.library import junk_candidates, scan_library, storage_report
 from gg_agent.m5_library.prelaunch import prelaunch_check
 from gg_agent.m5_library.uninstall import UninstallGate, build_uninstall_plan
+from gg_agent.parent_watch import ParentPidWatcher, config_from_env, watch_stdin_eof
 
 ZONES = ("downloads", "extracted", "games", "backups")
 PLAN_TTL_SECONDS = 1800
@@ -1484,6 +1486,15 @@ def make_server(
 
 
 def main() -> int:
+    # 父进程看门狗（issue #54）：桌面壳设 GG_AGENT_PARENT_PID +
+    # GG_AGENT_WATCH_STDIN=1，壳消失（崩溃/强杀/正常退出没收掉我们）
+    # 侧车就自己关。手动独立服务不设标记，完全不受影响。配置写错
+    # 直接报错退出，不静默变成没看门狗的桌面侧车。
+    try:
+        watch = config_from_env()
+    except ValueError as e:
+        print(f"gg-agent: {e}", file=sys.stderr, flush=True)
+        return 2
     workspace = os.environ.get("GG_AGENT_WORKSPACE")
     if not workspace:
         try:
@@ -1491,13 +1502,58 @@ def main() -> int:
         except RuntimeError:  # HOME/USERPROFILE 缺失（服务/受控环境真机复现过）
             workspace = str(Path.cwd() / "GG-Agent")
     server, token = make_server(port=int(os.environ.get("GG_AGENT_PORT", "0")), workspace=workspace)
+
+    stopping = threading.Event()
+
+    def request_shutdown(reason: str) -> None:
+        # shutdown() 不能在 serve_forever 所在线程里调（会死等自己），
+        # 信号处理又正好跑在主线程，所以一律转到新线程。
+        if stopping.is_set():
+            return
+        stopping.set()
+        # 父进程已死时 stderr 可能正是断掉的管道：日志打不出去也不能
+        # 挡住 shutdown 线程启动，否则看门狗触发了侧车却退不掉。
+        with contextlib.suppress(OSError):
+            print(f"gg-agent: 侧车退出（{reason}）", file=sys.stderr, flush=True)
+        threading.Thread(target=server.shutdown, daemon=True, name="gg-shutdown").start()
+
+    for name in ("SIGINT", "SIGTERM", "SIGBREAK"):
+        sig = getattr(signal, name, None)
+        if sig is None:
+            continue
+        with contextlib.suppress(ValueError, OSError):
+            signal.signal(sig, lambda *_, _name=name: request_shutdown(f"收到 {_name}"))
+
+    watcher = None
+    if watch.pid is not None:
+        watcher = ParentPidWatcher(
+            watch.pid,
+            lambda: request_shutdown(f"父进程 {watch.pid} 已消失"),
+            poll_seconds=watch.poll_seconds,
+        )
+        watcher.start()
+    if watch.watch_stdin:
+        watch_stdin_eof(lambda: request_shutdown("stdin 管道 EOF，桌面壳已消失"))
+    if watch.enabled:
+        print(
+            f"gg-agent: 父进程看门狗已开 pid={watch.pid} stdin={watch.watch_stdin} "
+            f"poll={watch.poll_seconds}s",
+            file=sys.stderr,
+            flush=True,
+        )
+
     print(f"GG_AGENT_PORT={server.server_address[1]}", flush=True)
     print(f"GG_AGENT_WORKSPACE={workspace}", flush=True)
     if os.environ.get("GG_AGENT_EMIT_TOKEN") == "1":
         # 只给 Tauri 父进程的 stdout 管道读（它 spawn 我们、独占这根管道）。
         # 手动开发时别开这个开关，用 GG_AGENT_TOKEN 自己定一个。
         print(f"GG_AGENT_TOKEN={token}", flush=True)
-    server.serve_forever()
+    try:
+        server.serve_forever()
+    finally:
+        if watcher is not None:
+            watcher.stop()
+        server.server_close()
     return 0
 
 
