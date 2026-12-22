@@ -15,9 +15,10 @@ GG_AGENT_WORKSPACE=~/GG-Agent GG_AGENT_PORT=8765 GG_AGENT_TOKEN=<自己定一个
 cd frontend && npm ci && npm run dev
 ```
 
-打开 http://127.0.0.1:1420，第一次会让你填 token（就是上面定的那个，存浏览器
-localStorage），或者启动 Vite 时给 `VITE_GG_TOKEN`。侧车不在 8765 的话用
-`GG_AGENT_SIDECAR_URL` 指过去。
+打开 http://127.0.0.1:1420，第一次会让你填 token（就是上面定的那个）。手填的
+token 只留在当前窗口内存里，不写 localStorage，刷新页面要重填；嫌麻烦就在启动
+Vite 时给 `VITE_GG_TOKEN`。侧车不在 8765 的话用 `GG_AGENT_SIDECAR_URL` 指过去。
+Tauri 桌面壳不走这条路：token 由 Rust 侧车启动时生成，前端经 `sidecar_info` 取。
 
 Windows PowerShell 里环境变量要分开设：`$env:GG_AGENT_PORT="8765"` 这样逐条来。
 
@@ -127,15 +128,28 @@ Windows DPAPI 的真存取、GNOME Keyring 的解锁提示和 `clear` 退出码�
 `src-tauri/src/main.rs` 启动时 spawn 侧车，从子进程 stdout 读
 `GG_AGENT_PORT=` / `GG_AGENT_TOKEN=` 两行（侧车只在 `GG_AGENT_EMIT_TOKEN=1`
 时报 token，这根管道归父进程独占），前端经 `sidecar_info` 命令拿地址和 token，
-只存内存。退出时 Rust 收掉子进程。
+只存内存。退出时 Rust 收掉子进程。`open_assistant` 命令再开一个原生窗口当助手，
+加载同一份页面的 `#assistant`，两个窗口各自订阅侧车，关掉助手不结束任务。
 
 侧车怎么找：`GG_AGENT_SIDECAR_EXE`（打包产物，PyInstaller/externalBin 还没做）优先，
 否则 `GG_AGENT_PYTHON` 或 PATH 里的 `python -m gg_agent.server`，
 仓库开发时再给 `GG_AGENT_SRC=<repo>/src`。
 
-⚠️ 这份 Rust 是在没有工具链的 Linux 机器上写的，没 `cargo check` 过。
-真机第一跑重点看三处：spawn 命令找不找得到 python、读 stdout 三行、
-退出收不收得掉子进程。Python 半边有真进程测试覆盖。
+macOS arm64 上跑通过（2026-12-21，`cargo build --locked --features custom-protocol`
+出的调试包，`GG_AGENT_PYTHON` + `GG_AGENT_SRC` 指向仓库）：spawn 命令、读 stdout 三行、
+正常退出收子进程三处都正常。侧车只绑 `127.0.0.1` 随机端口；token 不出现在命令行和
+进程环境里；无 token、错 token 都是 401。Windows 还没有真机跑过。
+
+已知缺口：应用被强杀（崩溃、强制退出）时侧车不会自己退。服务端没有父进程看门狗，
+实测测试父进程被终止后，侧车由 launchd 接管并继续监听。浏览器中已从主窗口打开
+独立窗口，测试了指令、入库预检、取消和跨窗口任务显示；macOS 第二个原生窗口未验证。
+
+## Agent 工作区
+
+当前版本在客户端匹配本地指令，不调用外部模型。入库先查 `files`，用 `extractPlan`/`games`
+核对文件与目标；确认后再次预检，再调用 `extractJob` 并传入 `deploy_as`。侧车任务返回
+`result.deployed.path` 后，发起窗口在对话仍保留时调用 `prelaunch`。体检结果与部署结果分开。
+`/events` 共享的是任务，不是聊天记录。分享识别只调用 `detect`，不会自动请求下载。
 
 ## 测试
 
@@ -150,4 +164,10 @@ Windows DPAPI 的真存取、GNOME Keyring 的解锁提示和 `clear` 退出码�
   Linux 上还有一条不注入 crypto 的真进程用例，假 `secret-tool` 验默认后端
   从 PATH 查找、引用落库到删除清钥匙串。真钥匙串和 DPAPI 待真机。
 - `frontend/tests/api.test.ts`（vitest）：SSE 分帧、错误形态、token 头、密码
-  只进 POST 请求体。页面渲染没测，没引 testing-library。
+  只进 POST 请求体、清理和卸载只请求计划。
+- `frontend/tests/workflow.test.ts`：指令分流、路径筛选、重名候选、异常阻断、计划变化、
+  入库体检去重和侧栏偏好恢复。
+- `frontend/tests/primitives.test.tsx`：组件用 `renderToStaticMarkup` 渲染成 HTML
+  再断言，盖住五态徽标、缺图封面、凭据控件、确认弹窗的禁用条件和空态。
+- `frontend/tests/shell.test.ts`：任务状态映射、迟到的旧快照不覆盖新结果、
+  侧车内部目录不进用户可见列表。
