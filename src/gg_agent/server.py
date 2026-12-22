@@ -68,6 +68,7 @@ from gg_agent.m2_extractor.passwords import (
     try_passwords,
 )
 from gg_agent.m2_extractor.scheduler import PasswordRequired, Scheduler
+from gg_agent.m2_extractor.volume_hash import verify_checklist
 from gg_agent.m2_extractor.volumes import apply_volume_repair, plan_volume_repair
 from gg_agent.m3_translator.find_cn import parse_share_text, search_localization
 from gg_agent.m3_translator.realtime import build_luna_config, detect_engine
@@ -711,6 +712,37 @@ class SidecarApp:
                 }
             ),
         }
+
+    def verify_volumes_job(self, body: dict) -> dict:
+        """逐卷哈希点名（issue #39）：粘贴发布页校验列表，坏/缺/多分别列。
+
+        几十 GB 分卷逐卷算哈希是长任务，进任务表后台跑、SSE 报进度，
+        不占同步请求。没贴列表也照常完成任务，结果是 no_checklist
+        诊断——明说定位不了，不拿解压报错猜哪卷坏。只读，不动文件。
+        """
+        archive = self.zone_path(
+            body.get("archive"), ("downloads", "extracted"), field="archive", kind="file"
+        )
+        checklist = body.get("checklist")
+        if checklist is None:
+            checklist = ""
+        if not isinstance(checklist, str):
+            raise _bad("invalid_checklist", "checklist 要是粘贴的校验列表文本")
+        job = self._new_job("volume-verify", archive.name)
+
+        def work():
+            def progress(done: int, total: int, name: str):
+                self._update_job(
+                    job,
+                    progress=(done / total) if total else None,
+                    message=f"正在校验 {name}",
+                )
+
+            report = verify_checklist(archive, checklist, on_progress=progress)
+            return {"archive": self.rel(archive), **report}
+
+        self._run_job(job, work)
+        return job
 
     def _find_password(self, archive: Path, share_text: str | None = None):
         """没给密码时先翻包的周边文字，再试密码库（含内置字典）。
@@ -1412,6 +1444,10 @@ def make_server(
                     ("POST", "/api/extract/volumes/repair"): lambda: (
                         200,
                         app.repair_volumes(body),
+                    ),
+                    ("POST", "/api/extract/volumes/verify"): lambda: (
+                        202,
+                        {"job": app.verify_volumes_job(body)},
                     ),
                     ("GET", "/api/jobs"): lambda: (200, {"jobs": app.jobs()}),
                     ("POST", "/api/downloads/detect"): lambda: (

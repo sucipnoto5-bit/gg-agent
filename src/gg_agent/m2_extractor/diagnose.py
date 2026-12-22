@@ -182,6 +182,65 @@ def missing_volumes(volume) -> Diagnosis:
     )
 
 
+def volume_hash_diagnosis(report: dict) -> Diagnosis:
+    """逐卷校验列表比对结果的人话版（issue #39 判定表定版口径）。
+
+    缺卷与坏卷分别列、分别给下一步，不继承 archive_corrupt 的
+    「整包重下」；没有校验列表时明说定位不了，不拿后端报错猜卷。
+    code 用判定表的内部判定键：archive_ok / archive_missing_volumes /
+    archive_crc_mismatch，缺坏都有时 archive_volume_problems 一并列。
+    """
+    bad = report.get("bad_volumes") or []
+    missing = report.get("missing") or []
+    extra = [e["name"] for e in report.get("extra") or []]
+    ambiguous = report.get("ambiguous") or []
+    extra_fields = {"bad_volumes": bad, "missing": missing, "extra": extra}
+    if report.get("status") == "no_checklist":
+        return Diagnosis(
+            "volume_hash_no_checklist",
+            "没有可用的校验列表，我定位不了是哪一卷坏",
+            "把发布页的 MD5/SHA1/SHA256 校验列表贴进来（带文件名的最好），"
+            "我逐卷比对只点名坏的那几卷；没有列表时解压报错只能点名包内文件，"
+            "点不到卷，别按猜测重下",
+            extra=extra_fields,
+        )
+    if not (bad or missing or extra or ambiguous):
+        return Diagnosis(
+            "archive_ok",
+            f"校验通过：列表里的 {len(report.get('ok') or [])} 份文件逐卷哈希全对上",
+            "卷没问题，解压还失败就不是下载损坏——看密码和后端那边的诊断",
+            extra=extra_fields,
+        )
+    parts, steps = [], []
+    if missing:
+        parts.append(f"缺少 {missing}")
+        steps.append("把缺的卷补下回来")
+    if bad:
+        parts.append(f"损坏（哈希对不上）{bad}")
+        steps.append("只重下坏的那几卷，不用整包重下；重下后先再验一遍再解")
+    if extra:
+        parts.append(f"列表外多出 {extra}")
+        steps.append("多出的可能是重复下载或旧版本卷，确认前先别删、也别混进这套解")
+    if ambiguous:
+        parts.append(f"有 {len(ambiguous)} 条对位含糊、没法定罪（见 issues）")
+        steps.append("贴带文件名的完整列表能消除含糊")
+    if missing and bad:
+        code = "archive_volume_problems"
+    elif missing:
+        code = "archive_missing_volumes"
+    elif bad:
+        code = "archive_crc_mismatch"
+    else:
+        code = "archive_volume_problems"
+    return Diagnosis(
+        code,
+        "逐卷校验结果：" + "；".join(parts),
+        "；".join(steps),
+        recoverable=bool(bad),
+        extra=extra_fields,
+    )
+
+
 def antivirus(detail: str = "", vanished: list[str] | None = None) -> Diagnosis:
     what = f"清单里的 {vanished} 解完就不见了" if vanished else "系统报了病毒/潜在有害软件拦截"
     return Diagnosis(
