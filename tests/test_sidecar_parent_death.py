@@ -53,7 +53,13 @@ if mode in ("watch", "watch-exit", "stdin-only"):
     stdin = subprocess.PIPE
 sidecar = subprocess.Popen(
     [sys.executable, "-m", "gg_agent.server"],
-    env=env, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    env=env,
+    stdin=stdin,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.STDOUT,
+    text=True,
+    encoding="utf-8",
+    errors="replace",
 )
 port = None
 for line in sidecar.stdout:

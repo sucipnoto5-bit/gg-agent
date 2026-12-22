@@ -384,6 +384,8 @@ def _run_sidecar(tmp_path, config, extra_env):
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     try:
         lines = {}
