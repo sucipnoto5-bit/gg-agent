@@ -70,12 +70,21 @@ WHITELIST_PATH_PATTERNS = [
     r"git-workflow\.md$",
 ]
 
-# 允许真删的例外路径：仅测试临时目录操作可豁免（但需显式标注）
-# 默认不豁免——任何 os.remove/shutil.rmtree 都报违规，由开发者改用 core.safety
+# 允许真删的唯一例外：core/safety.py 的 purge_quarantine_entries 是全应用
+# 文件真删的唯一入口（issue #59，隔离区过期条目、二次确认+一次性 token
+# 之后才走得到）。只放行这一文件的删除类规则，凭证规则照查；其余任何
+# 文件写删除调用仍报违规，改走 core.safety.recycle / purge。
+DELETE_ALLOWED_PATH_PATTERNS = [
+    r"src/gg_agent/core/safety\.py$",
+]
 
 
 def _is_whitelisted(rel_path: str) -> bool:
     return any(re.search(pat, rel_path) for pat in WHITELIST_PATH_PATTERNS)
+
+
+def _is_delete_allowed(rel_path: str) -> bool:
+    return any(re.search(pat, rel_path) for pat in DELETE_ALLOWED_PATH_PATTERNS)
 
 
 # 删除类函数名（AST 检测用）：这些名字被调用即视为潜在真删
@@ -208,16 +217,24 @@ def scan_source_files(root: Path) -> list[tuple[str, int, str, str]]:
             text = pf.read_text(encoding="utf-8", errors="ignore")
         except Exception:
             continue
-        # 正则扫描（逐行，跳过注释）
+        # 正则扫描（逐行，跳过注释）。core/safety.py 是真删唯一入口，
+        # 只免删除类规则，凭证规则照查。
+        delete_allowed = _is_delete_allowed(rel)
+        patterns = (
+            FORBIDDEN_SECRET_PATTERNS
+            if delete_allowed
+            else (FORBIDDEN_DELETE_PATTERNS + FORBIDDEN_SECRET_PATTERNS)
+        )
         for lineno, line in enumerate(text.splitlines(), 1):
             stripped = line.strip()
             if stripped.startswith("#"):
                 continue
-            for pat, desc in FORBIDDEN_DELETE_PATTERNS + FORBIDDEN_SECRET_PATTERNS:
+            for pat, desc in patterns:
                 if re.search(pat, line):
                     violations.append((rel, lineno, desc, stripped[:80]))
         # AST 扫描（捕获正则绕不过的删除写法：p.unlink()/from os import remove/subprocess del）
-        violations.extend(_ast_scan_delete(root, rel, text))
+        if not delete_allowed:
+            violations.extend(_ast_scan_delete(root, rel, text))
     return violations
 
 
