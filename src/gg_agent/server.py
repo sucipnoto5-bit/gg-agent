@@ -52,6 +52,7 @@ from gg_agent.core.crypto import CryptoUnavailable, default_crypto
 from gg_agent.core.safety import SafetyError
 from gg_agent.m1_downloader.driver import USER_NOTICE, TaskQueue
 from gg_agent.m1_downloader.fallback import direct_download, health_check, safe_filename
+from gg_agent.m1_downloader.openlist_client import OpenListError
 from gg_agent.m2_extractor import diagnose as extract_diag
 from gg_agent.m2_extractor.nested import check_volumes
 from gg_agent.m2_extractor.password_harvest import harvest_passwords
@@ -113,6 +114,18 @@ class ApiError(Exception):
 
 def _bad(code: str, message: str, details: dict | None = None) -> ApiError:
     return ApiError(422, code, message, details)
+
+
+def _openlist_api_error(e: OpenListError) -> ApiError:
+    """OpenList 分类要透传到错误信封，GUI 才能按 kind 分流提示。
+
+    不透传时 OpenListError 会一路冒泡成 500 internal（list 同步端点）
+    或 job_failed（download 任务），kind 分类等于白做。code 用 kind，
+    上游原始码放 details；HTTP 状态只认 4xx/5xx 区间，业务码（如
+    61008）归 502，别把上游业务码冒充 HTTP 状态。
+    """
+    status = e.code if isinstance(e.code, int) and 400 <= e.code <= 599 else 502
+    return ApiError(status, e.kind, str(e), {"upstream_code": e.code})
 
 
 class SidecarApp:
@@ -920,7 +933,10 @@ class SidecarApp:
         path = body.get("path") or "/"
         if not isinstance(path, str) or "\x00" in path:
             raise _bad("invalid_path", "path 必须是非空字符串")
-        entries = self.openlist.list(path)
+        try:
+            entries = self.openlist.list(path)
+        except OpenListError as e:
+            raise _openlist_api_error(e) from e
         return {
             "path": path,
             "entries": [{k: f.get(k) for k in ("name", "is_dir", "size")} for f in entries],
@@ -945,9 +961,12 @@ class SidecarApp:
                     message=f"已下 {done} 字节" + (f" / {total}" if total else "（总长未知）"),
                 )
 
-            path = self.openlist.download(
-                src.strip(), self.ws.root / "downloads", on_progress=progress
-            )
+            try:
+                path = self.openlist.download(
+                    src.strip(), self.ws.root / "downloads", on_progress=progress
+                )
+            except OpenListError as e:
+                raise _openlist_api_error(e) from e
             return {
                 "route": "openlist",
                 "path": self.rel(path),
