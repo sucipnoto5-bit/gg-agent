@@ -53,6 +53,8 @@ Windows PowerShell 里环境变量要分开设：`$env:GG_AGENT_PORT="8765"` 这
 |---|---|
 | `GET /health` `/version` `/events` | 探活、版本、SSE 事件流（job/extract/cleanup/uninstall/library/pan/passwords） |
 | `GET /api/status` | 版本、工作区、能力清单（没接的能力在这里明说） |
+| `GET /api/workspaces` | 当前工作区 + 最近打开列表（存本机配置，见下「多工作区」）；已不存在的条目 `exists: false` 不悄悄删 |
+| `POST /api/workspaces/open` | 切换工作区（`{path}`，只接受存在且可写的绝对路径）；有进行中任务 409 列明是哪些、不打断；成功后四区重建、旧计划失效、发 `workspace` SSE 事件 |
 | `GET /api/files?zone=downloads` | 列某个区的文件 |
 | `GET /api/library/games` · `POST /api/library/scan` | 游戏库列表（含资料字段与封面来源/尺寸，不带图数据）、扫描登记 |
 | `GET`/`PATCH /api/library/games/<name>/meta` | 游戏资料与封面（issue #58）。字段 `maker`/`title`/`release_date`（YYYY-MM-DD）/`tags`/`memo` 只存本机库，PATCH 部分更新、未知字段与超限 422、`null` 清除。封面三档：用户手选 > 游戏目录 `cover.*`/`title.*` 等规则识别（文件名+尺寸规则，文件头验真不看后缀）> `source: "placeholder"` 占位信号。返回 `cover.data_url` 给 `<img src>` 直接用（前端只对 data:/blob: 取色，本地路径在浏览器/Tauri 里也加载不了），`width`/`height`/`aspect_ratio` 决定卡片宽高比。手选两种传法：`cover_path` 四区相对路径，或 `cover_data_url` 上传（解码 ≤700KB，前端先缩小）落工作区 `.covers/`；穿越/符号链接逃逸一律拒绝。不联网、不抓元数据 |
@@ -170,6 +172,27 @@ Windows DPAPI 的真存取、GNOME Keyring 的解锁提示和 `clear` 退出码�
   密码库本身（添加/列表/显示/删除/可读性检查）在解压页能用了。
 - **Tauri spawn**：Rust 代码写了（见下），没在 Windows 上跑过。
 
+## 多工作区（issue #60）
+
+最近打开列表存本机配置文件 `workspaces.json`（`{version, last, recent[]}`，
+倒序去重最多 10 条，原子写）：Windows `%APPDATA%\gg-agent\`、macOS
+`~/Library/Application Support/gg-agent/`、Linux `$XDG_CONFIG_HOME/gg-agent/`
+（没设就 `~/.config/gg-agent/`）；`GG_AGENT_CONFIG` 可直接指定文件路径。
+侧车和 Tauri 壳读同一份：启动优先级是 `GG_AGENT_WORKSPACE` 环境变量 >
+配置里上次打开的 > `~/GG-Agent`；配置记的目录已不存在/不可写时退回默认，
+来源在启动行 `GG_AGENT_WORKSPACE_SOURCE=` 和 `GET /api/workspaces` 的
+`source` 里如实报。
+
+切换语义安全优先：`POST /api/workspaces/open` 只接受存在且可写的绝对路径
+（不存在 404、不自动创建，免得打错字建出空工作区；不可写/四区名被文件占
+422）；有 queued/running 任务或清理/卸载/部署正在执行时 409
+`workspace_busy` 并在 `details.running_jobs` 列明，不擅自打断。切换成功后
+重新初始化四区、旧工作区的清理/卸载计划全部失效（`invalidated_plans`
+计数）、监控目录跟到新 downloads 区、发一帧 `workspace` SSE 事件，界面
+整页刷新。路径含非英文段落时响应和事件都带 `path_non_ascii` warning，
+判法与文案和启动前体检（#41）同口径，只提示不拒绝。打开当前工作区是
+幂等 no-op（`switched: false`）。
+
 ## Tauri
 
 `src-tauri/src/main.rs` 启动时 spawn 侧车，从子进程 stdout 读
@@ -180,7 +203,9 @@ Windows DPAPI 的真存取、GNOME Keyring 的解锁提示和 `clear` 退出码�
 
 侧车怎么找：`GG_AGENT_SIDECAR_EXE`（打包产物，PyInstaller/externalBin 还没做）优先，
 否则 `GG_AGENT_PYTHON` 或 PATH 里的 `python -m gg_agent.server`，
-仓库开发时再给 `GG_AGENT_SRC=<repo>/src`。
+仓库开发时再给 `GG_AGENT_SRC=<repo>/src`。工作区没给 `GG_AGENT_WORKSPACE`
+时，壳读本机配置里上次打开的（见上「多工作区」）经环境变量交给侧车，
+配置位置与侧车同口径。
 
 macOS arm64 上跑通过（2026-12-21，`cargo build --locked --features custom-protocol`
 出的调试包，`GG_AGENT_PYTHON` + `GG_AGENT_SRC` 指向仓库）：spawn 命令、读 stdout 三行、
