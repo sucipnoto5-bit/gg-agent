@@ -140,9 +140,21 @@ macOS arm64 上跑通过（2026-12-21，`cargo build --locked --features custom-
 正常退出收子进程三处都正常。侧车只绑 `127.0.0.1` 随机端口；token 不出现在命令行和
 进程环境里；无 token、错 token 都是 401。Windows 还没有真机跑过。
 
-已知缺口：应用被强杀（崩溃、强制退出）时侧车不会自己退。服务端没有父进程看门狗，
-实测测试父进程被终止后，侧车由 launchd 接管并继续监听。浏览器中已从主窗口打开
-独立窗口，测试了指令、入库预检、取消和跨窗口任务显示；macOS 第二个原生窗口未验证。
+应用被强杀（崩溃、强制退出）时侧车靠父进程看门狗自退（issue #54）：
+壳 spawn 时设 `GG_AGENT_PARENT_PID=<壳 PID>` + `GG_AGENT_WATCH_STDIN=1`，
+并把侧车 stdin 接成管道、写端握在自己手里从不写入。壳无论怎么死，
+操作系统都会关掉写端，侧车读到 stdin EOF 就关服务（主信号，没有 PID
+复用问题）；父 PID 每 1 秒轮询是第二道，校验叠了 POSIX 的 ppid 被接管
+判定、Linux `/proc` 的 comm+starttime 指纹、Windows 进程句柄
+WaitForSingleObject + 创建时间/映像路径指纹，探活不确定时按活着算、
+不误杀。macOS 没有进程指纹，靠 ppid 变化 + stdin EOF；被看的不是直接
+父进程（中间隔 bootloader）且无指纹时 PID 复用理论上能让侧车多活，
+Tauri 场景有 stdin 信号覆盖。手动启动的独立服务不带这两个标记，
+父进程消失不受影响。Linux 已真进程回归（强杀父进程/父进程正常退出
+没收子进程/仅 PID/仅 stdin/手动模式/正常 SIGTERM，断言进程退出且端口
+释放，`tests/test_sidecar_parent_death.py`）；Windows、macOS 的异常
+退出路径待真机复验。浏览器中已从主窗口打开独立窗口，测试了指令、
+入库预检、取消和跨窗口任务显示；macOS 第二个原生窗口未验证。
 
 ## Agent 工作区
 
