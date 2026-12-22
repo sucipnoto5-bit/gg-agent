@@ -613,6 +613,51 @@ def test_volume_repair_plan_confirm_and_stale(api):
     assert job["status"] == "done" and (ws / "extracted" / "g" / "game.exe").exists()
 
 
+def test_volume_hash_verify_job_names_bad_volume(api):
+    """逐卷校验点名走真 HTTP 任务链路：翻一卷字节，只点名那一卷。"""
+    c, ws = api
+    down = ws / "downloads"
+    down.mkdir(parents=True, exist_ok=True)
+    chunks = [os.urandom(50_000) for _ in range(3)]
+    names = ["中文游戏.part1.rar", "中文游戏.part2.rar", "中文游戏.part3.rar"]
+    for name, chunk in zip(names, chunks, strict=True):
+        (down / name).write_bytes(chunk)
+    checklist = "\n".join(
+        f"{hashlib.md5(chunk, usedforsecurity=False).hexdigest()}  {name}"
+        for name, chunk in zip(names, chunks, strict=True)
+    )
+    bad = bytearray(chunks[1])
+    bad[123] ^= 0xFF
+    (down / names[1]).write_bytes(bytes(bad))
+
+    code, data = c.post(
+        "/api/extract/volumes/verify",
+        {"archive": f"downloads/{names[0]}", "checklist": checklist},
+    )
+    assert code == 202, data
+    job = c.wait_job(data["job"]["id"])
+    assert job["status"] == "done", job
+    result = job["result"]
+    assert result["bad_volumes"] == [names[1]]
+    assert result["missing"] == [] and result["extra"] == []
+    assert result["diagnosis"]["code"] == "archive_crc_mismatch"
+
+    # 没贴列表：任务照常完成，但明说定位不了，不猜坏卷
+    code, data = c.post(
+        "/api/extract/volumes/verify", {"archive": f"downloads/{names[0]}", "checklist": ""}
+    )
+    assert code == 202, data
+    job = c.wait_job(data["job"]["id"])
+    assert job["result"]["status"] == "no_checklist"
+    assert job["result"]["bad_volumes"] == []
+
+    # 路径穿越照旧在进服务层前拒绝
+    code, data = c.post(
+        "/api/extract/volumes/verify", {"archive": "../outside.part1.rar", "checklist": checklist}
+    )
+    assert code == 422, data
+
+
 def test_windows_names_in_plan(api):
     c, ws = api
     (ws / "downloads").mkdir(parents=True, exist_ok=True)
