@@ -438,11 +438,13 @@ def test_real_process_encrypted_7z_full_chain(tmp_path):
     )
     try:
         info = {}
-        for _ in range(3):
+        for _ in range(8):  # 启动行随功能增加，按 key 收集不按行数
             line = proc.stdout.readline().strip()
             assert "=" in line, f"侧车启动输出不对：{line!r}"
             k, v = line.split("=", 1)
             info[k] = v
+            if "GG_AGENT_PORT" in info and "GG_AGENT_TOKEN" in info:
+                break
         c = Client(int(info["GG_AGENT_PORT"]), token=info["GG_AGENT_TOKEN"])
 
         # SSE 先连上，整条链路的事件都要能收到
