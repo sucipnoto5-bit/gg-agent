@@ -109,6 +109,7 @@ def test_download_torrent_smoke(tmp_path):
 
 def test_download_torrent_rejects_invalid_input(tmp_path):
     import pytest
+
     from gg_agent.m1_downloader.aria2_client import Aria2Error, download_torrent
 
     for bad in ["not-a-magnet", "magnet:?dn=x", "https://example.com/file.zip"]:
