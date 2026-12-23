@@ -18,6 +18,7 @@ from gg_agent.core import db
 from gg_agent.core.safety import recycle
 from gg_agent.m1_downloader.fallback import download_with_fallbacks
 from gg_agent.m2_extractor.nested import extract_nested
+from gg_agent.m5_library.library import SAVE_DIR_NAMES
 
 
 class ConfirmationRequired(RuntimeError):
@@ -169,15 +170,20 @@ class ToolRegistry:
                     continue
                 rel = p.relative_to(self.ws.root)
                 zone = rel.parts[0]
-                if zone in ("downloads", "extracted") and not any(
-                    part.startswith(".") for part in rel.parts[1:]
+                if (
+                    zone in ("downloads", "extracted")
+                    and not any(part.startswith(".") for part in rel.parts[1:])
+                    and not any(part.lower() in SAVE_DIR_NAMES for part in rel.parts[1:-1])
                 ):
                     items.append({"path": str(p), "size": p.stat().st_size, "zone": zone})
         else:
             for zone in ("downloads", "extracted"):
                 for p in (self.ws.root / zone).rglob("*"):
-                    if p.is_file() and not any(
-                        part.startswith(".") for part in p.relative_to(self.ws.root / zone).parts
+                    rel_parts = p.relative_to(self.ws.root / zone).parts
+                    if (
+                        p.is_file()
+                        and not any(part.startswith(".") for part in rel_parts)
+                        and not any(part.lower() in SAVE_DIR_NAMES for part in rel_parts[:-1])
                     ):
                         items.append({"path": str(p), "size": p.stat().st_size, "zone": zone})
         items.sort(key=lambda i: i["path"])  # 计划哈希不能跟文件系统遍历顺序走
