@@ -83,20 +83,6 @@ function linkKind(text: string): string {
 
 type Conn = "checking" | "connected" | "unauthorized" | "unreachable" | "not_configured";
 
-// 引擎目前支持扫码出码的网盘（provider 与 pan-engine 一致）。新增网盘只需加一行。
-const PAN_PROVIDERS = [
-  { id: "baidu", name: "百度网盘", domain: "pan.baidu.com" },
-  { id: "pan123", name: "123云盘", domain: "www.123pan.com" },
-];
-
-/** 图标取自网盘官网自带的 favicon，取不到时退回首字，不使用自绘或臆造的图标。 */
-function PanIcon({ domain, name }: { domain: string; name: string }) {
-  const [failed, setFailed] = useState(false);
-  return failed
-    ? <span className="pan-icon pan-icon-fallback" aria-hidden="true">{name.slice(0, 1)}</span>
-    : <img className="pan-icon" src={`https://${domain}/favicon.ico`} alt="" width={22} height={22} onError={() => setFailed(true)} />;
-}
-
 function ErrorBox({ error }: { error: string }) {
   return error ? <p className="error">{error}</p> : null;
 }
@@ -280,13 +266,11 @@ function DownloadPage({ jobs, onJob, refreshKey, status, initialText }: {
   const [qr, setQr] = useState<any>(null);
   const [qrMsg, setQrMsg] = useState("");
 
-  const [qrProvider, setQrProvider] = useState("");
   const [panSel, setPanSel] = useState("");
   const startQr = async (provider: string) => {
     setPanSel(provider);
     setQrMsg("");
     setQr(null);
-    setQrProvider(provider);
     try {
       const r = await api.qrStart(provider);
       setQr(r);

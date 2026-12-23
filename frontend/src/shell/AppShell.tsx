@@ -126,7 +126,6 @@ export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob,
       <header className="bar">
         <strong className="wordmark">GGA</strong>
         <span className="location"><ChevronRight size={15} />{privacy ? "隐私模式" : page}</span>
-        <button className="location" title="切换工作区" aria-label="切换工作区" disabled={privacy} onClick={() => setDrawer("workspace")}><ChevronRight size={15} />{privacy ? "本地空间" : workspace ?? "工作区"}</button>
         <button className="search-bar" aria-label="全局搜索" disabled={privacy} onClick={() => setDrawer("search")}>
           <Search size={17} /><span>搜索游戏或交给 Agent</span><kbd>{navigator.platform.includes("Mac") ? "⌘ K" : "Ctrl K"}</kbd>
         </button>
