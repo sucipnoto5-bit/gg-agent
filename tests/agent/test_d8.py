@@ -36,3 +36,22 @@ def test_deploy_refuses_overwrite(tmp_path):
     reg.deploy(str(src), "G")
     with pytest.raises(ConfirmationRequired):
         reg.deploy(str(src), "G")
+
+
+def test_cleanup_plan_excludes_save_dirs(tmp_path):
+    # use case 实测（2026-12-22）：清理说明写「存档不在清理面内」，但
+    # extracted/<包>/savedata/save1.dat 被全量清理计划扫了进去。
+    ws = Workspace(tmp_path / "ws")
+    save = ws.root / "extracted" / "pkg" / "savedata" / "save1.dat"
+    save.parent.mkdir(parents=True)
+    save.write_bytes(b"save")
+    junk = ws.root / "extracted" / "pkg" / "junk.tmp"
+    junk.write_bytes(b"junk")
+    reg = ToolRegistry(ws)
+    plan = reg.cleanup_plan()
+    paths = [i["path"] for i in plan["items"]]
+    assert str(junk) in paths
+    assert str(save) not in paths
+    # 显式勾选存档文件同样不进计划
+    plan2 = reg.cleanup_plan([str(save), str(junk)])
+    assert [i["path"] for i in plan2["items"]] == [str(junk)]
