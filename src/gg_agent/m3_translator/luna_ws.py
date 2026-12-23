@@ -271,7 +271,8 @@ def probe(port: int = DEFAULT_PORT, *, path: str = ORIGIN_PATH, timeout: float =
             "ws_ok": False,
             "port": port,
             "path": path,
-            "detail": f"连 127.0.0.1:{port} 超时：Luna 可能没启动或被防火墙拦",
+            "detail": f"连 127.0.0.1:{port} 超时：Luna 可能没启动、网络服务没启用"
+            "（默认关，需在 Luna 设置里手动开）、端口不对，或被防火墙拦",
         }
     except LunaWsError as e:
         return {"reachable": True, "ws_ok": False, "port": port, "path": path, "detail": str(e)}
@@ -388,7 +389,7 @@ class LunaWsConsumer:
                     self._last_error = (
                         f"连不上 Luna 网络服务（127.0.0.1:{self.port}）："
                         "请确认 Luna 已启动且在设置里开启了网络服务"
-                        if isinstance(e, ConnectionRefusedError)
+                        if isinstance(e, (ConnectionRefusedError, TimeoutError))
                         else str(e) or type(e).__name__
                     )
             if self._stop.is_set():
