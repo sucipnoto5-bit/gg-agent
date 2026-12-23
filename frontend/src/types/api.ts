@@ -300,6 +300,11 @@ export interface VndbRelease {
   edition_label: string;
   edition_source: "inferred" | "unknown";
   edition_confidence: number;
+  patch: boolean | null;
+  official: boolean | null;
+  mtl_languages: string[];
+  rtype: string;
+  extlinks: { name: string; id: string; label: string; url: string }[];
   vndb_url: string;
 }
 

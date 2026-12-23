@@ -14,10 +14,12 @@ JSON 查询 filters/fields/results；限流 200 请求/5 分钟，超限 429。
 - 标题匹配：归一化 + 置信度，top2 太接近标 ambiguous 不自动绑定，
   避免错绑发行版导致补丁打错版本（需人工纠正入口）。
 
-补丁类型在 VNDB 里没有现成字段，类型标注走 patch_types 标注层；
-这里只从 release 标题推断 edition_kind 且标 inferred，不冒充官方字段。
-字段清单只用巡检核实过的；官方购买入口（extlinks）形态未核实，
-本轮不请求、不编造，只给 vndb.org 页面链接并注明出处。
+字段形态 2026-12-23 实证（布奇博士文档核验 + 小助联网真实查询）：
+patch/official 为 Boolean，languages 为 [{lang,mtl}]，vns 为
+[{id,rtype}]（trial/partial/complete），extlinks 为 [{name,id,label,url}]。
+注意 languages/producers 裸请求在真实 Kana 上是 400，必须带子字段；
+旧 RELEASE_FIELDS 因此对真实 API 从未成功返回过 release 列表。
+mtl=true 是「该语言机翻」的结构化证据；mtl=false 不证明人工翻译。
 """
 
 from __future__ import annotations
@@ -38,11 +40,16 @@ from gg_agent.m3_translator.patch_types import EditionKind
 
 DEFAULT_BASE_URL = "https://api.vndb.org/kana"
 VN_FIELDS = "id,title,alttitle,rating,released"
-RELEASE_FIELDS = "id,title,alttitle,released,platforms,languages,producers,minage"
+RELEASE_FIELDS = (
+    "id,title,alttitle,released,platforms,languages{lang,mtl},"
+    "producers{id,name},minage,patch,official,vns{id,rtype},"
+    "extlinks{name,id,label,url}"
+)
 DEFAULT_RATE_LIMIT = 180
 DEFAULT_RATE_WINDOW = 300.0
 DEFAULT_CACHE_TTL = 7 * 24 * 3600.0
 MATCH_THRESHOLD = 0.6
+AUTO_CONFIDENCE_CAP = 0.8
 AMBIGUITY_GAP = 0.05
 
 
@@ -127,6 +134,12 @@ class ReleaseInfo:
     minage: int | None = None
     edition_kind: EditionKind = EditionKind.UNKNOWN
     edition_confidence: float = 0.0
+    # 以下为 VNDB 结构化字段（2026-12-23 实证）；缺失给 None/空，不冒充 False
+    patch: bool | None = None
+    official: bool | None = None
+    mtl_languages: tuple[str, ...] = ()
+    rtype: str = ""
+    extlinks: tuple[dict, ...] = ()
 
     @property
     def vndb_url(self) -> str:
@@ -147,6 +160,11 @@ class ReleaseInfo:
             "edition_label": self.edition_kind.label,
             "edition_source": "inferred" if inferred else "unknown",
             "edition_confidence": self.edition_confidence,
+            "patch": self.patch,
+            "official": self.official,
+            "mtl_languages": list(self.mtl_languages),
+            "rtype": self.rtype,
+            "extlinks": [dict(e) for e in self.extlinks],
             "vndb_url": self.vndb_url,
         }
 
@@ -178,22 +196,66 @@ def _str_tuple(raw: object) -> tuple[str, ...]:
     return ()
 
 
-def parse_release(raw: dict) -> ReleaseInfo:
+def _language_fields(raw: object) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """languages 真实形态 [{lang,mtl}]；字符串列表形态给旧缓存/mock 兜底。"""
+    langs: list[str] = []
+    mtl: list[str] = []
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict) and item.get("lang"):
+                lang = str(item["lang"])
+                langs.append(lang)
+                if item.get("mtl") is True:
+                    mtl.append(lang)
+            elif isinstance(item, str) and item:
+                langs.append(item)
+    return tuple(langs), tuple(mtl)
+
+
+def _bool_or_none(raw: object) -> bool | None:
+    return raw if isinstance(raw, bool) else None
+
+
+def parse_release(raw: dict, vn_id: str = "") -> ReleaseInfo:
     title = str(raw.get("title") or "")
     alttitle = str(raw.get("alttitle") or "")
     kind, confidence = infer_edition_kind(title, alttitle)
     minage = raw.get("minage")
+    languages, mtl_languages = _language_fields(raw.get("languages"))
+    # rtype 按目标 vn 挑：一条 release 可关联多个 vn，拿 vns[0] 会张冠李戴
+    rtype = ""
+    vns = raw.get("vns")
+    if isinstance(vns, list):
+        for item in vns:
+            if isinstance(item, dict) and vn_id and str(item.get("id") or "") == vn_id:
+                rtype = str(item.get("rtype") or "")
+                break
+    extlinks = tuple(
+        {
+            "name": str(e.get("name") or ""),
+            "id": str(e.get("id") or ""),
+            "label": str(e.get("label") or ""),
+            "url": str(e.get("url") or ""),
+        }
+        for e in (raw.get("extlinks") or [])
+        if isinstance(e, dict) and e.get("url")
+    )
     return ReleaseInfo(
         id=str(raw.get("id") or ""),
         title=title,
         alttitle=alttitle,
         released=str(raw.get("released") or ""),
         platforms=_str_tuple(raw.get("platforms")),
-        languages=_str_tuple(raw.get("languages")),
+        languages=languages,
         producers=_producer_names(raw.get("producers")),
         minage=int(minage) if isinstance(minage, (int, float)) else None,
         edition_kind=kind,
         edition_confidence=confidence,
+        patch=_bool_or_none(raw.get("patch")),
+        official=_bool_or_none(raw.get("official")),
+        mtl_languages=mtl_languages,
+        rtype=rtype,
+        extlinks=extlinks,
     )
 
 
@@ -233,12 +295,13 @@ def title_confidence(query: str, *titles: str) -> float:
         if not t:
             continue
         if q == t:
-            return 1.0
+            # D4：自动匹配封顶 0.8，1.0 只留给人工确认，避免自报满分
+            return AUTO_CONFIDENCE_CAP
         if q in t or t in q:
             best = max(best, 0.9 * min(len(q), len(t)) / max(len(q), len(t)) + 0.05)
         else:
             best = max(best, difflib.SequenceMatcher(None, q, t).ratio())
-    return min(best, 0.99)
+    return min(best, AUTO_CONFIDENCE_CAP)
 
 
 @dataclass
@@ -543,7 +606,7 @@ class KanaClient:
         if with_releases:
             try:
                 rel = self.releases_for_vn(top.id)
-                releases = [parse_release(r) for r in rel.results if isinstance(r, dict)]
+                releases = [parse_release(r, top.id) for r in rel.results if isinstance(r, dict)]
                 if rel.source == "stale":
                     source = "stale"
                     detail = "发行版数据来自过期缓存（VNDB 暂时查不了）"

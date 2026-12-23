@@ -44,7 +44,13 @@ RELEASE_RESULTS = [
         "alttitle": "",
         "released": "2020-05-01",
         "platforms": ["win"],
-        "languages": ["ja", "en"],
+        "languages": [{"lang": "ja", "mtl": False}, {"lang": "en", "mtl": False}],
+        "patch": False,
+        "official": True,
+        "vns": [{"id": "v999", "rtype": "trial"}, {"id": "v100", "rtype": "complete"}],
+        "extlinks": [
+            {"name": "website", "id": "1", "label": "Official", "url": "https://example.com"}
+        ],
         "producers": [{"id": "p1", "name": "Makura"}],
         "minage": 18,
     },
@@ -54,7 +60,7 @@ RELEASE_RESULTS = [
         "alttitle": "",
         "released": "2015-10-23",
         "platforms": ["win"],
-        "languages": ["ja"],
+        "languages": [{"lang": "ja", "mtl": False}],
         "producers": ["Makura"],
         "minage": 18,
     },
@@ -64,7 +70,7 @@ RELEASE_RESULTS = [
         "alttitle": "",
         "released": "2015-10-23",
         "platforms": ["win"],
-        "languages": ["ja"],
+        "languages": [{"lang": "ja", "mtl": False}],
         "producers": [],
         "minage": None,
     },
@@ -74,7 +80,11 @@ RELEASE_RESULTS = [
         "alttitle": "",
         "released": "2016-01-01",
         "platforms": ["win"],
-        "languages": ["zh-Hans"],
+        "languages": [{"lang": "zh-Hans", "mtl": True}],
+        "patch": True,
+        "official": False,
+        "vns": [{"id": "v100", "rtype": "partial"}],
+        "extlinks": [],
         "producers": [],
         "minage": 18,
     },
@@ -161,7 +171,7 @@ def test_find_game_matches_and_lists_releases(mock):
     result = client.find_game("樱之诗 Steam版")  # 后缀剥掉后与 alttitle 精确命中
     assert result.status == "matched"
     assert result.vn.id == "v100"
-    assert result.vn.confidence == 1.0
+    assert result.vn.confidence == 0.8  # D4 自动匹配封顶
     assert result.source == "live"
     kinds = {r.id: r.edition_kind for r in result.releases}
     assert kinds == {
@@ -277,7 +287,7 @@ def test_unreachable_degrades_not_raises():
 def test_title_normalize_and_confidence():
     assert normalize_title("Sakura no Uta！") == "sakuranouta"
     assert normalize_title("樱之诗 中文版 v1.3") == "樱之诗"
-    assert title_confidence("樱之诗", "Sakura no Uta", "樱之诗") == 1.0
+    assert title_confidence("樱之诗", "Sakura no Uta", "樱之诗") == 0.8
     assert title_confidence("樱之", "樱之诗") > 0.6
     assert title_confidence("完全无关的标题", "樱之诗") < 0.6
     assert title_confidence("", "樱之诗") == 0.0
@@ -305,3 +315,25 @@ def test_bad_vn_id_rejected_without_network(mock):
     with pytest.raises(VndbUnavailable):
         client.releases_for_vn("v100; DROP")
     assert mock.requests == []
+
+
+def test_parse_release_real_kana_shape():
+    """2026-12-23 真实 Kana 实证形态：languages 对象列表、rtype 按 vn_id 挑。"""
+    from gg_agent.m3_translator.vndb import RELEASE_FIELDS, parse_release
+
+    assert "languages{lang,mtl}" in RELEASE_FIELDS
+    assert "producers{id,name}" in RELEASE_FIELDS
+    raw = RELEASE_RESULTS[0]
+    info = parse_release(raw, "v100")
+    assert info.languages == ("ja", "en")
+    assert info.mtl_languages == ()
+    assert info.patch is False and info.official is True
+    assert info.rtype == "complete"  # 不是 vns[0] 的 trial
+    assert info.extlinks[0]["name"] == "website"
+    patch_info = parse_release(RELEASE_RESULTS[3], "v100")
+    assert patch_info.patch is True and patch_info.official is False
+    assert patch_info.mtl_languages == ("zh-Hans",)
+    assert patch_info.rtype == "partial"
+    # 缺字段不冒充 False
+    bare = parse_release({"id": "r1", "title": "x"})
+    assert bare.patch is None and bare.official is None and bare.rtype == ""
