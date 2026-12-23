@@ -322,6 +322,7 @@ class SidecarApp:
         self._luna_ws: LunaWsConsumer | None = None
         # 内置翻译层（#36）：上下文跨请求保留；剪贴板监听懒启动。
         self._translate_context: list = []
+        self._translate_context_lock = threading.Lock()
         self._clipboard: ClipboardWatcher | None = None
         self._ocr = OcrSource()
         # ACP Agent 内核（issue #56）：会话管理器常驻，内核子进程按会话起。
@@ -3655,7 +3656,8 @@ class SidecarApp:
                 for r in conn.execute("SELECT * FROM translate_glossary").fetchall()
             }
         svc = TranslatorService(self._translate_configs(), cache=_Cache(), glossary=glossary)
-        svc.context.extend(self._translate_context)
+        with self._translate_context_lock:
+            svc.context.extend(self._translate_context)
         return svc
 
     def translate_text(self, body: dict, *, source: str = "manual") -> dict:
@@ -3673,7 +3675,14 @@ class SidecarApp:
             if e.code == "no_backend_enabled":
                 status = 409
             raise ApiError(status, e.code, str(e)) from e
-        self._translate_context = list(svc.context)
+        # 并发请求各自的 svc.context 是快照+本句；只把本句新增并回共享
+        # 上下文（加锁），不整表覆盖，避免并发互相丢上下文。
+        # （#128 squash 曾把 #118 的这段整段回退，勿再删。）
+        with self._translate_context_lock:
+            merged = self._translate_context + [
+                pair for pair in svc.context if pair not in self._translate_context
+            ]
+            self._translate_context = merged[-5:]
         # 补写缓存元数据（占位行补齐原文/语言/后端）
         from gg_agent.m3_translator.builtin import cache_key as _ck
 

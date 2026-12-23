@@ -85,3 +85,79 @@ def test_translate_endpoints(tmp_path):
     finally:
         server.shutdown()
         mock.close()
+
+
+def test_parallel_translate_requests_merge_context_without_loss(tmp_path):
+    """#128 回归：并行翻译不得互相覆盖共享上下文（锁只护合并，网络在锁外）。
+
+    mock 后端用 Barrier 强制两请求真重叠；第三句的 prompt 必须同时带上
+    前两句原文，整表覆盖实现只会剩一句。
+    """
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    prompts = []
+    barrier = threading.Barrier(2)
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            prompt = body["messages"][-1]["content"]
+            prompts.append(prompt)
+            text = prompt.rsplit("待翻译文本：\n", 1)[-1]
+            if text in ("甲句", "乙句"):
+                barrier.wait(timeout=10)  # 两请求都到齐才回，强制重叠
+                time.sleep(0.05)
+            payload = json.dumps({"choices": [{"message": {"content": f"译-{text}"}}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    mock = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=mock.serve_forever, daemon=True).start()
+    server, token = make_server(0, workspace=Workspace(tmp_path), crypto=FakeCrypto())
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        code, _ = call(
+            port,
+            token,
+            "POST",
+            "/api/translate/backends",
+            {
+                "backends": [
+                    {
+                        "kind": "openai_compatible",
+                        "enabled": True,
+                        "base_url": f"http://127.0.0.1:{mock.server_address[1]}/v1",
+                        "model": "mock-model",
+                        "priority": 10,
+                    }
+                ]
+            },
+        )
+        assert code == 200
+        results = {}
+
+        def ask(text):
+            results[text] = call(port, token, "POST", "/api/translate", {"text": text})
+
+        threads = [threading.Thread(target=ask, args=(t,)) for t in ("甲句", "乙句")]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=15)
+        assert results["甲句"][1]["translation"] == "译-甲句"
+        assert results["乙句"][1]["translation"] == "译-乙句"
+        code, out = call(port, token, "POST", "/api/translate", {"text": "丙句"})
+        assert code == 200 and out["translation"] == "译-丙句"
+        third_prompt = prompts[-1]
+        assert "原文：甲句" in third_prompt and "原文：乙句" in third_prompt
+    finally:
+        server.shutdown()
+        mock.shutdown()
