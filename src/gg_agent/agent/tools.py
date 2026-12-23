@@ -10,7 +10,6 @@ import hashlib
 import json
 import secrets
 import time
-import urllib.request
 import uuid
 from pathlib import Path
 
@@ -39,22 +38,22 @@ class Workspace:
             db.log_op(conn, module, action, target=str(target), status=status, operation_id=op)
 
 
+_vndb_client = None
+
+
 def search_vndb(title: str, timeout: float = 15) -> list[dict]:
-    """VNDB Kana 薄客户端（spike-3 已真测通）。限流 200/5min，调用方负责缓存。"""
-    body = json.dumps(
-        {
-            "filters": ["search", "=", title],
-            "fields": "id,title,alttitle,rating,released",
-            "results": 5,
-        }
-    ).encode()
-    req = urllib.request.Request(
-        "https://api.vndb.org/kana/vn",
-        data=body,
-        headers={"Content-Type": "application/json", "User-Agent": "gg-agent/0.1"},
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.load(r).get("results", [])
+    """VNDB 查询走 m3 的 KanaClient（限流自律+缓存，issue #38）。
+
+    旧薄客户端无缓存无自律、调用方也没人负责缓存，容易撞 200/5min。
+    进程内共享一个客户端，缓存与限流窗口跨调用生效；失败抛 VndbError
+    （RuntimeError 子类），调用方按降级处理。
+    """
+    global _vndb_client
+    if _vndb_client is None:
+        from gg_agent.m3_translator.vndb import KanaClient
+
+        _vndb_client = KanaClient(timeout=timeout)
+    return _vndb_client.search_vn(title, results=5).results
 
 
 class ToolRegistry:

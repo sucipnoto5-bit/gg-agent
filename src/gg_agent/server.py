@@ -55,7 +55,6 @@ import threading
 import time
 import urllib.parse
 import uuid
-from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -87,8 +86,15 @@ from gg_agent.m2_extractor.passwords import (
 from gg_agent.m2_extractor.scheduler import PasswordRequired, Scheduler
 from gg_agent.m2_extractor.volume_hash import verify_checklist
 from gg_agent.m2_extractor.volumes import apply_volume_repair, plan_volume_repair
-from gg_agent.m3_translator.find_cn import parse_share_text, search_localization
+from gg_agent.m3_translator.find_cn import (
+    PatchResource,
+    check_patch_compatibility,
+    parse_share_text,
+    search_localization,
+)
+from gg_agent.m3_translator.patch_types import EditionKind, PatchAnnotation, annotate_from_text
 from gg_agent.m3_translator.realtime import build_luna_config, detect_engine
+from gg_agent.m3_translator.vndb import DEFAULT_BASE_URL, KanaClient
 from gg_agent.m5_library import meta as library_meta
 from gg_agent.m5_library.library import junk_candidates, scan_library, storage_report
 from gg_agent.m5_library.locale_launch import (
@@ -225,6 +231,7 @@ class SidecarApp:
         workspace_source: str = "explicit",
         locale_configured: dict | None = None,
         locale_search_dirs: list | None = None,
+        vndb_client=None,
     ):
         workspace.root = workspace.root.resolve()  # DB 路径与四区校验要同一个基准
         workspace.db_path = workspace.root / "gg_agent.db"
@@ -283,6 +290,12 @@ class SidecarApp:
             workspace.root / "downloads", stable_seconds=watch_stable_seconds
         )
         self._watch_interval = watch_interval
+        # VNDB 客户端可注入（测试 mock）；生产默认真 Kana + 工作区磁盘缓存。
+        # GG_AGENT_VNDB_BASE_URL 可指 beta 沙箱/mock，默认官方端点。
+        self._vndb = vndb_client or KanaClient(
+            os.environ.get("GG_AGENT_VNDB_BASE_URL", "").strip() or DEFAULT_BASE_URL,
+            cache_dir=workspace.root / ".cache" / "vndb",
+        )
         self._watch_stop = threading.Event()
         self._watch_thread: threading.Thread | None = None
         self._reconcile_interrupted()
@@ -2801,11 +2814,12 @@ class SidecarApp:
             # 排序复用路线A 的 search_localization：fetch 在这里只是把
             # 用户贴进来的候选喂回去。在线搜索源不存在，不假装有。
             resources = [
-                asdict(r)
+                r.to_dict()
                 for r in search_localization(
                     str(body.get("title") or ""),
                     lambda _title: items,
                     game_version=str(body.get("game_version") or ""),
+                    game_edition=str(body.get("game_edition") or ""),
                 )
             ]
         return {
@@ -2825,6 +2839,51 @@ class SidecarApp:
             "launch_available": False,
             "detail": "LunaTranslator 真配置与一键启动待 Windows 真机；这里只给检测结果和配置预览",
         }
+
+    def vndb_match(self, body: dict) -> dict:
+        """标题 → VNDB 条目 + 发行版列表（issue #38 第 2 项）。
+
+        查不到/限流/断网都回 200 + status 明说（degraded/rate_limited/
+        not_found/ambiguous），不阻塞入库流程；只有入参形状错才 422。
+        """
+        title = body.get("title")
+        if not isinstance(title, str) or not title.strip():
+            raise _bad("invalid_title", "title 必须是非空字符串")
+        return self._vndb.find_game(title.strip()).to_dict()
+
+    def patch_check(self, body: dict) -> dict:
+        """补丁标注 + 版本/发行版兼容检查（issue #38 第 1 项）。
+
+        body: {game_version, game_edition, patch:{name,version,text,
+        patch_type,editions,annotation}}。标注优先级同 find_cn：
+        显式字段 > 文案抽取；未知不冒充人工，错发行版拦下并说明。
+        """
+        patch = body.get("patch")
+        if not isinstance(patch, dict):
+            raise _bad("invalid_patch", "patch 必须是对象（name/version/text/patch_type…）")
+        if isinstance(patch.get("annotation"), dict):
+            annotation = PatchAnnotation.from_dict(patch["annotation"])
+        elif patch.get("patch_type") is not None or patch.get("editions"):
+            annotation = PatchAnnotation(
+                patch_type=patch.get("patch_type"),
+                editions=tuple(patch.get("editions") or []),
+                source="manual" if patch.get("manual") else "declared",
+                confidence=1.0,
+                evidence="patch_type/editions 字段",
+            )
+        else:
+            annotation = annotate_from_text(str(patch.get("text") or patch.get("name") or ""))
+        resource = PatchResource(
+            name=str(patch.get("name") or ""),
+            version=str(patch.get("version") or ""),
+            annotation=annotation,
+        )
+        compat = check_patch_compatibility(
+            resource,
+            game_version=str(body.get("game_version") or ""),
+            game_edition=EditionKind.parse(body.get("game_edition")),
+        )
+        return {"annotation": annotation.to_dict(), "compatibility": compat.to_dict()}
 
 
 def _search_not_configured():
@@ -2866,6 +2925,7 @@ def make_server(
     workspace_source: str = "explicit",
     locale_configured: dict | None = None,
     locale_search_dirs: list | None = None,
+    vndb_client=None,
 ) -> tuple[ThreadingHTTPServer, str]:
     """建服务，返回 (server, token)。port=0 随机端口，避免冲突。
 
@@ -2899,6 +2959,7 @@ def make_server(
             workspace_source=workspace_source,
             locale_configured=locale_configured,
             locale_search_dirs=locale_search_dirs,
+            vndb_client=vndb_client,
         )
 
     class Handler(BaseHTTPRequestHandler):
@@ -3106,6 +3167,11 @@ def make_server(
                     ("POST", "/api/translate/parse-share"): lambda: (200, app.parse_share(body)),
                     ("POST", "/api/translate/engine"): lambda: (200, app.engine(body)),
                     ("POST", "/api/translate/search"): _search_not_configured,
+                    ("POST", "/api/vndb/match"): lambda: (200, app.vndb_match(body)),
+                    ("POST", "/api/translate/patch-check"): lambda: (
+                        200,
+                        app.patch_check(body),
+                    ),
                     ("GET", "/api/openlist/list"): lambda: (
                         200,
                         app.openlist_list({"path": (query.get("path") or ["/"])[0]}),
