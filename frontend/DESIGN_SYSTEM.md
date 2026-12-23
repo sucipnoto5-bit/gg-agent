@@ -21,9 +21,9 @@ GG-Agent（GGA）是本地优先的 GalGame 工作台。Agent 负责接收目标
 
 | 工作区 | 可接入的真实操作（客户端方法） | 仅作设计预留，不能生成成功态 |
 | --- | --- | --- |
-| M5 游戏库 | `games` 按名称列出已登记游戏，`scan` 扫描工作区，`deploy` 部署并登记，`storage` 含隔离区，`junk` 只列候选，`prelaunch` 只读体检 | 封面资料、最近游玩、游玩时长、启动与打开目录、多工作区切换、隔离区恢复 |
+| M5 游戏库 | `games` 按名称列出已登记游戏，`scan` 扫描工作区，`deploy` 部署并登记，`gameMeta` 取封面与资料，`updateGameMeta` 只 PATCH 改动字段，`storage` 含隔离区，`junk` 只列候选，`prelaunch` 只读体检，`quarantine*` 浏览隔离区并按「计划 → 确认 → 执行」恢复或清理过期项，`workspaces`/`openWorkspace` 切换已有工作区目录 | 手选封面、最近游玩、游玩时长、启动与打开目录 |
 | M1 获取游戏 | `detect` 识别分享，`download` 提交，`downloads` 查询记录；直链可报告进度，网盘 `submitted` 只表示已提交 | 任意系统目录导入、暂停、取消、重新排队和完整网盘进度 |
-| M2 解压 | `files` 选择工作区文件，`extractPlan` 预检，`extractJob` 解压或解压后部署，`repairVolumes` 按确认过的清单修分卷名，`verifyVolumes` 提交逐卷哈希只读校验任务并显示报告；密码库操作取决于系统凭证后端 | 任意文件拖入工作区、逐个密码匹配进度 |
+| M2 解压 | `files` 选择工作区文件，`extractPlan` 预检，`extractJob` 解压或解压后部署，`repairVolumes` 按确认过的清单修分卷名，`verifyVolumes` 提交逐卷哈希只读校验任务并显示报告；`jobs`/`cancelJob`/`retryJob` 查看持久化任务历史并取消或重试；密码库操作取决于系统凭证后端 | 任意文件拖入工作区、逐个密码匹配进度 |
 | M3 翻译工坊 | `parseShare` 解析现成汉化文案；`engine` 检测引擎并预览实时翻译配置 | 在线搜索当前返回 501；完整翻译写回、术语审校、实时翻译启动与服务连通性未接入 |
 | M4 存档 | `games` 的 `save_path` 仅是识别到的位置；没有路径不等于没有存档 | 存档列表、修改模板、备份、写入、SHA256 校验及失败回滚均无侧车端点 |
 
@@ -58,6 +58,8 @@ GG-Agent（GGA）是本地优先的 GalGame 工作台。Agent 负责接收目标
 | `done` | `done` 且已取得目标结果，排除仅提交网盘的回执 | 勾选 · 已完成 |
 
 每态始终显示图标和短文字。UI 样式钩子是 `[data-state]`，以 `--state` 取色。错误给出下一步，不只显示代码。
+
+任务中心读取侧车持久化的任务历史（默认最近 100 条，重启后保留，底部显示总条数）。排队或运行中的任务可取消：两次确认，运行中取消要等当前步骤停下，`cancel_requested` 期间显示「正在取消」；已取消归闲置态并标文字。失败或已取消的任务可重试：新建任务并以 `retry_of` 指回原任务，原记录保留；没有重试参数的类型（如分卷校验）不给入口。`password_required` 失败的解压任务可在重试时补密码，密码只进请求体；`interrupted` 的失败说明是本地服务重启打断。隐私模式下看不清是哪个任务，不提供取消与重试入口。顶栏工作区名打开切换面板：只列已有目录、可输入绝对路径，有任务在跑时后端拒绝切换（不打断任务），切换成功后整页重载，其他窗口通过 `workspace` 事件重载。隔离区卡片按侧车条目展示原位置、大小、原因与保留期；恢复走计划→确认→执行，过期清理明确写「真删、不进回收站」，确认后才带 `acknowledge_permanent`。
 
 侧车初次加载可用中性骨架，但只有连接成功才展示由真实 API 返回的值；401、侧车断线和未配置工作区要分开说明，并给重试或输入本地凭据的路径。数据未知显示「未知」，空数组是可确认的空库；请求失败不是空库。M1 明确网盘是否配置；引擎未接入就保留明确说明，不能假造任务。M2 显示读取计划、缺卷、解压目标冲突和安全拦截，密码只短暂在本地表单交给请求，不回显到消息、详情或日志。M3 显示可解析的现成汉化文案路线、资源候选的来源及版本；在线搜索没有资源站源就说未接入。M4 仅以后实现；规划中的预览应使用隔离的强类型，不冒充上线能力。写入操作的前置审批须说明实际影响范围，并在写前备份、SHA256 校验，失败时回滚。
 
@@ -94,7 +96,7 @@ Tailwind config 的 `important: '[data-gga]'` 只给工具类加根作用域；�
 
 ![Agent 首页](../docs/ui/agent-home.jpg)
 
-[入库计划](../docs/ui/agent-plan.jpg) · [入库与体检回执](../docs/ui/agent-receipt.jpg) · [独立对话窗口](../docs/ui/window-chat.jpg) · [侧栏设置](../docs/ui/nav-settings.jpg) · [430px 窄屏](../docs/ui/agent-mobile.jpg) · [逐卷哈希校验](../docs/ui/volume-hash-check.jpg)
+[入库计划](../docs/ui/agent-plan.jpg) · [入库与体检回执](../docs/ui/agent-receipt.jpg) · [独立对话窗口](../docs/ui/window-chat.jpg) · [侧栏设置](../docs/ui/nav-settings.jpg) · [430px 窄屏](../docs/ui/agent-mobile.jpg) · [逐卷哈希校验](../docs/ui/volume-hash-check.jpg) · [任务历史、取消与重试](../docs/ui/task-history.jpg) · [隔离区](../docs/ui/quarantine.jpg) · [切换工作区](../docs/ui/workspace-switch.jpg) · [游戏资料编辑](../docs/ui/game-meta-edit.jpg)
 
 ### 首版工作台
 
