@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import secrets
 import time
 import urllib.request
@@ -23,6 +24,33 @@ from gg_agent.m5_library.library import SAVE_DIR_NAMES
 
 class ConfirmationRequired(RuntimeError):
     pass
+
+
+# 源包（原始压缩包/分卷）后缀口径与 m1 fallback 的可解压判定对齐。
+# 清理安全默认：源包不进默认清理计划——它是重装/补文件的唯一来源，
+# 删错代价远高于中间文件；只有用户显式勾选（paths 给出）才计划。
+_SOURCE_ARCHIVE_SUFFIXES = (
+    ".zip",
+    ".7z",
+    ".rar",
+    ".iso",
+    ".tar",
+    ".tgz",
+    ".tar.gz",
+    ".gz",
+    ".bz2",
+    ".xz",
+    ".zst",
+    ".cab",
+    ".apk",
+    ".xp3",
+)
+_VOLUME_SUFFIX = re.compile(r"\.(?:\d{3}|r\d{2}|z\d{2})$")
+
+
+def is_source_archive(path: str | Path) -> bool:
+    name = Path(path).name.lower()
+    return name.endswith(_SOURCE_ARCHIVE_SUFFIXES) or bool(_VOLUME_SUFFIX.search(name))
 
 
 class Workspace:
@@ -157,12 +185,17 @@ class ToolRegistry:
         return {"path": str(dest), "operation_id": op}
 
     def cleanup_plan(self, paths: list[str] | None = None) -> dict:
-        """清理计划。paths 为空 = 下载/解压区全部中间文件；给了就只计划勾选的那些。
+        """清理计划。paths 为空 = 下载/解压区中间文件（源包除外，见下）；
+        给了就只计划勾选的那些，勾选了源包就含源包。
 
-        勾选路径仍要落在下载/解压区内（调用方已做四区限定，这里再核一遍，
-        执行时 cleanup_execute 还会第三次核——删除面不靠单层把关）。
+        安全默认：源包（压缩包/分卷）不进默认计划，只在
+        excluded_source_archives 里回报，让用户看得见「留下了什么」；
+        想清源包必须显式勾选。勾选路径仍要落在下载/解压区内（调用方
+        已做四区限定，这里再核一遍，执行时 cleanup_execute 还会第三次
+        核——删除面不靠单层把关）。
         """
         items = []
+        excluded: list[dict] = []
         if paths:
             for raw in paths:
                 p = Path(raw)
@@ -185,9 +218,14 @@ class ToolRegistry:
                         and not any(part.startswith(".") for part in rel_parts)
                         and not any(part.lower() in SAVE_DIR_NAMES for part in rel_parts[:-1])
                     ):
-                        items.append({"path": str(p), "size": p.stat().st_size, "zone": zone})
+                        entry = {"path": str(p), "size": p.stat().st_size, "zone": zone}
+                        if is_source_archive(p):
+                            excluded.append(entry)
+                        else:
+                            items.append(entry)
         items.sort(key=lambda i: i["path"])  # 计划哈希不能跟文件系统遍历顺序走
-        plan = {"items": items, "created": time.time()}
+        excluded.sort(key=lambda i: i["path"])
+        plan = {"items": items, "excluded_source_archives": excluded, "created": time.time()}
         plan["plan_id"] = hashlib.sha256(json.dumps(items, sort_keys=True).encode()).hexdigest()[
             :16
         ]
