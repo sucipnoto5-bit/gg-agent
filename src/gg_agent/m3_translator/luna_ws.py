@@ -329,6 +329,7 @@ class LunaWsConsumer:
         self._last_error: str | None = None
         self._reconnects = 0
         self._ever_connected = False
+        self._connected_once = False
         self._received = 0
         self._dropped_empty = 0
         self._dropped_duplicate = 0
@@ -360,7 +361,7 @@ class LunaWsConsumer:
     def status(self) -> dict:
         with self._lock:
             connected = self._connected
-            started = self._started_at
+            started = self._connected_at or self._started_at
             last_text = self._last_text_at
             out = {
                 "running": bool(self._thread and self._thread.is_alive()),
@@ -394,6 +395,10 @@ class LunaWsConsumer:
                     )
             if self._stop.is_set():
                 break
+            if self._connected_once:
+                # 本轮连上过（哪怕后来掉线）：退避从头算，别让 Luna 重启后等满 10s
+                backoff = self._backoff_start
+                self._connected_once = False
             self._stop.wait(backoff)
             backoff = min(backoff * 2, self._backoff_max)
 
@@ -409,6 +414,7 @@ class LunaWsConsumer:
                 self._ever_connected = True
                 self._connected = True
                 self._connected_at = time.monotonic()
+                self._connected_once = True
                 self._last_error = None
             fragments: list[bytes] = []
             while not self._stop.is_set():
