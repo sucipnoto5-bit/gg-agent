@@ -66,7 +66,6 @@ from gg_agent.core.cancel import JobCancelled, check_cancel
 from gg_agent.core.crypto import CryptoUnavailable, default_crypto
 from gg_agent.core.safety import SafetyError, recycle, remove_empty_tree
 from gg_agent.m1_downloader.aria2_client import download_torrent, download_url
-from gg_agent.m1_downloader.pan_providers import QR_PROVIDERS, pan_providers
 from gg_agent.m1_downloader.driver import USER_NOTICE, TaskQueue
 from gg_agent.m1_downloader.fallback import (
     DirectoryWatcher,
@@ -74,6 +73,7 @@ from gg_agent.m1_downloader.fallback import (
     safe_filename,
 )
 from gg_agent.m1_downloader.openlist_client import OpenListError
+from gg_agent.m1_downloader.pan_providers import QR_PROVIDERS, pan_providers
 from gg_agent.m2_extractor import diagnose as extract_diag
 from gg_agent.m2_extractor.nested import check_volumes
 from gg_agent.m2_extractor.password_harvest import harvest_passwords
