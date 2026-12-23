@@ -92,7 +92,15 @@ fn last_workspace() -> Option<String> {
 }
 
 fn sidecar_command() -> Command {
+    // 打包后的侧车：externalBin 把 gg-agent-sidecar.exe 放在主程序同目录
+    //（干净机器无 PATH python，必须先找随包侧车；#91/#97）。
+    let bundled = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("gg-agent-sidecar.exe")))
+        .filter(|p| p.exists());
     let mut cmd = if let Ok(exe) = std::env::var("GG_AGENT_SIDECAR_EXE") {
+        Command::new(exe)
+    } else if let Some(exe) = bundled {
         Command::new(exe)
     } else {
         let python = std::env::var("GG_AGENT_PYTHON").unwrap_or_else(|_| "python".into());
