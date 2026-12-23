@@ -1,7 +1,7 @@
 # GG-Agent（GalGame Agent）技术架构文档
 
 > 版本：对应开发版 v0.1.0（CHANGELOG 已记，tag 待 #40 真机清单清完再打）；本文档描述 M1–M5 架构、阶段规划与安全红线
-> 日期：2026-12-20（最后同步 2026-12-22，基线 main 61b6df8）
+> 日期：2026-12-20（最后同步 2026-12-23，基线 main 56371cc）
 > 状态：随实现滚动更新（原「MVP 规划稿 · 待评审」表述作废）
 >
 > 配套文档：
@@ -40,9 +40,9 @@
 |---|---|
 | 资源库 | 本地 SQLite 索引（游戏条目：原名/中文名/版本/引擎/汉化状态/评分）+ 可选云端同步 |
 | 搜索 | 库内搜索 + web 搜索资源站（复用本项目验证过的搜索流程） |
-| 网盘支持 | **pan-engine 外部进程**（JSON 协议，百度/夸克/123/Mega/PikPak/直链/Telegram/磁力，ADR-0003）；UC/115/迅雷/飞猫后置（pan-engine 没有，阶段4+ 评估自写 driver 或接 OpenList） |
+| 网盘支持 | **pan-engine 外部进程**（JSON 协议，百度/夸克/123/Mega/PikPak/直链/Telegram/磁力，ADR-0003）；UC/115/迅雷/飞猫经 OpenList 渠道接入（#43 已落地：用户自装实例、驱动在 OpenList 侧登录，本地实例枚举/下载/完整性验过，各网盘真账号待逐个实测；自写 driver 仍后置） |
 | 下载模式A（主路） | pan-engine 适配层（stdin/stdout JSON，锁版本，协议变化挡在 M1 内部；用户自装或引导下载，不打包不分发其代码） |
-| 下载模式B（保底1） | 直链下载（aria2 多协议引擎） |
+| 下载模式B（保底1） | 直链下载（#63 已落地：装了 aria2c 走 RPC 多连接，默认 8 上限 16，没装自动回退标准库 Range 续传；磁力/BT 只有库函数 `download_torrent`，侧车端点未接线，限速/队列未实现） |
 | 下载模式C（保底2） | 转存后下载（手动转存+监控目录，或 Playwright 回退路——spike-5 不过时启用） |
 | 链接健康 | 自动验证链接/提取码有效性，失效自动换源；pan-engine `detect` 吃整段分享文案（provider/分享id/提取码，不用自研正则） |
 | 凭证管理 | 扫码登录（startQR/pollQR）+ DPAPI 加密账号；**spike-5 审计凭证不出本机+日志脱敏**（对齐红线7）；产品文案明说只登自己的账号、下自己有权利的文件 |
@@ -56,7 +56,7 @@
 | 解压内核 | **不自研**。集成 7-Zip（开源， LGPL）作主力 + Bandizip/ WinRAR 可选（用户已有则调用） |
 | 格式识别 | 文件魔数检测（不信任后缀）——本项目遇到的 .jpg 改 .rar 伪装是典型场景 |
 | 嵌套解压 | 递归检测"解压产物中还有压缩包"，自动逐层处理（本项目实测：2-3层嵌套+改后缀） |
-| 密码库 | ① 内置常见资源站密码字典（viko/ookkgg/1DMGAME 等本项目实测密码）② 用户自建密码库（本地加密存储）③ 社区众包密码库（阶段5，需用户授权） |
+| 密码库 | ① 内置字典（首批社区通用密码已随 2026-12-22 拍板落地，内容与来源逐项标注在 assets/pwd_dict/README.md）② 用户自建密码库（本地加密存储，GUI 可管理）③ 本地字典文件（`*.txt` 字典攻击）+ 可选共享密码库指纹查询（#65：只发文件 MD5 指纹，`endpoints.json` 不配置即零网络请求；社区众包本身未做，不冒充已上线） |
 | 编码处理 | 日文文件名 Shift-JIS/CP932 自动检测转码（本项目实测坑） |
 | 分卷处理 | 分卷压缩包自动识别完整性（缺卷提示补链） |
 
@@ -116,7 +116,7 @@
 | 卸载流程 | 用户确认卸载游戏时 → Agent 二次确认（明示"将删除游戏本体+存档，移进隔离区可复原"）→ 执行软删除 |
 | 整理归纳 | 专用工作文件夹管理（下载区/解压区/游戏区/备份区四区制）+ 目录标准化 |
 
-**注意**：不存在"游戏本体和存档永久豁免"的硬白名单——本体和存档**可以删**，但必须走"用户显式确认卸载 + 软删除进回收站"流程。日常清理（MVP 重点）只碰解压副产品。
+**注意**：不存在"游戏本体和存档永久豁免"的硬白名单——本体和存档**可以删**，但必须走"用户显式确认卸载 + 软删除进自建隔离区"流程。日常清理（MVP 重点）只碰解压副产品。
 
 ## 3. 技术选型总表
 
@@ -126,14 +126,14 @@
 | GUI | Tauri 2（Rust+Web 前端）首选；退路 Electron | 体积小、内存低；前端 React+TS |
 | 后端语言 | Python 3.12+（工具链主力，本项目全部脚本资产是 Python） | 生态最全；性能瓶颈处用 Rust 扩展 |
 | 本地存储 | SQLite（资源库/密码库/游戏库/操作日志） | 单文件、零运维、事务安全 |
-| 下载引擎 | **pan-engine 外部进程**（网盘主路，JSON 协议，ADR-0003）+ aria2（直链保底）+ 监控目录（保底2）+ OpenList（长期，用户自装） | 三路降级链至少一路通；GPL 组件外部进程调用不链接（同 LunaTranslator 形态） |
+| 下载引擎 | **pan-engine 外部进程**（网盘主路，JSON 协议，ADR-0003）+ aria2（直链保底，#63）+ 监控目录（保底2）+ OpenList（已接入，用户自装、只连本地实例） | 三路降级链至少一路通；GPL 组件外部进程调用不链接（同 LunaTranslator 形态） |
 | 解压内核 | 7-Zip 调用（外部进程）+ rarfile（库级）+ filetype.py/puremagic（MIT 魔数表打底） | 不自研解压；自研仅编码判定+调度 |
-| 元数据源 | VNDB Kana API（主源，免认证，限流200/5min批量排队缓存）+ Bangumi 官方 API（补中文名） | 第三方 Python 客户端均停更，自写薄客户端 |
+| 元数据源 | VNDB Kana API（#84 后端已落地：限流自律、缓存、标题匹配置信度、release 发行版匹配；免认证）+ Bangumi 官方 API（补中文名，未接） | 第三方 Python 客户端均停更，自写薄客户端 |
 | 翻译后端 | Ollama（本地）+ DeepL/OpenAI 兼容 API（云端可选） | 离线可用+高质量双保险 |
 | OCR 兜底 | Translumo（Apache-2.0 成品）+ MORT（MIT）hook 显示端；Textractor 仅用户自备高级模式 | 路线C 的 OCR 兜底（spike-2 验证） |
 | 实时翻译 | LunaTranslator 集成（开源）；MTool 可选适配 | 不重复造轮子 |
 | 内存修改 | Cheat Engine table 生态 + 自研 ReadProcessMemory/WriteProcessMemory 封装 | 本项目有内存修改经验（Leanna 项目） |
-| 回收站 API | win32file / IFileOperation（Python: send2trash 库） | 软删除标准实现 |
+| 软删除 | 自建隔离区（`core.safety`，两平台同一行为） | Windows 回收站超配额/网络盘会真删，不作默认；隔离区可恢复 + 30 天保留期，purge 只清过期条目 |
 
 ## 4. 数据模型（核心表）
 
@@ -172,13 +172,13 @@ translate_units(id, project_id, scope, group_ordinal, unit_ordinal, src_text, tg
 ### 阶段1：MVP 核心流水线（2-3周）
 - M1：pan-engine 适配层主路（夸克+百度，ADR-0003）+ aria2 直链保底 + 监控目录降级；spike-5 验证
 - M2：7-Zip 集成 + 魔数识别 + 嵌套解压 + 内置密码字典
-- M5：四区目录管理 + 回收站软删除（解压副产品清理）
+- M5：四区目录管理 + 自建隔离区软删除（解压副产品清理）
 - 本项目脚本组件化：引擎检测/文本提取/写回校验/部署清理 → 独立 Python 包
 - **交付标准**：给一个网盘链接（分享文案），自动完成 detect→登录→转存→下载→解压→整理→（可选）部署游戏
 
 ### 阶段2：资源库+智能搜索（+2-3周）
 - SQLite 资源库 + 搜索 UI
-- 网盘全自动深化（pan-engine 协议覆盖更多 Provider；UC/115/迅雷/飞猫评估：自写 driver 或等上游或接 OpenList）
+- 网盘全自动深化（pan-engine 协议覆盖更多 Provider；UC/115/迅雷/飞猫已接 OpenList（#43），自写 driver 仍后置）
 - M3 路线A：自动搜索现成中文 + 质量排序
 - 链接健康检测 + 自动换源
 
@@ -194,32 +194,40 @@ translate_units(id, project_id, scope, group_ordinal, unit_ordinal, src_text, tg
 - M5：游戏库 UI + 存储分析 + 卸载确认流程
 
 ### 阶段5：社区化（远期）
-- 密码库众包 / 汉化质量评分 / 增量更新追踪 / 多语言方向（英→中等）
+- 密码库众包（共享库指纹查询的客户端已落地，众包数据源本身未做，是否预置默认端点待 Sato 拍板）/ 汉化质量评分 / 增量更新追踪 / 多语言方向（英→中等）
 
-## 7. 目录结构（仓库规划）
+## 7. 目录结构（实际仓库，2026-12-23 对照 main 56371cc）
 
 ```
 GG-Agent/
-├── README.md
-├── docs/                  # 本文档所在
-│   ├── architecture.md   # 本文件
-│   └── adr/              # 架构决策记录
-├── src/
-│   ├── agent/             # Agent 编排层（任务规划/路线决策/护栏）
-│   ├── m1_downloader/     # 资源库+网盘下载
-│   ├── m2_extractor/     # 解压+密码库
-│   ├── m3_translator/     # 翻译三路线
-│   ├── m4_gamedata/      # 数据修改
-│   ├── m5_library/        # 游戏库+清理
-│   └── core/             # 共享：安全护栏/日志/加密/SQLite
-├── assets/                # 内置密码字典/图标/模板
-├── tests/
-└── scripts/              # 本项目沉淀的可复用脚本（组件化前暂存）
+├── README.md / README.en.md / CHANGELOG.md / HANDOVER.md
+├── docs/                  # architecture.md（本文件）、sidecar-api.md、
+│                          # platform-matrix.md、dev-schedule.md、adr/、
+│                          # changelog-fragments/、ui/（界面截图）等
+├── src/gg_agent/          # Python 后端包
+│   ├── server.py          # 侧车 HTTP API（标准库实现）
+│   ├── workspaces.py      # 多工作区配置
+│   ├── cli_registry.py    # CLI 子命令注册表（mcp/pipeline 等）
+│   ├── parent_watch.py    # 桌面壳异常退出时侧车自退看门狗
+│   ├── agent/             # 工具注册表/确认门/MCP server
+│   ├── m1_downloader/     # pan-engine/OpenList/aria2/直链/监控目录
+│   ├── m2_extractor/      # 解压调度/密码库/字典与共享库查询
+│   ├── m3_translator/     # 文案解析/引擎检测/Luna/Ollama/VNDB
+│   ├── m4_gamedata/       # 数据修改（目前只有模块说明，未实现）
+│   ├── m5_library/        # 游戏库/体检/转区启动/存档/清理卸载
+│   └── core/              # safety 护栏/crypto/db+migrations/cancel
+├── frontend/              # React+TS 工作台（八页，见 sidecar-api.md）
+├── src-tauri/             # Tauri 2 桌面壳（Rust）
+├── assets/                # logo/流水线图 + pwd_dict/（内置字典）
+├── tests/                 # pytest（fixtures/ 合成样本生成器）
+└── scripts/               # safety_scan.py 等
 ```
 
-## 8. 待决策项（评审时确认）
+## 8. 待决策项（状态同步 2026-12-23；未定的不擅自改口径，等 Sato 拍板）
 
-1. GUI 框架：Tauri 2 vs Electron（倾向 Tauri，体积优势明显）
-2. Agent 引擎：自研轻量 loop vs 集成现成 Agent 框架
-3. 后端打包：PyInstaller vs Rust 主体+Python sidecar
-4. 资源库数据冷启动：手工录入首批热门条目 vs 爬取资源站元数据（版权边界内）
+1. GUI 框架：已定 Tauri 2 并落地（前端八页接真实 API，Windows 真机窗口待 #40）
+2. Agent 引擎：未接外部模型，当前是本地指令匹配 + 工具注册表/确认门；接模型的方式未定
+3. 后端打包：Python sidecar 形态已定，正式打包/签名、外部工具分发（内置便携版 vs 引导下载+哈希校验）、py7zr 是否进安装包未定
+4. 资源库数据冷启动：手工录入首批热门条目 vs 爬取资源站元数据（版权边界内），未定；在线搜汉化仍无数据源（API 如实 501）
+5. 隔离区 purge 口径：现行只清超过 30 天保留期的条目，是否允许整块清空未定
+6. 共享密码库是否预置默认端点：现行不配置即零网络请求，未定

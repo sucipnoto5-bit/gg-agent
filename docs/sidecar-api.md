@@ -1,7 +1,8 @@
 # 侧车业务 API 与 GUI 接线
 
-Python 侧车（`gg_agent.server`）把后端服务层接成了 localhost HTTP API，React 五页
-直接用它。这份文档写端点、安全形状、开发模式怎么跑，以及哪些东西还没接——
+Python 侧车（`gg_agent.server`）把后端服务层接成了 localhost HTTP API，React 八页
+（Agent / 游戏库 / 获取游戏 / 解压 / 翻译工坊 / 存档 / 存储与清理 / 设置，
+以 `frontend/src/shell/model.ts` 的 `pages` 为准）直接用它。这份文档写端点、安全形状、开发模式怎么跑，以及哪些东西还没接——
 没接的在 API 和 UI 里都明说，不拿占位冒充功能。
 
 ## 跑起来（开发模式，纯浏览器 + 侧车）
@@ -70,13 +71,16 @@ Windows PowerShell 里环境变量要分开设：`$env:GG_AGENT_PORT="8765"` 这
 | `POST /api/library/launch/feedback` | 回报启动结果 `{game, tool, outcome, error_text?}`：失败分类成人话（profile 解析/缺运行库/时区无效/杀软隔离/位数/权限）并给出排除该工具的下一环计划 |
 | `POST /api/extract/plan` | 只读检查：格式/后端/清单/加密/缺卷/安全拦截原因。`container` 说包藏在哪儿（图种/MP4/PDF 等尾部拼包/自解压），`diagnosis` 给失败分类和下一步，`volume_repair` 给分卷改名修复计划，`name_changes` 和条目的 `mapped_name` 说 Windows 名字映射会改什么，`password_hint_sources` 只报密码候选的来源不报值；可带 `share_text` |
 | `POST /api/extract/jobs` | 异步解压（可带密码、可 `deploy_as` 解完直接部署），202 + 任务。损坏包默认 422 带诊断，明确 `recover: true` 才逐文件救援，结果 `details` 里有救回/残缺/丢失清单 |
+| `POST /api/extract/volumes/verify` | 逐卷哈希校验（异步任务）：粘贴校验列表点名坏卷/缺卷/多余卷 |
 | `POST /api/extract/volumes/repair` | 执行确认过的分卷改名计划：把计划的 `renames` 原样带回来，服务端重算对不上就 409，绝不覆盖已有文件 |
 | `GET /api/passwords` | 密码库元数据（id/站点模式/来源/备注/创建时间）+ 凭证后端与内置字典实情。**不解密**，连明文长度都没有 |
 | `POST /api/passwords` | 加一条（`site_pattern`/`password`/`note?`），201。凭证后端不可用时 503，不降级明文 |
 | `POST /api/passwords/<id>/reveal` | 唯一的明文出口，响应 `Cache-Control: no-store`，审计只记 id |
 | `POST /api/passwords/<id>/delete` | 真删这条；Linux 上先清系统钥匙串里的真值，清不掉如实回 `keyring_cleared: false` |
 | `POST /api/passwords/check` | 逐条试解密，只报哪几条读不了。显式的，因为解密可能弹钥匙串解锁 |
-| `GET /api/jobs` · `GET /api/jobs/<id>` | 任务表（内存只留最近 100 个，100 条以前的任务从 jobs 查询拿不到，完整历史在 op_log） |
+| `GET /api/jobs` · `GET /api/jobs/<id>` | 任务表落 SQLite 持久化（重启后还在）：`status`/`kind`/`since`/`until` 筛选 + `limit`（默认 100、上限 500）/`offset` 分页，回 `{jobs,total,limit,offset}`；侧车重启时上个进程未跑完的 queued/running 标 `failed`/`interrupted` 可重试 |
+| `POST /api/jobs/<id>/cancel` | 协作式取消：queued 立即 `cancelled`（200），running 置取消事件等检查点停下（202，`cancel_requested=true`）；已 cancelled 幂等 200，done/failed 409。检查点覆盖下载逐块、解压逐成员/子进程 kill/层边界；py7zr 单包内、部署拷贝中途停不下，晚到的取消按 done+说明处理，不假装即时 |
+| `POST /api/jobs/<id>/retry` | 只重试 failed/cancelled，用原参数新建任务带 `retry_of`。密码/提取码不落库：extract 可在 body 带 `password`，网盘任务要把分享文案重新贴在 `text` 里；同步校验不过直接回那个错误，不造注定失败的任务行 |
 | `POST /api/downloads/detect` | 文案里识别直链和网盘链接+提取码 |
 | `POST /api/downloads` · `GET /api/downloads` | 直链下载任务（续传/校验/进度）、任务列表 |
 | `POST /api/cleanup/plan|confirm|execute` | 清理中间文件，可勾选子集，进隔离区 |
@@ -91,6 +95,9 @@ Windows PowerShell 里环境变量要分开设：`$env:GG_AGENT_PORT="8765"` 这
 | `POST /api/translate/parse-share` | 路线A 文案解析 + 候选质量排序 |
 | `POST /api/translate/engine` | 引擎检测 + Luna 配置预览 |
 | `POST /api/translate/search` | 501：在线搜汉化还没有资源站源 |
+| `POST /api/vndb/match` · `POST /api/translate/patch-check` | VNDB 数据源（#84）：Kana API 标题匹配（限流自律、缓存、匹配置信度，查不到/限流回 200+status 降级）；补丁类型标注（人工/AI 润色/纯机翻/未知）+ 版本与发行版双查 |
+| `GET /api/translate/luna-ws/status` · `POST .../luna-ws/probe|start|stop` | Luna WebSocket 原文消费端（#87）：探活/启动/停止/状态，清洗去重、HOOK 判定降级；mock 服务验过，Luna 真游戏原文待 Windows 真机 |
+| `POST /api/translate/luna-config-form` | Luna 配置表单数据（对齐上游真实 schema） |
 | `GET /api/openlist/list?path=/` | OpenList 渠道枚举（挂载的网盘/目录，需配置环境变量） |
 | `POST /api/openlist/download` | OpenList 渠道下载（异步任务 + 进度），文件落在下载区 |
 
@@ -121,10 +128,13 @@ Windows PowerShell 里环境变量要分开设：`$env:GG_AGENT_PORT="8765"` 这
 - **明文只从 reveal 出，一次一条。** GUI 显示 20 秒自动藏起来，不进
   localStorage、不打日志，也不提供复制按钮（剪贴板会被别的应用读到、还可能
   同步出去；真要复制就自己选中复制）。
-- **内置字典接了线，但没放内容。** 侧车启动时读 `assets/pwd_dict/builtin.json`
-  （`GG_AGENT_BUILTIN_PWD_DICT` 可指别处），文件不在就是空字典，文件坏了按空
-  字典跑并在状态里报错，不拖垮解压。仓库里现在没有这个文件——具体资源站密码
-  要不要进公开仓库等 Sato 拍板。⚠️ wheel 本身不含仓库 `assets/`，将来打包真要
+- **内置字典首批内容已落地。** 侧车启动时读 `assets/pwd_dict/builtin.json`
+  （`GG_AGENT_BUILTIN_PWD_DICT` 可指别处），首批社区通用密码已随 2026-12-22
+  拍板进仓库，内容与来源逐项标注在 `assets/pwd_dict/README.md`；文件不在就是
+  空字典，文件坏了按空字典跑并在状态里报错，不拖垮解压。本地字典文件
+  （`*.txt` 字典攻击）与可选共享密码库指纹查询（只发文件 MD5，
+  `endpoints.json` 不配置即零网络请求）也已接，顺序是密码本 → 本地字典 →
+  共享库，细则同见该 README。⚠️ wheel 本身不含仓库 `assets/`，将来打包真要
   带字典时，得把文件放进包内 assets 或由启动方设那个环境变量，别指望它自己跟过去。
 - **没凭证后端就存不了。** Linux 没装 `secret-tool` 时加密码回 503 并说明原因，
   密码只能每次填在解压表单里。我们不会退而求其次存明文。
@@ -176,11 +186,13 @@ Windows DPAPI 的真存取、GNOME Keyring 的解锁提示和 `clear` 退出码�
   （token 用 `openlist admin token` 命令查）都配置后，`/api/openlist/*` 端点可用。
   用户在 OpenList 里自己登录迅雷/UC/115 等网盘，凭证只在 OpenList 内部；
   GG-Agent 只凭 token 枚举与下载。两者都缺时端点 501/503 如实报错。
-- **LunaTranslator**：引擎检测和配置预览是真的，一键启动待 Windows 真机。
+- **LunaTranslator**：引擎检测、配置预览、WebSocket 原文消费端（#87）是真的，一键启动与真游戏原文待 Windows 真机。
 - **在线搜汉化**：没有资源站 fetch 源，501。贴文案解析那半边是真的。
 - **M4 数据修改**：后端还没实现，这轮没放假页面。
-- **内置密码字典的内容**：接线通了，仓库里没放密码，等 Sato 拍板要不要进公开仓库。
-  密码库本身（添加/列表/显示/删除/可读性检查）在解压页能用了。
+- **磁力/BT 下载**：`download_torrent` 只有库函数（aria2 addUri/addTorrent、
+  下完不播种），侧车端点和 GUI 还没接线；aria2 限速与队列也未实现。
+- **几个后端已接、GUI 入口还没接的**：任务取消/重试、多工作区切换、隔离区
+  存储页卡片——API 都在上面端点表里，前端切片待做，不冒充界面上已有。
 - **Tauri spawn**：Rust 代码写了（见下），没在 Windows 上跑过。
 
 ## 多工作区（issue #60）
