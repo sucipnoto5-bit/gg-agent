@@ -10,3 +10,12 @@
 .pan-icon { width: 22px; height: 22px; border-radius: 5px; object-fit: contain; }
 .pan-icon-fallback { display: inline-flex; align-items: center; justify-content: center; background: rgb(var(--accent) / .25); font-size: .8rem; font-weight: 700; }
 .muted.small { font-size: .82rem; }
+.pan-row { display: flex; flex-wrap: wrap; gap: 10px; margin: 12px 0; }
+.pan-btn { display: flex; flex-direction: column; align-items: center; gap: 4px; width: 76px;
+  padding: 10px 4px; border: var(--hairline); border-radius: 12px; background: transparent; cursor: pointer; }
+.pan-btn img { width: 36px; height: 36px; object-fit: contain; }
+.pan-btn span { font-size: 0.78rem; }
+.pan-btn[aria-pressed="true"] { outline: 2px solid rgb(var(--accent)); }
+.pan-btn:disabled { opacity: 0.55; cursor: default; }
+.download-advanced { margin-top: 10px; }
+.download-advanced summary { cursor: pointer; color: rgb(var(--muted)); font-size: 0.85rem; }

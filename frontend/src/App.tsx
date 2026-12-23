@@ -39,6 +39,47 @@ import type {
 } from "./types/api";
 import "./App.css";
 import "./PanLogin.css";
+import baiduIcon from "./assets/pan/baidu.png";
+import quarkIcon from "./assets/pan/quark.png";
+import pan123Icon from "./assets/pan/pan123.png";
+import aliyunIcon from "./assets/pan/aliyun.png";
+import ucIcon from "./assets/pan/uc.png";
+import tianyiIcon from "./assets/pan/tianyi.png";
+import yidongIcon from "./assets/pan/yidong.png";
+import pan115Icon from "./assets/pan/115.png";
+import gdriveIcon from "./assets/pan/gdrive.png";
+import onedriveIcon from "./assets/pan/onedrive.png";
+import dropboxIcon from "./assets/pan/dropbox.png";
+import megaIcon from "./assets/pan/mega.png";
+import pikpakIcon from "./assets/pan/pikpak.png";
+
+// 网盘清单（#123/#124）：官方 logo 随包，登录入口按 OpenList 驱动生成。
+// qr=扫码登录获取凭证；openlist=经中转层登录；none=免登；pending=待接明说。
+const PAN_PROVIDERS = [
+  { id: "baidu", name: "百度网盘", icon: baiduIcon, login: "qr" },
+  { id: "quark", name: "夸克网盘", icon: quarkIcon, login: "qr" },
+  { id: "pan123", name: "123云盘", icon: pan123Icon, login: "qr" },
+  { id: "aliyun", name: "阿里云盘", icon: aliyunIcon, login: "openlist" },
+  { id: "uc", name: "UC网盘", icon: ucIcon, login: "openlist" },
+  { id: "tianyi", name: "天翼云盘", icon: tianyiIcon, login: "openlist" },
+  { id: "yidong", name: "移动云盘", icon: yidongIcon, login: "openlist" },
+  { id: "115", name: "115网盘", icon: pan115Icon, login: "openlist" },
+  { id: "gdrive", name: "Google Drive", icon: gdriveIcon, login: "openlist" },
+  { id: "onedrive", name: "OneDrive", icon: onedriveIcon, login: "openlist" },
+  { id: "dropbox", name: "Dropbox", icon: dropboxIcon, login: "openlist" },
+  { id: "mega", name: "Mega", icon: megaIcon, login: "none" },
+  { id: "pikpak", name: "PikPak", icon: pikpakIcon, login: "pending" },
+] as const;
+
+function linkKind(text: string): string {
+  const t = text.trim();
+  if (!t) return "";
+  if (/magnet:\?/i.test(t)) return "识别为磁力链接，点下载即可";
+  if (/(pan\.quark\.cn|pan\.baidu\.com|123pan|123865|mega\.nz|alipan\.com|drive\.uc\.cn|cloud\.189\.cn|yun\.139\.com|115\.com|drive\.google\.com|onedrive\.live\.com|1drv\.ms|dropbox\.com|pikpak\.com)/i.test(t))
+    return "识别为网盘分享链接，点下载即可";
+  if (/https?:\/\//i.test(t)) return "识别为直链，点下载即可";
+  return "贴上磁力、直链或网盘分享链接";
+}
 
 type Conn = "checking" | "connected" | "unauthorized" | "unreachable" | "not_configured";
 
@@ -236,13 +277,13 @@ function DownloadPage({ jobs, onJob, refreshKey, status, initialText }: {
   const [found, setFound] = useState<any>(null);
   const [tasks, setTasks] = useState<any[]>([]);
   const [error, setError] = useState("");
-  const pan = status?.capabilities?.pan_engine;
   const [qr, setQr] = useState<any>(null);
   const [qrMsg, setQrMsg] = useState("");
 
   const [qrProvider, setQrProvider] = useState("");
-
+  const [panSel, setPanSel] = useState("");
   const startQr = async (provider: string) => {
+    setPanSel(provider);
     setQrMsg("");
     setQr(null);
     setQrProvider(provider);
@@ -275,75 +316,65 @@ function DownloadPage({ jobs, onJob, refreshKey, status, initialText }: {
   return (
     <>
       <section className="card">
-        <h2>从链接下载</h2>
-        <p className="muted">把别人发给你的链接（连同提取码）整段粘贴到下面，然后点「开始下载」。下载完会自动解压并进游戏库。</p>
-        <p className="muted">{status?.user_notice}</p>
-        {!pan?.configured && <p className="warn-text">还没连接网盘服务：直链可以直接下；百度/夸克这类链接暂时下不了，可以先用浏览器下载后把文件放进工作区的 downloads 文件夹，这里会自动发现。</p>}
+        <h2>贴链接，点下载</h2>
+        <p className="muted">磁力、直链、网盘分享链接都行，整段分享文案也可以直接贴。</p>
+        {status?.user_notice && <p className="muted">{status.user_notice}</p>}
         <textarea
-          rows={4}
-          placeholder="粘贴直链，或整段分享文案（链接+提取码）"
+          rows={3}
+          placeholder="把链接贴到这里"
           value={text}
           onChange={(e) => setText(e.target.value)}
         />
+        {linkKind(text) && <p className="muted">{linkKind(text)}</p>}
         <div className="row">
-          <details><summary>高级选项（不懂可以不填）</summary>
-          <input placeholder="文件校验码 SHA256（可选，用来检查下载有没有损坏）" value={sha} onChange={(e) => setSha(e.target.value)} />
-          </details>
           <button
-            onClick={() =>
-              api.detect(text).then(setFound).catch((e) => setError(errorText(e)))
-            }
-          >
-            识别链接
-          </button>
-          <button
+            className="primary"
+            disabled={!text.trim()}
             onClick={async () => {
               setError("");
               try {
                 await api.download(text, sha.trim() || undefined);
+                setFound("已开始下载，进度看下面任务列表。");
               } catch (e) {
                 setError(errorText(e));
               }
             }}
           >
-            开始下载
+            下载
           </button>
         </div>
-        <ErrorBox error={error} />
-        {found && (
-          <div className="mono">
-            {found.direct.map((u: string) => (
-              <div key={u}>直链：{sourceName(u)}</div>
-            ))}
-            {found.pan.map((p: {url: string; pwd: string}) => (
-              <div key={p.url}>
-                网盘：{sourceName(p.url)} {p.pwd && "（含提取码）"}
-                {!found.pan_engine_configured && " — 未配置网盘服务"}
-              </div>
-            ))}
-            {!found.direct.length && !found.pan.length && <div>没识别到链接。</div>}
+        <details className="download-advanced">
+          <summary>高级选项（一般不用管）</summary>
+          <div className="row">
+            <input placeholder="文件校验码（可选，发布者给了才填）" value={sha} onChange={(e) => setSha(e.target.value)} />
           </div>
-        )}
+        </details>
+        <ErrorBox error={error} />
+        {found && <p className="muted">{found}</p>}
       </section>
       <section className="card">
-        <h2 className="title-with-help">
-          网盘登录
-          <span className="help-tip" tabIndex={0} role="note" aria-label="网盘登录说明">
-            ?
-            <span className="help-tip-body" role="tooltip">
-              下载大文件或换号前，点下面的网盘图标，再用对应的网盘 App 扫码登录。二维码约一分钟内有效，过期后再点一次图标即可重新出码。
-            </span>
-          </span>
-        </h2>
-        <div className="pan-providers">
+        <h2>网盘登录</h2>
+        <p className="muted">点图标登录，凭证保存后下次免登。Mega 免登录，贴链接直接下。</p>
+        <div className="pan-row">
           {PAN_PROVIDERS.map((p) => (
-            <button key={p.id} className="pan-provider" aria-pressed={qrProvider === p.id} onClick={() => startQr(p.id)}>
-              <PanIcon domain={p.domain} name={p.name} />
+            <button
+              key={p.id}
+              className="pan-btn"
+              aria-pressed={panSel === p.id}
+              title={p.name}
+              onClick={() => {
+                if (p.login === "qr") void startQr(p.id);
+                else if (p.login === "none") { setPanSel(p.id); setQrMsg("Mega 免登录，把分享链接贴到上面点下载就行。"); }
+                else if (p.login === "openlist") { setPanSel(p.id); setQrMsg(`${p.name}经 OpenList 中转登录，配置好中转层后在这里获取凭证；未配置时贴分享链接可先试。`); }
+                else { setPanSel(p.id); setQrMsg(`${p.name}登录接入待接，贴分享链接可先试。`); }
+              }}
+            >
+              <img src={p.icon} alt={p.name} />
               <span>{p.name}</span>
             </button>
           ))}
         </div>
-        {qr && <img src={qr.image} alt="网盘扫码登录二维码" width={220} />}
+        {qr && <img src={qr.image} alt="扫码登录" width={220} />}
         {qr?.hint && <p className="muted">{qr.hint}</p>}
         {qrMsg && <p className="muted">{qrMsg}</p>}
         <p className="muted small">目前支持扫码登录的网盘；其他网盘会陆续加入。</p>

@@ -24,7 +24,7 @@ from gg_agent.m3_translator.patch_types import (
 
 # 常见网盘链接形态（夸克/百度/123/Mega）
 _PAN_URL = re.compile(
-    r"(?:https?://)?(?:pan\.quark\.cn|pan\.baidu\.com|www\.(?:123pan|123865)\.com|mega\.nz)"
+    r"(?:https?://)?(?:pan\.quark\.cn|pan\.baidu\.com|www\.(?:123pan|123865)\.com|mega\.nz|www\.alipan\.com|drive\.uc\.cn|cloud\.189\.cn|yun\.139\.com|115\.com|drive\.google\.com|onedrive\.live\.com|1drv\.ms|www\.dropbox\.com|mypikpak\.com)"
     r"/[^\s\u4e00-\u9fff\u3010\u3011\uff0c\u3002\"']+",
     re.IGNORECASE,
 )
