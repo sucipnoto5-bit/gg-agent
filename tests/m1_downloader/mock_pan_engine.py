@@ -10,6 +10,16 @@ import time
 sys.stdin.reconfigure(encoding="utf-8")
 sys.stdout.reconfigure(encoding="utf-8")
 
+# 一张真能扫的占位二维码（内容是 GG-Agent mock QR，扫了也登不了任何账号）：
+# 真引擎 startQR 回的就是这种 PNG dataURL，GUI 检查和截图用。
+MOCK_QR_PNG = (
+    "iVBORw0KGgoAAAANSUhEUgAAAGQAAABkAQAAAABYmaj5AAAAkElEQVR42r2UwQ3AMAwCURdg/y3Z"
+    "IIXkk1cl/KgVKfIDEZ/tYF0h/JABoMh9PbjjK8Pi8gFzdTprFEP2usREh4lf6lNfX0BywPMEd1cq"
+    "PzdRaUWr8/tcWtCU7zx+UutnrQ9LLtjDYrPV8wzNnksGhlmNel4AYTKfljJIe13Y9DqzJAf77sUV"
+    "2PPc8nJe/v0HX7cVVJM8r234AAAAAElFTkSuQmCC"
+)
+qr_polls = 0
+
 for line in sys.stdin:
     req = json.loads(line)
     rid, m, p = req["id"], req["method"], req.get("params", {})
@@ -83,8 +93,38 @@ for line in sys.stdin:
         )
     elif m == "startQR":
         # GG_MOCK_QR_DELAY 模拟 123 盘慢出码（真机 1–2 分钟，测试里缩短）。
+        # 形状照真引擎 QRView：id / image（PNG dataURL，可能为空）/ hint。
         time.sleep(float(os.environ.get("GG_MOCK_QR_DELAY", "0")))
-        send({"id": rid, "result": {"provider": p.get("provider"), "qr": "mock-qr"}})
+        send(
+            {
+                "id": rid,
+                "result": {
+                    "id": "qr1",
+                    "image": "data:image/png;base64," + MOCK_QR_PNG,
+                    "hint": "打开网盘 App 扫一扫",
+                },
+            }
+        )
+    elif m == "pollQR":
+        # GG_MOCK_QR_STATES：逗号分隔的状态序列，每次轮询取一个，用完停在最后一个；
+        # 不设一直是 waiting。真引擎只有 waiting/scanned/confirmed/expired/rejected。
+        if p.get("qrId") != "qr1":
+            send({"id": rid, "error": "二维码不存在或已过期", "code": "qr_not_found"})
+            continue
+        states = [s.strip() for s in os.environ.get("GG_MOCK_QR_STATES", "waiting").split(",")]
+        state = states[min(qr_polls, len(states) - 1)]
+        qr_polls += 1
+        result = {"state": state}
+        if state == "confirmed":
+            result["account"] = {
+                "provider": p.get("provider"),
+                "providerName": "mock 网盘",
+                "loggedIn": True,
+                "nickname": "mock-user",
+            }
+        if state == "rejected":
+            result["message"] = "手机上取消了登录"
+        send({"id": rid, "result": result})
     elif m == "pendingCaptchas":
         send({"id": rid, "result": [{"id": "c1", "expiresAt": 9999999999}]})
     elif m == "listTasks":

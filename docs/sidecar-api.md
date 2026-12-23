@@ -83,6 +83,8 @@ Windows PowerShell 里环境变量要分开设：`$env:GG_AGENT_PORT="8765"` 这
 | `POST /api/jobs/<id>/retry` | 只重试 failed/cancelled，用原参数新建任务带 `retry_of`。密码/提取码不落库：extract 可在 body 带 `password`，网盘任务要把分享文案重新贴在 `text` 里；同步校验不过直接回那个错误，不造注定失败的任务行 |
 | `POST /api/downloads/detect` | 文案里识别直链和网盘链接+提取码 |
 | `POST /api/downloads` · `GET /api/downloads` | 直链下载任务（续传/校验/进度）、任务列表 |
+| `POST /api/downloads/qr/start` · `GET /api/downloads/qr/poll?provider=&qr_id=` | 网盘扫码登录（没配 pan-engine 回 501）：出码回 `{id,image,hint}`，`image` 是 PNG dataURL、可能为空；拿 `id` 轮询，`state` 是 `waiting/scanned/confirmed/expired/rejected`，只有 `confirmed` 算登录生效（带回 `account`，不含令牌） |
+| `GET /api/downloads/qr/status` | 验证码挂起列表 `{pending}`（下载途中网盘要验证码时用），不是扫码登录进度 |
 | `POST /api/cleanup/plan|confirm|execute` | 清理中间文件，可勾选子集，进隔离区 |
 | `POST /api/uninstall/plan|confirm|execute` | 卸载游戏，存档在删除面内会拒绝执行 |
 | `GET /api/quarantine` | 隔离区条目：原路径/原因/时间/大小/所在区、是否过期、能否恢复；孤儿 `.meta` 只报计数 |

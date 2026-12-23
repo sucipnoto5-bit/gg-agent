@@ -293,6 +293,44 @@ def test_pan_engine_mock_boundary(tmp_path):
         srv.shutdown()
 
 
+def test_qr_login_progress_comes_from_poll_not_captcha_list(tmp_path, monkeypatch):
+    """扫码登录：出码拿 id，进度问 qr/poll。qr/status 回的是验证码挂起列表，
+    二维码 id 不在里面；拿它当进度会在第一次轮询就误报登录生效。"""
+    mock = Path(__file__).parent / "m1_downloader" / "mock_pan_engine.py"
+    monkeypatch.setenv("GG_MOCK_QR_STATES", "waiting,scanned,confirmed")
+    srv, _ = make_server(token=TOK, workspace=tmp_path / "ws", pan_cmd=[sys.executable, str(mock)])
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        c = Client(srv.server_address[1])
+        code, qr = c.post("/api/downloads/qr/start", {"provider": "baidu"})
+        assert code == 200 and qr["id"] == "qr1"
+        assert qr["image"].startswith("data:image/png;base64,")
+        poll = f"/api/downloads/qr/poll?provider=baidu&qr_id={qr['id']}"
+        captchas = c.get("/api/downloads/qr/status")[1]["pending"]
+        assert qr["id"] not in [entry["id"] for entry in captchas]
+        assert c.get(poll)[1] == {"state": "waiting"}
+        assert c.get(poll)[1] == {"state": "scanned"}
+        code, done = c.get(poll)
+        assert code == 200 and done["state"] == "confirmed" and done["account"]["loggedIn"]
+        # 引擎说不认识的码：原样报引擎错误，不当成登录成功
+        code, data = c.get("/api/downloads/qr/poll?provider=baidu&qr_id=nope")
+        assert code == 502 and data["error"]["code"] == "pan_engine_error"
+        assert c.get("/api/downloads/qr/poll?provider=baidu")[0] == 422
+        assert c.get("/api/downloads/qr/poll?qr_id=qr1")[0] == 422
+    finally:
+        srv.shutdown()
+
+
+def test_qr_endpoints_say_501_without_engine(api):
+    c, _ = api
+    for path in (
+        "/api/downloads/qr/poll?provider=baidu&qr_id=qr1",
+        "/api/downloads/qr/status",
+    ):
+        code, data = c.get(path)
+        assert code == 501 and data["error"]["code"] == "pan_engine_not_configured", path
+
+
 def test_uninstall_saves_gate_and_replay(api):
     c, ws = api
     game = ws / "games" / "G"
