@@ -101,7 +101,6 @@ export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob,
     openAssistant().catch(() => setWarning("无法打开独立窗口，请允许此窗口弹出或在任务面板查看进度。"));
   }
   const showTools = connected && !privacy;
-  const workspace = status?.workspace.split(/[\\/]/).filter(Boolean).pop();
   return <div data-gga="" data-theme={prefs.theme} data-accent={prefs.accent}
     data-power={prefs.power ? "save" : "normal"} data-motion={prefs.motion ? "full" : "reduced"}
     data-privacy={privacy ? "on" : "off"} data-compact={prefs.compact} data-wall={prefs.wallpaper}
@@ -126,7 +125,7 @@ export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob,
       </nav>
       <header className="bar">
         <strong className="wordmark">GGA</strong>
-        <button className="location" title="切换工作区" aria-label="切换工作区" disabled={privacy} onClick={() => setDrawer("workspace")}><ChevronRight size={15} />{privacy ? "本地空间" : workspace ?? "工作区"}</button>
+        <span className="location"><ChevronRight size={15} />{privacy ? "隐私模式" : page}</span>
         <button className="search-bar" aria-label="全局搜索" disabled={privacy} onClick={() => setDrawer("search")}>
           <Search size={17} /><span>搜索游戏或交给 Agent</span><kbd>{navigator.platform.includes("Mac") ? "⌘ K" : "Ctrl K"}</kbd>
         </button>
