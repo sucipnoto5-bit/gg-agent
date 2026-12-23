@@ -91,6 +91,16 @@ from gg_agent.m3_translator.find_cn import parse_share_text, search_localization
 from gg_agent.m3_translator.realtime import build_luna_config, detect_engine
 from gg_agent.m5_library import meta as library_meta
 from gg_agent.m5_library.library import junk_candidates, scan_library, storage_report
+from gg_agent.m5_library.locale_launch import (
+    build_launch_plan,
+    classify_failure,
+    detect_locale_tools,
+    execute_plan,
+    get_launch_profile,
+    record_launch_outcome,
+    save_launch_profile,
+)
+from gg_agent.m5_library.pe_inspect import PeError, inspect_pe
 from gg_agent.m5_library.prelaunch import prelaunch_check
 from gg_agent.m5_library.uninstall import UninstallGate, build_uninstall_plan
 from gg_agent.parent_watch import ParentPidWatcher, config_from_env, watch_stdin_eof
@@ -213,6 +223,8 @@ class SidecarApp:
         quarantine_token_ttl_seconds: float = QUARANTINE_TOKEN_TTL_SECONDS,
         workspace_config: str | Path | None = None,
         workspace_source: str = "explicit",
+        locale_configured: dict | None = None,
+        locale_search_dirs: list | None = None,
     ):
         workspace.root = workspace.root.resolve()  # DB 路径与四区校验要同一个基准
         workspace.db_path = workspace.root / "gg_agent.db"
@@ -246,6 +258,9 @@ class SidecarApp:
         # 启动即 touch 当前工作区：Tauri 壳下次启动读 last 恢复它。
         self._workspace_store = RecentWorkspaces(workspace_config)
         self._workspace_source = workspace_source
+        # 转区工具探测注入点（测试用假工具）；生产走环境变量+常见目录
+        self._locale_configured = locale_configured
+        self._locale_search_dirs = locale_search_dirs
         self._workspace_store.touch(workspace.root)
         self._switch_lock = threading.Lock()
         self._switching = False
@@ -1434,6 +1449,185 @@ class SidecarApp:
         report["game"] = self.rel(game)
         report["game_dir"] = self.rel(game)
         return report
+
+    # -- 转区启动（issue #35 二期）------------------------------------------
+    def locale_tools(self) -> dict:
+        """探测 LE/LR/Ntleas：装没装、文件齐不齐、有哪些 profile。只读。"""
+        return detect_locale_tools(
+            configured=self._locale_configured, search_dirs=self._locale_search_dirs
+        )
+
+    def _saved_launch_profile(self, game_rel: str) -> dict | None:
+        with db.connect(self.ws.db_path) as conn:
+            return get_launch_profile(conn, game_rel)
+
+    def _build_launch(self, body: dict) -> tuple[Path, str, dict]:
+        """校验 + 体检 + 每游戏记忆合并，拼启动计划。plan/launch 共用。"""
+        game = self.zone_path(body.get("game"), ("games", "extracted"), field="game", kind="dir")
+        game_rel = self.rel(game)
+        saved = self._saved_launch_profile(game_rel) or {}
+
+        def pick(field, default=None):
+            value = body.get(field)
+            if value is not None:
+                return value
+            saved_value = saved.get(field)
+            return default if saved_value is None else saved_value
+
+        exe_rel = pick("exe")
+        if exe_rel is not None and (
+            not isinstance(exe_rel, str) or "\x00" in exe_rel or len(exe_rel) > 512
+        ):
+            raise _bad("invalid_exe", "exe 是游戏目录内的相对路径字符串")
+        report = prelaunch_check(game, exe=exe_rel or None)
+        main_rel = report["main_exe"]
+        if not main_rel:
+            raise ApiError(
+                422,
+                "no_main_exe",
+                "体检没找到能启动的主程序，先看体检报告",
+                {"prelaunch": report},
+            )
+        exe_path = game / main_rel
+        bits = report["bits"]
+        # 混合链：主程序 32 位但目录里有 64 位候选，疑似启动器拉主程序
+        mixed_chain = False
+        if bits == 32:
+            main_check = next(
+                (c for c in report["checks"] if c["id"] == "main_exe"), {"evidence": {}}
+            )
+            for cand in main_check["evidence"].get("candidates", [])[:20]:
+                if cand["path"] == main_rel:
+                    continue
+                try:
+                    if inspect_pe(game / cand["path"]).bits == 64:
+                        mixed_chain = True
+                        break
+                except (PeError, OSError):
+                    continue
+        variant = pick("variant")
+        if variant is None:
+            patch = next(
+                (
+                    c["evidence"].get("patch_candidates", [])
+                    for c in report["checks"]
+                    if c["id"] == "main_exe"
+                ),
+                [],
+            )
+            variant = "patched" if main_rel in patch else "raw"
+        args = pick("args", [])
+        if (
+            not isinstance(args, list)
+            or len(args) > 64
+            or not all(isinstance(a, str) and "\x00" not in a and len(a) <= 1024 for a in args)
+        ):
+            raise _bad("invalid_args", "args 是字符串列表（最多 64 个）")
+        exclude = body.get("exclude_tools") or []
+        if not isinstance(exclude, list) or not all(isinstance(t, str) for t in exclude):
+            raise _bad("invalid_exclude_tools", "exclude_tools 是工具 id 列表")
+        preferred = pick("tool")
+        if preferred is None and saved.get("last_outcome") == "success":
+            preferred = saved.get("last_tool")  # 成功方案记忆：下次优先
+        run_as_admin = pick("run_as_admin", False)
+        if not isinstance(run_as_admin, bool):
+            raise _bad("invalid_run_as_admin", "run_as_admin 必须是布尔值")
+        try:
+            plan = build_launch_plan(
+                exe_path=str(exe_path),
+                bits=bits,
+                tools=self.locale_tools()["tools"],
+                mode=pick("mode", "auto"),
+                variant=variant,
+                region=pick("region"),
+                timezone=pick("timezone"),
+                args=args,
+                preferred_tool=preferred,
+                exclude_tools=exclude,
+                profile_guid=pick("profile_guid"),
+                run_as_admin=run_as_admin,
+                mixed_chain=mixed_chain,
+            )
+        except ValueError as e:
+            raise _bad("invalid_launch_options", str(e)) from e
+        plan["game"] = game_rel
+        plan["main_exe"] = main_rel
+        plan["mixed_chain"] = mixed_chain
+        plan["saved_profile"] = saved or None
+        plan["prelaunch"] = {
+            "overall": report["overall"],
+            "blockers": report["blockers"],
+            "warnings": [c["id"] for c in report["checks"] if c["severity"] == "warning"],
+        }
+        return game, game_rel, plan
+
+    def launch_plan(self, body: dict) -> dict:
+        """只拼计划不执行：模式/区域/降级链每一环的命令或跳过原因。"""
+        return self._build_launch(body)[2]
+
+    def launch(self, body: dict) -> dict:
+        """按降级链真启动。工具非零退出自动降级下一环；全灭如实报，
+        附系统区域提示（只提示不自动改）。成功方案记进每游戏记忆。"""
+        game, game_rel, plan = self._build_launch(body)
+        wait = body.get("wait_seconds", 1.0)
+        if not isinstance(wait, (int, float)) or isinstance(wait, bool) or not 0 <= wait <= 10:
+            raise _bad("invalid_wait_seconds", "wait_seconds 是 0–10 的数字")
+        result = execute_plan(plan, cwd=str(game), wait_seconds=float(wait))
+        with db.connect(self.ws.db_path) as conn:
+            if result["launched"]:
+                record_launch_outcome(conn, game_rel, result["tool"], "success")
+                conn.execute(
+                    "UPDATE installed_games SET last_played=datetime('now') WHERE path=?",
+                    (str(game),),
+                )
+                conn.commit()
+            elif result["tried"]:
+                record_launch_outcome(conn, game_rel, result["tried"][-1]["tool"], "failure")
+        publish_event(
+            "launch", {"game": game_rel, "launched": result["launched"], "tool": result["tool"]}
+        )
+        return {**plan, "result": result}
+
+    def launch_profile_get(self, query: dict) -> dict:
+        game = self.zone_path(
+            (query.get("game") or [None])[0], ("games", "extracted"), field="game", kind="dir"
+        )
+        return {"game": self.rel(game), "profile": self._saved_launch_profile(self.rel(game))}
+
+    def launch_profile_save(self, body: dict) -> dict:
+        game = self.zone_path(body.get("game"), ("games", "extracted"), field="game", kind="dir")
+        fields = {k: v for k, v in body.items() if k != "game"}
+        try:
+            with db.connect(self.ws.db_path) as conn:
+                profile = save_launch_profile(conn, self.rel(game), fields)
+        except ValueError as e:
+            raise _bad("invalid_launch_profile", str(e)) from e
+        return {"game": self.rel(game), "profile": profile}
+
+    def launch_feedback(self, body: dict) -> dict:
+        """用户回报启动结果：失败分类成人话 + 给出降级下一环的计划。"""
+        game_rel_body = body.get("game")
+        outcome = body.get("outcome")
+        tool = body.get("tool")
+        if outcome not in ("success", "failure"):
+            raise _bad("invalid_outcome", "outcome 必须是 success/failure")
+        if tool is not None and tool not in ("le", "lr", "ntleas", "direct"):
+            raise _bad("invalid_tool", "tool 必须是 le/lr/ntleas/direct")
+        error_text = body.get("error_text") or ""
+        if not isinstance(error_text, str) or len(error_text) > 4096:
+            raise _bad("invalid_error_text", "error_text 是不超过 4096 字的字符串")
+        game = self.zone_path(game_rel_body, ("games", "extracted"), field="game", kind="dir")
+        game_rel = self.rel(game)
+        with db.connect(self.ws.db_path) as conn:
+            profile = record_launch_outcome(conn, game_rel, tool, outcome)
+        out = {"game": game_rel, "profile": profile, "outcome": outcome}
+        if outcome == "failure":
+            out["classification"] = classify_failure(error_text, body.get("exit_code"))
+            if tool and tool != "direct":
+                out["next_plan"] = self.launch_plan(
+                    {"game": game_rel, "exclude_tools": [tool], "mode": "locale"}
+                )
+        return out
 
     # -- 解压 ---------------------------------------------------------------
     def extract_plan(self, body: dict) -> dict:
@@ -2670,6 +2864,8 @@ def make_server(
     quarantine_token_ttl_seconds: float = QUARANTINE_TOKEN_TTL_SECONDS,
     workspace_config: str | Path | None = None,
     workspace_source: str = "explicit",
+    locale_configured: dict | None = None,
+    locale_search_dirs: list | None = None,
 ) -> tuple[ThreadingHTTPServer, str]:
     """建服务，返回 (server, token)。port=0 随机端口，避免冲突。
 
@@ -2701,6 +2897,8 @@ def make_server(
             if workspace_config is not None
             else (os.environ.get("GG_AGENT_CONFIG") or None),
             workspace_source=workspace_source,
+            locale_configured=locale_configured,
+            locale_search_dirs=locale_search_dirs,
         )
 
     class Handler(BaseHTTPRequestHandler):
@@ -2839,6 +3037,21 @@ def make_server(
                     ("GET", "/api/library/junk"): lambda: (200, {"junk": app.junk()}),
                     ("POST", "/api/library/deploy"): lambda: (200, app.deploy(body)),
                     ("POST", "/api/library/prelaunch"): lambda: (200, app.prelaunch(body)),
+                    ("GET", "/api/library/locale-tools"): lambda: (200, app.locale_tools()),
+                    ("POST", "/api/library/launch/plan"): lambda: (200, app.launch_plan(body)),
+                    ("POST", "/api/library/launch"): lambda: (200, app.launch(body)),
+                    ("GET", "/api/library/launch/profile"): lambda: (
+                        200,
+                        app.launch_profile_get(query),
+                    ),
+                    ("POST", "/api/library/launch/profile"): lambda: (
+                        200,
+                        app.launch_profile_save(body),
+                    ),
+                    ("POST", "/api/library/launch/feedback"): lambda: (
+                        200,
+                        app.launch_feedback(body),
+                    ),
                     ("POST", "/api/extract/plan"): lambda: (200, app.extract_plan(body)),
                     ("POST", "/api/extract/jobs"): lambda: (202, {"job": app.extract_job(body)}),
                     ("GET", "/api/passwords"): lambda: (200, app.passwords()),

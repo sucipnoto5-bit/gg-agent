@@ -61,6 +61,11 @@ Windows PowerShell 里环境变量要分开设：`$env:GG_AGENT_PORT="8765"` 这
 | `GET /api/library/storage` · `GET /api/library/junk` | 四区占用、垃圾候选（只列不删） |
 | `POST /api/library/deploy` | extracted 目录部署到游戏区 |
 | `POST /api/library/prelaunch` | 启动前体检（只读）：路径形状/权限/主程序挑选/PE 位数与导入表/引擎文件/存档/磁盘，每项严重度+人话+建议；可带 `exe` 指定主程序、`target_path` 预演部署路径。杀软隔离、运行库安装状态等真机项在 `manual_checks` 里如实列着，不给假绿 |
+| `GET /api/library/locale-tools` | 转区工具探测（只读，#35）：LE/LR/Ntleas 装没装、关键文件齐不齐（杀软隔离信号）、profile 清单、运行库要求；没装给官方发布页引导+哈希校验提醒，不随包分发、不静默下载。工具路径可用 `GG_AGENT_LEPROC`/`GG_AGENT_LRPROC`/`GG_AGENT_NTLEAS` 或 `GG_AGENT_LOCALE_TOOL_DIRS` 指定 |
+| `POST /api/library/launch/plan` | 转区启动计划（不执行）：`{game, exe?, mode?(auto/direct/locale), variant?, region?, timezone?, args?, tool?, exclude_tools?, run_as_admin?}`。生肉默认转区、补丁版先不转（C2）；繁中默认台湾区域、其余日区；降级链 LE（32 位）→LR→Ntleas→改系统区域只提示（C8），每环给命令或跳过原因；LE profile 的 Parameter 覆盖命令行 args 时明说。合并每游戏记忆（launch/profile） |
+| `POST /api/library/launch` | 按降级链真启动（同 plan 参数 + `wait_seconds?`）：工具进程宽限期内非零退出自动降级下一环，全灭如实报+系统区域提示；成功方案记进每游戏记忆并更新 `last_played`。Windows 真机效果待 #40 验 |
+| `GET`/`POST /api/library/launch/profile` | 每游戏启动记忆：区域/时区/工具/profile GUID/参数/管理员。GET 带 `?game=`，POST 部分更新、未知字段 422 |
+| `POST /api/library/launch/feedback` | 回报启动结果 `{game, tool, outcome, error_text?}`：失败分类成人话（profile 解析/缺运行库/时区无效/杀软隔离/位数/权限）并给出排除该工具的下一环计划 |
 | `POST /api/extract/plan` | 只读检查：格式/后端/清单/加密/缺卷/安全拦截原因。`container` 说包藏在哪儿（图种/MP4/PDF 等尾部拼包/自解压），`diagnosis` 给失败分类和下一步，`volume_repair` 给分卷改名修复计划，`name_changes` 和条目的 `mapped_name` 说 Windows 名字映射会改什么，`password_hint_sources` 只报密码候选的来源不报值；可带 `share_text` |
 | `POST /api/extract/jobs` | 异步解压（可带密码、可 `deploy_as` 解完直接部署），202 + 任务。损坏包默认 422 带诊断，明确 `recover: true` 才逐文件救援，结果 `details` 里有救回/残缺/丢失清单 |
 | `POST /api/extract/volumes/repair` | 执行确认过的分卷改名计划：把计划的 `renames` 原样带回来，服务端重算对不上就 409，绝不覆盖已有文件 |
