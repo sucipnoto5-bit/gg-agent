@@ -39,3 +39,12 @@ Ollama 本地（离线兜底）+ DeepL/OpenAI 兼容 API（高质量可选）+ �
   形态推断（标 inferred）。侧车端点 `POST /api/vndb/match`、
   `POST /api/translate/patch-check`。
 - 在线补丁数据源本身未接：等 Sato 拍板与站点许可，不做未许可抓取。
+
+## 内置轻量翻译层（issue #36，`builtin.py`）
+不依赖 Luna 外部进程：后端可插拔（Ollama 本地 / OpenAI 兼容 API 自备 key /
+微软·谷歌免费非官方端点默认关闭显式启用）+ 降级链 + 原文哈希缓存 +
+上下文窗口 + 术语表。原文来源：Luna WS（有启用后端时自动翻译）、
+剪贴板监听、手动输入；OCR 只留接口。key 走 core.crypto 加密落库只写不读。
+端点：POST /api/translate、GET/POST /api/translate/backends、
+POST /api/translate/backends/test、剪贴板 start/stop/status，SSE translate 广播。
+前端悬浮译文窗 TranslateOverlay（Tauri 置顶待 Windows 真机）。

@@ -19,7 +19,7 @@ import {
 } from "./api";
 import { AppShell } from "./shell/AppShell";
 import { combineJobs, isUserArea, taskDetail, taskDisplay, topDirs } from "./shell/model";
-import { PrelaunchReportView, SafetyConfirmModal, SecretField, TaskStatusBadge } from "./components";
+import { PrelaunchReportView, SafetyConfirmModal, SecretField, TaskStatusBadge, TranslateOverlay } from "./components";
 import type { CleanupPlan, PrelaunchReport, SidecarStatus, StorageReport, UninstallPlan } from "./types/api";
 import "./App.css";
 
@@ -147,7 +147,7 @@ export default function App() {
       <button onClick={connect}>重试连接</button>
     </>}
   </section>;
-  return <AppShell connected={conn === "connected"} status={status} stream={stream} jobs={jobs}
+  return <><AppShell connected={conn === "connected"} status={status} stream={stream} jobs={jobs}
     refresh={refreshKey} connection={connection}>
     {(page, share) => <>
       {page === "获取游戏" && <DownloadPage jobs={jobs} refreshKey={refreshKey} status={status} initialText={share} />}
@@ -156,7 +156,7 @@ export default function App() {
       {page === "存储与清理" && <LibraryPage refreshKey={refreshKey} />}
       {page === "设置" && <SettingsPage status={status} events={events} runtime={runtime} stream={stream} onReconnect={connect} />}
     </>}
-  </AppShell>;
+  </AppShell><TranslateOverlay /></>;
 }
 
 function TokenForm({ onSaved }: { onSaved: () => void }) {

@@ -86,6 +86,15 @@ from gg_agent.m2_extractor.passwords import (
 from gg_agent.m2_extractor.scheduler import PasswordRequired, Scheduler
 from gg_agent.m2_extractor.volume_hash import verify_checklist
 from gg_agent.m2_extractor.volumes import apply_volume_repair, plan_volume_repair
+from gg_agent.m3_translator.builtin import (
+    BACKEND_KINDS,
+    BackendConfig,
+    ClipboardWatcher,
+    OcrSource,
+    TranslateError,
+    TranslatorService,
+    default_configs,
+)
 from gg_agent.m3_translator.find_cn import (
     PatchResource,
     check_patch_compatibility,
@@ -302,6 +311,10 @@ class SidecarApp:
             cache_dir=workspace.root / ".cache" / "vndb",
         )
         self._luna_ws: LunaWsConsumer | None = None
+        # 内置翻译层（#36）：上下文跨请求保留；剪贴板监听懒启动。
+        self._translate_context: list = []
+        self._clipboard: ClipboardWatcher | None = None
+        self._ocr = OcrSource()
         self._watch_stop = threading.Event()
         self._watch_thread: threading.Thread | None = None
         self._reconcile_interrupted()
@@ -3330,10 +3343,15 @@ class SidecarApp:
             self._luna_ws.stop()
             self._luna_ws = None
         if self._luna_ws is None:
-            self._luna_ws = LunaWsConsumer(
-                port,
-                on_text=lambda text: publish_event("luna_origin", {"text": text}),
-            )
+
+            def _on_luna(text: str) -> None:
+                publish_event("luna_origin", {"text": text})
+                # 内置翻译层：有启用后端才自动翻；没有就只广播原文，
+                # 不发 translate_error 噪音（用户还没配翻译是常态）。
+                if any(c.enabled for c in self._translate_configs()):
+                    self._on_source_text(text, "luna_ws")
+
+            self._luna_ws = LunaWsConsumer(port, on_text=_on_luna)
         return self._luna_ws.start()
 
     def luna_ws_stop(self) -> dict:
@@ -3357,6 +3375,207 @@ class SidecarApp:
         if not isinstance(config, dict):
             raise _bad("invalid_config", "config 必须是 Luna 配置对象（只读识别，不写回）")
         return detect_config_form(config)
+
+    # -- 内置翻译层（issue #36）：后端配置/翻译/剪贴板 -------------------
+    def _translate_configs(self) -> list[BackendConfig]:
+        configs = {c.kind: c for c in default_configs()}
+        with db.connect(self.ws.db_path) as conn:
+            rows = conn.execute("SELECT * FROM translate_backends").fetchall()
+        for row in rows:
+            cfg = configs.get(row["kind"])
+            if cfg is None:
+                continue
+            cfg.enabled = bool(row["enabled"])
+            cfg.base_url = row["base_url"] or cfg.base_url
+            cfg.model = row["model"] or cfg.model
+            cfg.priority = row["priority"]
+            if row["encrypted_key"]:
+                if self._crypto is None:
+                    cfg.api_key = ""
+                else:
+                    try:
+                        cfg.api_key = self._crypto.decrypt(row["encrypted_key"]).decode()
+                    except Exception:
+                        cfg.api_key = ""
+        return sorted(configs.values(), key=lambda c: c.priority)
+
+    def translate_backends(self) -> dict:
+        with db.connect(self.ws.db_path) as conn:
+            glossary = {
+                r["src_term"]: r["tgt_term"]
+                for r in conn.execute("SELECT * FROM translate_glossary").fetchall()
+            }
+        return {
+            "backends": [c.public_dict() for c in self._translate_configs()],
+            "glossary": glossary,
+            "clipboard": self.clipboard_status(),
+            "ocr": self._ocr.status(),
+            "note": "microsoft_free/google_free 是非官方免费端点，默认关闭，"
+            "启用即表示接受随时被限流/封的风险；key 只写不读、加密落库。",
+        }
+
+    def translate_backends_save(self, body: dict) -> dict:
+        items = body.get("backends")
+        if not isinstance(items, list):
+            raise _bad("invalid_backends", "backends 必须是数组")
+        with db.connect(self.ws.db_path) as conn:
+            for item in items:
+                if not isinstance(item, dict) or item.get("kind") not in BACKEND_KINDS:
+                    raise _bad("invalid_backend_kind", f"kind 必须是 {BACKEND_KINDS} 之一")
+                kind = item["kind"]
+                existing = conn.execute(
+                    "SELECT encrypted_key FROM translate_backends WHERE kind=?", (kind,)
+                ).fetchone()
+                encrypted = existing["encrypted_key"] if existing else None
+                if "api_key" in item:
+                    key = str(item.get("api_key") or "")
+                    if key:
+                        if self._crypto is None:
+                            raise ApiError(
+                                503,
+                                "crypto_unavailable",
+                                "本机没有凭证后端，拒绝明文保存翻译 API key",
+                            )
+                        encrypted = self._crypto.encrypt(key.encode())
+                    else:
+                        encrypted = None
+                conn.execute(
+                    "INSERT INTO translate_backends(kind,enabled,base_url,model,"
+                    "encrypted_key,priority,updated_at) VALUES(?,?,?,?,?,?,datetime('now')) "
+                    "ON CONFLICT(kind) DO UPDATE SET enabled=excluded.enabled,"
+                    "base_url=excluded.base_url,model=excluded.model,"
+                    "encrypted_key=excluded.encrypted_key,priority=excluded.priority,"
+                    "updated_at=excluded.updated_at",
+                    (
+                        kind,
+                        1 if item.get("enabled") else 0,
+                        str(item.get("base_url") or ""),
+                        str(item.get("model") or ""),
+                        encrypted,
+                        int(item.get("priority") or 100),
+                    ),
+                )
+            glossary = body.get("glossary")
+            if isinstance(glossary, dict):
+                conn.execute("DELETE FROM translate_glossary")
+                for src, tgt in glossary.items():
+                    if str(src).strip() and str(tgt).strip():
+                        conn.execute(
+                            "INSERT INTO translate_glossary(src_term,tgt_term) VALUES(?,?)",
+                            (str(src).strip(), str(tgt).strip()),
+                        )
+            conn.commit()
+        return self.translate_backends()
+
+    def _translate_service(self) -> TranslatorService:
+        app = self
+
+        class _Cache:
+            def get(self, key):
+                with db.connect(app.ws.db_path) as conn:
+                    row = conn.execute(
+                        "SELECT tgt_text FROM translate_cache WHERE cache_key=?", (key,)
+                    ).fetchone()
+                return row["tgt_text"] if row else None
+
+            def __setitem__(self, key, value):
+                # 元数据由 translate() 在拿到结果后补写；这里先占位存译文，
+                # src/lang/backend 在补写时 UPDATE。占位行字段用空串。
+                with db.connect(app.ws.db_path) as conn:
+                    conn.execute(
+                        "INSERT INTO translate_cache(cache_key,source_lang,target_lang,"
+                        "backend,src_text,tgt_text) VALUES(?,'','','','',?) "
+                        "ON CONFLICT(cache_key) DO UPDATE SET tgt_text=excluded.tgt_text",
+                        (key, value),
+                    )
+                    conn.commit()
+
+        with db.connect(self.ws.db_path) as conn:
+            glossary = {
+                r["src_term"]: r["tgt_term"]
+                for r in conn.execute("SELECT * FROM translate_glossary").fetchall()
+            }
+        svc = TranslatorService(self._translate_configs(), cache=_Cache(), glossary=glossary)
+        svc.context.extend(self._translate_context)
+        return svc
+
+    def translate_text(self, body: dict, *, source: str = "manual") -> dict:
+        text = str(body.get("text") or "")
+        svc = self._translate_service()
+        try:
+            result = svc.translate(
+                text,
+                source_lang=str(body.get("source_lang") or "auto"),
+                target_lang=str(body.get("target_lang") or "zh-CN"),
+                backend=body.get("backend") or None,
+            )
+        except TranslateError as e:
+            status = 422 if e.code in ("empty_text", "backend_disabled") else 502
+            if e.code == "no_backend_enabled":
+                status = 409
+            raise ApiError(status, e.code, str(e)) from e
+        self._translate_context = list(svc.context)
+        # 补写缓存元数据（占位行补齐原文/语言/后端）
+        from gg_agent.m3_translator.builtin import cache_key as _ck
+
+        key = _ck(
+            result.text,
+            str(body.get("source_lang") or "auto"),
+            str(body.get("target_lang") or "zh-CN"),
+            result.backend,
+            svc.glossary,
+        )
+        with db.connect(self.ws.db_path) as conn:
+            conn.execute(
+                "UPDATE translate_cache SET source_lang=?,target_lang=?,backend=?,src_text=? "
+                "WHERE cache_key=?",
+                (
+                    str(body.get("source_lang") or "auto"),
+                    str(body.get("target_lang") or "zh-CN"),
+                    result.backend,
+                    result.text,
+                    key,
+                ),
+            )
+            conn.commit()
+        out = {**result.to_dict(), "source": source}
+        publish_event("translate", out)
+        return out
+
+    def translate_backend_test(self, body: dict) -> dict:
+        kind = str(body.get("kind") or "")
+        if kind not in BACKEND_KINDS:
+            raise _bad("invalid_backend_kind", f"kind 必须是 {BACKEND_KINDS} 之一")
+        # 测试不走缓存/上下文，翻一句固定探针
+        return self.translate_text(
+            {"text": "こんにちは", "source_lang": "ja", "target_lang": "zh-CN", "backend": kind},
+            source="backend_test",
+        )
+
+    def _on_source_text(self, text: str, source: str) -> None:
+        publish_event("translate_source", {"text": text, "source": source})
+        try:
+            self.translate_text({"text": text}, source=source)
+        except ApiError as e:
+            publish_event(
+                "translate_error",
+                {"text": text, "source": source, "code": e.code, "detail": str(e)},
+            )
+
+    def clipboard_status(self) -> dict:
+        if self._clipboard is None:
+            return ClipboardWatcher(lambda t: None).status() | {"running": False}
+        return self._clipboard.status()
+
+    def clipboard_start(self) -> dict:
+        if self._clipboard is None:
+            self._clipboard = ClipboardWatcher(lambda t: self._on_source_text(t, "clipboard"))
+        return self._clipboard.start()
+
+    def clipboard_stop(self) -> dict:
+        if self._clipboard is None:
+            return self.clipboard_status()
+        return self._clipboard.stop()
 
 
 def _search_not_configured():
@@ -3677,6 +3896,31 @@ def make_server(
                         app.luna_config_form(body),
                     ),
                     ("POST", "/api/translate/search"): _search_not_configured,
+                    ("POST", "/api/translate"): lambda: (200, app.translate_text(body)),
+                    ("GET", "/api/translate/backends"): lambda: (
+                        200,
+                        app.translate_backends(),
+                    ),
+                    ("POST", "/api/translate/backends"): lambda: (
+                        200,
+                        app.translate_backends_save(body),
+                    ),
+                    ("POST", "/api/translate/backends/test"): lambda: (
+                        200,
+                        app.translate_backend_test(body),
+                    ),
+                    ("GET", "/api/translate/clipboard/status"): lambda: (
+                        200,
+                        app.clipboard_status(),
+                    ),
+                    ("POST", "/api/translate/clipboard/start"): lambda: (
+                        200,
+                        app.clipboard_start(),
+                    ),
+                    ("POST", "/api/translate/clipboard/stop"): lambda: (
+                        200,
+                        app.clipboard_stop(),
+                    ),
                     ("POST", "/api/vndb/match"): lambda: (200, app.vndb_match(body)),
                     ("POST", "/api/translate/patch-check"): lambda: (
                         200,

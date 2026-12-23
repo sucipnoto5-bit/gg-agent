@@ -1,0 +1,442 @@
+"""内置轻量翻译层（issue #36）：不依赖 Luna 外部进程的自研翻译。
+
+后端可插拔：OpenAI 兼容 API（用户自备 key）、Ollama 本地、
+微软/谷歌免费端点（非官方，默认关闭、显式启用，见下）。
+原文来源：Luna WS 通道（server 接线）、剪贴板监听、手动输入；
+OCR 只留接口。
+
+免费端点核实结论（2026-12-23 联网核实）：
+- 微软：Edge 浏览器 token 端点 edge.microsoft.com/translate/auth +
+  api-edge.cognitive.microsofttranslator.com，非官方公开 API，
+  官方 Translator 需 Azure 订阅 key。
+- 谷歌：translate.googleapis.com/translate_a/single?client=gtx，
+  非官方，Google 官方论坛明确不鼓励此类用法，可被限流/封。
+两者实现为默认关闭、用户显式启用并标注 unofficial，不作默认后端。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections import deque
+from dataclasses import dataclass, field
+
+BACKEND_KINDS = ("openai_compatible", "ollama", "microsoft_free", "google_free")
+UNOFFICIAL_KINDS = ("microsoft_free", "google_free")
+
+
+class TranslateError(RuntimeError):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+@dataclass
+class BackendConfig:
+    kind: str
+    enabled: bool = False
+    base_url: str = ""
+    model: str = ""
+    api_key: str = ""  # 只在内存；落库走 core.crypto 密文
+    priority: int = 100
+
+    def public_dict(self) -> dict:
+        return {
+            "kind": self.kind,
+            "enabled": self.enabled,
+            "base_url": self.base_url,
+            "model": self.model,
+            "priority": self.priority,
+            "has_key": bool(self.api_key),
+            "unofficial": self.kind in UNOFFICIAL_KINDS,
+        }
+
+
+def default_configs() -> list[BackendConfig]:
+    return [
+        BackendConfig(
+            "ollama", base_url="http://127.0.0.1:11434/v1", model="qwen2.5:7b", priority=10
+        ),
+        BackendConfig(
+            "openai_compatible", base_url="https://api.openai.com/v1", model="", priority=20
+        ),
+        BackendConfig("microsoft_free", priority=30),
+        BackendConfig("google_free", priority=40),
+    ]
+
+
+def _http_json(url, *, method="GET", payload=None, headers=None, timeout=30, opener=None):
+    data = json.dumps(payload).encode() if payload is not None else None
+    req = urllib.request.Request(
+        url,
+        data=data,
+        method=method,
+        headers={"Content-Type": "application/json", **(headers or {})},
+    )
+    open_fn = opener or urllib.request.urlopen
+    try:
+        with open_fn(req, timeout=timeout) as resp:
+            raw = resp.read()
+    except urllib.error.HTTPError as e:
+        raise TranslateError("backend_http_error", f"后端返回 HTTP {e.code}") from e
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        raise TranslateError("backend_unreachable", f"连不上翻译后端：{e}") from e
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as e:
+        raise TranslateError("backend_bad_response", "后端响应不是合法 JSON") from e
+
+
+def build_prompt(text, source_lang, target_lang, context, glossary):
+    lines = [
+        f"你是游戏文本翻译机。把下面的{source_lang}文本翻译成{target_lang}，"
+        "只输出译文，不要解释，不要加引号。保留换行与占位符。"
+    ]
+    if glossary:
+        lines.append("术语表（必须按此译法）：")
+        lines += [f"- {k} → {v}" for k, v in sorted(glossary.items())]
+    if context:
+        lines.append("上文（仅供理解语境，不要翻译上文）：")
+        lines += [f"原文：{s}\n译文：{t}" for s, t in context]
+    lines.append(f"待翻译文本：\n{text}")
+    return "\n".join(lines)
+
+
+class OpenAICompatibleBackend:
+    """OpenAI 兼容 chat/completions。Ollama 走同一形态（/v1 端点）。"""
+
+    def __init__(self, config: BackendConfig, *, timeout=60, opener=None):
+        self.config = config
+        self.timeout = timeout
+        self.opener = opener
+
+    def translate(self, text, source_lang, target_lang, context, glossary):
+        if not self.config.model:
+            raise TranslateError("backend_not_configured", f"{self.config.kind} 未配置模型名")
+        base = (self.config.base_url or "").rstrip("/")
+        if not base:
+            raise TranslateError("backend_not_configured", f"{self.config.kind} 未配置端点地址")
+        headers = {}
+        if self.config.api_key:
+            headers["Authorization"] = f"Bearer {self.config.api_key}"
+        body = _http_json(
+            f"{base}/chat/completions",
+            method="POST",
+            headers=headers,
+            timeout=self.timeout,
+            opener=self.opener,
+            payload={
+                "model": self.config.model,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": build_prompt(text, source_lang, target_lang, context, glossary),
+                    }
+                ],
+                "temperature": 0.2,
+            },
+        )
+        try:
+            out = body["choices"][0]["message"]["content"].strip()
+        except (KeyError, IndexError, TypeError, AttributeError) as e:
+            raise TranslateError(
+                "backend_bad_response", "后端响应缺少 choices[0].message.content"
+            ) from e
+        if not out:
+            raise TranslateError("backend_empty", "后端返回空译文")
+        return out
+
+
+class MicrosoftFreeBackend:
+    """微软 Edge 非官方免费端点。默认关闭，显式启用才用。"""
+
+    AUTH_URL = "https://edge.microsoft.com/translate/auth"
+    API_URL = "https://api-edge.cognitive.microsofttranslator.com/translate"
+
+    def __init__(self, config, *, timeout=30, opener=None, auth_url=None, api_url=None):
+        self.config = config
+        self.timeout = timeout
+        self.opener = opener
+        self.auth_url = auth_url or self.AUTH_URL
+        self.api_url = api_url or self.API_URL
+        self._token = ""
+        self._token_at = 0.0
+
+    def _get_token(self):
+        if self._token and time.time() - self._token_at < 480:
+            return self._token
+        req = urllib.request.Request(self.auth_url, method="GET")
+        open_fn = self.opener or urllib.request.urlopen
+        try:
+            with open_fn(req, timeout=self.timeout) as resp:
+                self._token = resp.read().decode("utf-8").strip()
+        except (urllib.error.URLError, OSError) as e:
+            raise TranslateError("backend_unreachable", f"微软免费端点取 token 失败：{e}") from e
+        self._token_at = time.time()
+        return self._token
+
+    def translate(self, text, source_lang, target_lang, context, glossary):
+        params = {"api-version": "3.0", "to": target_lang}
+        if source_lang and source_lang != "auto":
+            params["from"] = source_lang
+        url = f"{self.api_url}?{urllib.parse.urlencode(params)}"
+        body = _http_json(
+            url,
+            method="POST",
+            payload=[{"Text": text}],
+            timeout=self.timeout,
+            opener=self.opener,
+            headers={"Authorization": f"Bearer {self._get_token()}"},
+        )
+        try:
+            return body[0]["translations"][0]["text"]
+        except (KeyError, IndexError, TypeError) as e:
+            raise TranslateError("backend_bad_response", "微软免费端点响应形态不对") from e
+
+
+class GoogleFreeBackend:
+    """谷歌 translate_a 非官方免费端点。默认关闭，显式启用才用。"""
+
+    API_URL = "https://translate.googleapis.com/translate_a/single"
+
+    def __init__(self, config, *, timeout=30, opener=None, api_url=None):
+        self.config = config
+        self.timeout = timeout
+        self.opener = opener
+        self.api_url = api_url or self.API_URL
+
+    def translate(self, text, source_lang, target_lang, context, glossary):
+        params = {
+            "client": "gtx",
+            "sl": source_lang or "auto",
+            "tl": target_lang,
+            "dt": "t",
+            "q": text,
+        }
+        url = f"{self.api_url}?{urllib.parse.urlencode(params)}"
+        body = _http_json(url, timeout=self.timeout, opener=self.opener)
+        try:
+            return "".join(seg[0] for seg in body[0] if seg and seg[0])
+        except (IndexError, TypeError) as e:
+            raise TranslateError("backend_bad_response", "谷歌免费端点响应形态不对") from e
+
+
+def make_backend(config: BackendConfig, *, opener=None):
+    if config.kind in ("openai_compatible", "ollama"):
+        return OpenAICompatibleBackend(config, opener=opener)
+    if config.kind == "microsoft_free":
+        return MicrosoftFreeBackend(config, opener=opener)
+    if config.kind == "google_free":
+        return GoogleFreeBackend(config, opener=opener)
+    raise TranslateError("unknown_backend", f"未知翻译后端：{config.kind}")
+
+
+def cache_key(text, source_lang, target_lang, backend_kind, glossary):
+    gloss = json.dumps(sorted(glossary.items()), ensure_ascii=False)
+    raw = "\x00".join([backend_kind, source_lang, target_lang, gloss, text])
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+@dataclass
+class TranslateResult:
+    text: str
+    translation: str
+    backend: str
+    cached: bool = False
+    attempts: list = field(default_factory=list)
+
+    def to_dict(self):
+        return {
+            "text": self.text,
+            "translation": self.translation,
+            "backend": self.backend,
+            "cached": self.cached,
+            "attempts": self.attempts,
+        }
+
+
+class TranslatorService:
+    """降级链 + 缓存 + 上下文 + 术语表。cache 是 dict-like（get/set）。"""
+
+    def __init__(self, configs, *, cache=None, glossary=None, context_size=5, opener=None):
+        self.configs = sorted(configs, key=lambda c: c.priority)
+        self.cache = cache if cache is not None else {}
+        self.glossary = dict(glossary or {})
+        self.context = deque(maxlen=max(0, context_size))
+        self.opener = opener
+        self._lock = threading.Lock()
+
+    def enabled_kinds(self):
+        return [c.kind for c in self.configs if c.enabled]
+
+    def translate(
+        self, text, source_lang="auto", target_lang="zh-CN", backend=None, use_context=True
+    ):
+        text = (text or "").strip()
+        if not text:
+            raise TranslateError("empty_text", "原文为空")
+        chain = [c for c in self.configs if c.enabled and (backend is None or c.kind == backend)]
+        if backend is not None and not chain:
+            raise TranslateError("backend_disabled", f"后端 {backend} 未启用或不存在")
+        if not chain:
+            raise TranslateError(
+                "no_backend_enabled",
+                "没有启用的翻译后端。先在翻译设置里启用 Ollama 本地模型或填自己的 API。",
+            )
+        attempts = []
+        with self._lock:
+            context = list(self.context) if use_context else []
+            for cfg in chain:
+                key = cache_key(text, source_lang, target_lang, cfg.kind, self.glossary)
+                hit = self.cache.get(key)
+                if hit:
+                    attempts.append({"backend": cfg.kind, "ok": True, "cached": True})
+                    self.context.append((text, hit))
+                    return TranslateResult(text, hit, cfg.kind, cached=True, attempts=attempts)
+                try:
+                    out = make_backend(cfg, opener=self.opener).translate(
+                        text, source_lang, target_lang, context, self.glossary
+                    )
+                except TranslateError as e:
+                    attempts.append(
+                        {"backend": cfg.kind, "ok": False, "code": e.code, "detail": str(e)}
+                    )
+                    continue
+                self.cache[key] = out
+                attempts.append({"backend": cfg.kind, "ok": True, "cached": False})
+                self.context.append((text, out))
+                return TranslateResult(text, out, cfg.kind, attempts=attempts)
+        raise TranslateError(
+            "all_backends_failed",
+            "全部翻译后端都失败了："
+            + "；".join(f"{a['backend']}: {a.get('detail', '')}" for a in attempts),
+        )
+
+
+# ---------------------------------------------------------------------------
+# 原文来源：剪贴板监听 / OCR 接口
+# ---------------------------------------------------------------------------
+
+
+def default_clipboard_reader():
+    """返回读剪贴板的 callable；平台不支持返回 None（不假装能读）。"""
+    if sys.platform == "win32":
+
+        def read_win():
+            r = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", "Get-Clipboard -Raw"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            return r.stdout if r.returncode == 0 else ""
+
+        return read_win
+    if sys.platform == "darwin" and shutil.which("pbpaste"):
+        return lambda: (
+            subprocess.run(
+                ["pbpaste"], capture_output=True, text=True, timeout=10, check=False
+            ).stdout
+        )
+    for cmd in (
+        ["wl-paste", "--no-newline"],
+        ["xclip", "-selection", "clipboard", "-o"],
+        ["xsel", "--clipboard", "--output"],
+    ):
+        if shutil.which(cmd[0]):
+            return lambda c=cmd: (
+                subprocess.run(c, capture_output=True, text=True, timeout=10, check=False).stdout
+            )
+    return None
+
+
+class ClipboardWatcher:
+    """轮询剪贴板，去重后回调。reader 可注入（测试 mock / 平台实现）。"""
+
+    def __init__(self, on_text, *, reader=None, interval=0.8):
+        self.on_text = on_text
+        self.reader = reader if reader is not None else default_clipboard_reader()
+        self.interval = interval
+        self._stop = threading.Event()
+        self._thread = None
+        self._last = ""
+        self.last_error = ""
+
+    @property
+    def available(self):
+        return self.reader is not None
+
+    def poll_once(self) -> bool:
+        if not self.available:
+            self.last_error = "本机没有可用的剪贴板读取方式"
+            return False
+        try:
+            text = (self.reader() or "").strip()
+        except Exception as e:  # 读失败不杀监听，记下来给 status
+            self.last_error = str(e)
+            return False
+        if not text or text == self._last:
+            return False
+        self._last = text
+        self.on_text(text)
+        return True
+
+    def start(self):
+        if not self.available:
+            return self.status()
+        if self._thread and self._thread.is_alive():
+            return self.status()
+        self._stop.clear()
+        # 启动时先记下当前剪贴板，不把旧内容当新原文翻
+        try:
+            self._last = (self.reader() or "").strip()
+        except Exception:
+            self._last = ""
+        self._thread = threading.Thread(target=self._run, daemon=True, name="clipboard-watch")
+        self._thread.start()
+        return self.status()
+
+    def _run(self):
+        while not self._stop.wait(self.interval):
+            self.poll_once()
+
+    def stop(self):
+        self._stop.set()
+        return self.status()
+
+    def status(self):
+        return {
+            "available": self.available,
+            "running": bool(self._thread and self._thread.is_alive() and not self._stop.is_set()),
+            "detail": self.last_error
+            or (
+                "剪贴板监听中，复制日文即自动翻译"
+                if self.available
+                else "本机没有可用的剪贴板读取方式（Linux 需 wl-paste/xclip/xsel）"
+            ),
+        }
+
+
+class OcrSource:
+    """OCR 原文来源接口（未实现）：截屏区域 + OCR 引擎待选型，标注不假装。"""
+
+    available = False
+
+    def status(self):
+        return {
+            "available": False,
+            "running": False,
+            "detail": "OCR 来源未实现：截屏区域选择与 OCR 引擎（本地模型/系统 OCR）待选型",
+        }
+
+    def start(self):
+        raise TranslateError("ocr_not_implemented", self.status()["detail"])
