@@ -20,6 +20,7 @@ target_path 可以查「打算部署到的 Windows 路径」，Linux 上也能
 
 from __future__ import annotations
 
+import getpass
 import os
 import re
 import shutil
@@ -231,6 +232,23 @@ def _path_checks(checked: str, rel_files: list[str], basis: str) -> list[dict]:
         out.append(
             _check("path_special_chars", "路径里的特殊符号", "ok", "路径里没有容易惹事的符号。")
         )
+
+    spaced = [p for p in parts if " " in p]
+    if spaced:
+        out.append(
+            _check(
+                "path_spaces",
+                "路径里的空格",
+                "warning",
+                f"{where}带空格（{'、'.join(spaced[:3])}）。多数程序没事，但转区工具、"
+                "批处理和一部分老引擎传参时不加引号就会把路径拆开，典型失败是"
+                "有进程无窗口、只生成崩溃记录、点 exe 无反应（C3）。",
+                "能挪到无空格的英文路径最省事，比如 D:\\Games\\game-name。",
+                {"segments": spaced},
+            )
+        )
+    else:
+        out.append(_check("path_spaces", "路径里的空格", "ok", "路径里没有空格。"))
 
     base = checked.rstrip("\\/")
     longest_rel = max(rel_files, key=len, default="")
@@ -758,8 +776,9 @@ MANUAL_CHECKS = [
     },
     {
         "title": "转区工具安装与选择",
-        "detail": "体检按位数给出该用 Locale Emulator 还是 Locale Remulator/Ntleas，"
-        "工具装没装、右键菜单在不在是真机事。",
+        "detail": "体检按位数给出该用 Locale Emulator 还是 Locale Remulator/Ntleas；"
+        "工具探测与 LEProc 直调在转区启动模块，64 位右键没有 LE 选项不代表没装上，"
+        "真机效果（乱码消没消失、杀软隔离）要实际启动确认。",
     },
     {
         "title": "独占全屏与 HOOK",
@@ -784,6 +803,7 @@ def prelaunch_check(
     target_path: str | None = None,
     platform: str | None = None,
     disk_usage=shutil.disk_usage,
+    username: str | None = None,
 ) -> dict:
     """对一个游戏目录做启动前体检。只读，返回可直接 JSON 化的报告。
 
@@ -834,6 +854,44 @@ def prelaunch_check(
     basis = "target" if target_path else "actual"
     checked_path = target_path.strip() if target_path else str(root.resolve())
     checks += _path_checks(checked_path, rel_files, basis)
+    if username is None:
+        try:
+            username = getpass.getuser()
+        except Exception:  # noqa: BLE001 - 拿不到用户名就如实 unknown
+            username = ""
+    if username and any(ord(c) > 127 for c in username):
+        checks.append(
+            _check(
+                "username_non_ascii",
+                "用户名非 ASCII",
+                "warning",
+                f"当前用户名「{username}」含非英文字符。存档/配置常写到用户目录下，"
+                "老日文游戏走系统代码页读这条路径会乱码，存档可能写飞或读不到（C3）。",
+                "游戏本体放全英文路径；存档异常时先怀疑这条，必要时用英文名账户玩老游戏。",
+                {"username": username},
+            )
+        )
+    elif username:
+        checks.append(
+            _check(
+                "username_non_ascii",
+                "用户名非 ASCII",
+                "ok",
+                f"用户名「{username}」是纯英文，存档路径不会因用户名乱码。",
+            )
+        )
+    else:
+        checks.append(
+            _check(
+                "username_non_ascii",
+                "用户名非 ASCII",
+                "info",
+                "这台机器上拿不到用户名，存档路径风险判不了。",
+                "",
+                {},
+                verified=False,
+            )
+        )
     checks += _write_checks(root, files, platform)
 
     candidates, auxiliary = _pick_exes(root, files)
@@ -1186,8 +1244,10 @@ def prelaunch_check(
                     "转区提示",
                     "info",
                     f"这类日文游戏不转区常乱码或直接报错。主程序 {pe.bits} 位，{tool}；"
-                    "个别游戏还要连时区一起改。工具装没装是真机事，体检看不到。",
-                    "乱码时先转区再怀疑补丁。",
+                    "个别游戏还要连时区一起改。转区启动走 LEProc.exe 等外部进程直调，"
+                    "不依赖右键菜单；64 位右键没有 LE 选项不代表没装上（C1/C4）。"
+                    "生肉默认转区，汉化补丁版作者没写转区先不转（C2）。",
+                    "乱码时先转区再怀疑补丁；工具探测与降级链见转区启动计划。",
                     {"bits": pe.bits, "engine": engine},
                     verified=False,
                 )
@@ -1216,6 +1276,48 @@ def prelaunch_check(
                     {"bits": pe.bits, "engine": engine},
                 )
             )
+    # C6/C7 与典型失败形态（#35 定版小项）：静态判不了安装状态，
+    # 如实 info + unverified，不给假绿灯；文案让用户能照着分型。
+    checks.append(
+        _check(
+            "locale_runtime",
+            "转区工具运行库",
+            "info",
+            "转区工具本身要运行库：Locale Emulator 需 .NET Framework，"
+            "Locale Remulator 需 .NET Framework 4.8 + VC++ 运行库（C6）。"
+            "装没装在注册表里，静态体检看不到；启动报 0xc0000135 多半就是缺它。",
+            "缺了按位数装（32 位游戏装 x86 版 VC++）；转区计划里会带工具的运行库状态。",
+            {"le": ".NET Framework", "lr": ".NET Framework 4.8 + VC++"},
+            verified=False,
+        )
+    )
+    checks.append(
+        _check(
+            "locale_garbled_types",
+            "转区后仍乱码分型",
+            "info",
+            "转区后仍乱码分三型（C7）：(a) 文件名乱码多是解压编码问题，与解压编码联动，"
+            "转区治不了；(b) 混合编码游戏转区解决不了，看补丁说明；"
+            "(c) 字体名从注册表读的游戏 LE 可能无效，只能改系统区域"
+            "（只提示、需重启、绝不自动改）。",
+            "先对号入座再动手，别在三型之间乱试工具。",
+            {},
+            verified=False,
+        )
+    )
+    checks.append(
+        _check(
+            "launch_failure_shapes",
+            "典型启动失败形态",
+            "info",
+            "启动失败先认形态（C3）：有进程无窗口、只生成崩溃记录、点 exe 无反应，"
+            "多半是路径含中文/日文/空格/特殊字符、文件被杀软隔离，或位数与转区工具对不上。",
+            "对照上面路径、DLL、位数三项逐个排除；已知 LE 不兼容含 C# P/Invoke 调 C++ dll、"
+            "部分 Livemaker 只认真日区、老旧安装程序，撞上直接降级 LR/Ntleas。",
+            {},
+            verified=False,
+        )
+    )
     return _report(
         root,
         checked_path if basis == "target" else None,
