@@ -1,0 +1,69 @@
+name: Release
+
+# Windows 安装包出产物（MSI + NSIS）。手动触发或打 v* tag。
+# Linux/macOS 双平台矩阵后续按 #40 第 9 项扩展。
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  release-windows:
+    name: Release (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync --group dev
+
+      - name: Test (pytest sanity)
+        run: uv run pytest tests/ -q -p no:warnings
+
+      # 侧车：PyInstaller onedir（入口 scripts/sidecar_entry.py → server:main）
+      - name: Build sidecar (PyInstaller onedir)
+        run: uv run pyinstaller --noconfirm --clean --name gg-agent-sidecar --onedir --add-data "assets/pwd_dict;assets/pwd_dict" scripts/sidecar_entry.py
+
+      - name: Stage sidecar for Tauri externalBin
+        run: |
+          New-Item -ItemType Directory -Force -Path src-tauri/binaries | Out-Null
+          Copy-Item dist/gg-agent-sidecar/gg-agent-sidecar.exe src-tauri/binaries/gg-agent-sidecar-x86_64-pc-windows-msvc.exe
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install frontend dependencies
+        run: npm ci --no-audit --no-fund
+        working-directory: frontend
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      # 与本机验证一致的流程：根目录起 tauri CLI（会扫到 src-tauri），
+      # beforeBuildCommand 在 frontend/ 内跑 npm run build。
+      - name: Install Tauri CLI
+        run: npm install --no-save @tauri-apps/cli@^2 --no-audit --no-fund
+
+      - name: Build Tauri bundles (MSI + NSIS)
+        run: npx tauri build
+
+      - name: Upload bundles
+        uses: actions/upload-artifact@v4
+        with:
+          name: gg-agent-windows-x64
+          path: |
+            src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
