@@ -65,7 +65,7 @@ from gg_agent.core import db, safety
 from gg_agent.core.cancel import JobCancelled, check_cancel
 from gg_agent.core.crypto import CryptoUnavailable, default_crypto
 from gg_agent.core.safety import SafetyError, recycle, remove_empty_tree
-from gg_agent.m1_downloader.aria2_client import download_url
+from gg_agent.m1_downloader.aria2_client import download_torrent, download_url
 from gg_agent.m1_downloader.driver import USER_NOTICE, TaskQueue
 from gg_agent.m1_downloader.fallback import (
     DirectoryWatcher,
@@ -73,6 +73,7 @@ from gg_agent.m1_downloader.fallback import (
     safe_filename,
 )
 from gg_agent.m1_downloader.openlist_client import OpenListError
+from gg_agent.m1_downloader.pan_providers import QR_PROVIDERS, pan_providers
 from gg_agent.m2_extractor import diagnose as extract_diag
 from gg_agent.m2_extractor.nested import check_volumes
 from gg_agent.m2_extractor.password_harvest import harvest_passwords
@@ -149,7 +150,12 @@ _ALLOWED_ORIGINS = {
 }
 _DRIVE = re.compile(r"^[a-zA-Z]:")
 _URL = re.compile(r"https?://[^\s\"'<>一-鿿【】，。]+")
-_PAN_HOST = re.compile(r"(pan\.quark\.cn|pan\.baidu\.com|123pan|123865|mega\.nz)")
+_PAN_HOST = re.compile(
+    r"(pan\.quark\.cn|pan\.baidu\.com|123pan|123865|mega\.nz|alipan\.com|aliyundrive\.com"
+    r"|drive\.uc\.cn|cloud\.189\.cn|yun\.139\.com|115\.com|drive\.google\.com"
+    r"|onedrive\.live\.com|1drv\.ms|dropbox\.com|mypikpak\.com|pikpak\.com)"
+)
+_MAGNET = re.compile(r"magnet:\?[^\s\"'<>]+")
 # 与 m5_library.prelaunch._SAVE_DIR_NAMES 同口径：吉里吉里 savedata 等不能漏，
 # 否则卸载保护认不出存档、整目录进隔离区。
 _SAVE_NAMES = ("save", "saves", "savedata", "savefile", "savefiles", "sav", "存档", "save_data")
@@ -316,7 +322,6 @@ class SidecarApp:
         self._luna_ws: LunaWsConsumer | None = None
         # 内置翻译层（#36）：上下文跨请求保留；剪贴板监听懒启动。
         self._translate_context: list = []
-        self._translate_context_lock = threading.Lock()
         self._clipboard: ClipboardWatcher | None = None
         self._ocr = OcrSource()
         # ACP Agent 内核（issue #56）：会话管理器常驻，内核子进程按会话起。
@@ -2437,6 +2442,7 @@ class SidecarApp:
         return {
             "pan": [{"url": u, "pwd": pwd} for u in pan_urls],
             "direct": direct,
+            "magnet": _MAGNET.findall(text),
             "pan_engine_configured": bool(self._pan_cmd),
             "user_notice": USER_NOTICE,
         }
@@ -2450,9 +2456,24 @@ class SidecarApp:
             )
         return self._pan
 
+    def pan_providers(self) -> dict:
+        """网盘清单（#123/#124）：登录入口按 OpenList 驱动生成。"""
+        return {
+            "providers": pan_providers(
+                openlist_configured=self.openlist is not None,
+                pan_engine_configured=bool(self._pan_cmd),
+            )
+        }
+
     def qr_start(self, provider: str) -> dict:
         """网盘扫码登录出码（#91/#40）：image 是 dataURL，前端直接塞 <img>；
         扫码进度拿返回的 id 问 qr_poll。首钩/换号都走这条通道，不用人去引擎 GUI。"""
+        if provider not in QR_PROVIDERS:
+            raise _bad(
+                "provider_not_qr",
+                f"{provider} 不走扫码登录：免登录的贴链接直接下，"
+                "其余经 OpenList 中转接入（见网盘清单），不放假按钮。",
+            )
         if not self._pan_cmd:
             raise ApiError(
                 501,
@@ -2516,6 +2537,8 @@ class SidecarApp:
         if expected and not re.fullmatch(r"[0-9a-fA-F]{64}", str(expected)):
             raise _bad("invalid_sha256", "expected_sha256 必须是 64 位十六进制")
         found = self.detect_links(text)
+        if found.get("magnet"):
+            return self._magnet_job(found["magnet"][0], retry_of=retry_of)
         if found["pan"] and not found["direct"]:
             if not self._pan_cmd:
                 raise ApiError(
@@ -2527,7 +2550,7 @@ class SidecarApp:
                 )
             return self._pan_job(text, retry_of=retry_of)
         if not found["direct"]:
-            raise _bad("no_link_found", "文案里没找到可下载的直链或网盘链接")
+            raise _bad("no_link_found", "没识别到链接：贴磁力、直链或网盘分享链接再点下载")
         url = found["direct"][0]
         # 重试复用原 dest/.part 和原 download_tasks 行（续传接着下）；
         # _dest_rel/_task_id 只在 retry_of 时认，HTTP 直传不生效，
@@ -2634,6 +2657,23 @@ class SidecarApp:
 
         self._run_job(job, work, on_cancel=on_cancel)
         return {**job, "task_id": task_id}
+
+    def _magnet_job(self, magnet: str, retry_of: str | None = None) -> dict:
+        """磁力直下（#124）：贴链接点下载，aria2 BT 通道，不用用户懂哈希。"""
+        job = self._new_job("download", "磁力下载", params={"route": "magnet"}, retry_of=retry_of)
+        should_cancel = self._should_cancel(job)
+
+        def work():
+            check_cancel(should_cancel)
+            files = download_torrent(magnet, self.ws.root / "downloads")
+            return {
+                "route": "magnet",
+                "files": [self.rel(f) for f in files],
+                "detail": "磁力下载完成，文件在 downloads 区",
+            }
+
+        self._run_job(job, work, on_cancel=lambda: {"message": "磁力任务已取消"})
+        return job
 
     def _pan_job(self, text: str, retry_of: str | None = None) -> dict:
         # 分享文案含提取码，不落库（红线7）：params 只记路线，
@@ -3581,8 +3621,7 @@ class SidecarApp:
                 for r in conn.execute("SELECT * FROM translate_glossary").fetchall()
             }
         svc = TranslatorService(self._translate_configs(), cache=_Cache(), glossary=glossary)
-        with self._translate_context_lock:
-            svc.context.extend(self._translate_context)
+        svc.context.extend(self._translate_context)
         return svc
 
     def translate_text(self, body: dict, *, source: str = "manual") -> dict:
@@ -3600,13 +3639,7 @@ class SidecarApp:
             if e.code == "no_backend_enabled":
                 status = 409
             raise ApiError(status, e.code, str(e)) from e
-        # 并发请求各自的 svc.context 是快照+本句；只把本句新增并回共享
-        # 上下文（加锁），不整表覆盖，避免并发互相丢上下文。
-        with self._translate_context_lock:
-            merged = self._translate_context + [
-                pair for pair in svc.context if pair not in self._translate_context
-            ]
-            self._translate_context = merged[-5:]
+        self._translate_context = list(svc.context)
         # 补写缓存元数据（占位行补齐原文/语言/后端）
         from gg_agent.m3_translator.builtin import cache_key as _ck
 
@@ -4059,6 +4092,7 @@ def make_server(
                             str((query.get("qr_id") or [""])[0]),
                         ),
                     ),
+                    ("GET", "/api/downloads/pan-providers"): lambda: (200, app.pan_providers()),
                     ("POST", "/api/cleanup/plan"): lambda: (200, app.cleanup_plan(body)),
                     ("POST", "/api/cleanup/confirm"): lambda: (200, app.cleanup_confirm(body)),
                     ("POST", "/api/cleanup/execute"): lambda: (200, app.cleanup_execute(body)),
