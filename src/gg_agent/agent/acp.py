@@ -163,7 +163,9 @@ class AcpClient:
             encoding="utf-8",
             errors="replace",
             cwd=str(self.workspace_root),
-            env=env,
+            # ACP 是 UTF-8 JSON-RPC；Windows 子进程管道默认 cp1252，
+            # 不钉编码中文 chunk 会在内核侧炸掉。
+            env={**os.environ, **(env or {}), "PYTHONIOENCODING": "utf-8"},
         )
         self._write_lock = threading.Lock()
         self._next_id = 0

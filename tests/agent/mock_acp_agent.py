@@ -15,6 +15,11 @@ import sys
 import threading
 import time
 
+# ACP 是 UTF-8 JSON-RPC；Windows 管道默认 cp1252，中文 chunk 会炸
+for _stream in (sys.stdin, sys.stdout):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
 _lock = threading.Lock()
 _next_id = 1000
 _waiters = {}
