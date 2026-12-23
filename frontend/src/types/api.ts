@@ -160,6 +160,17 @@ export type ExtractResult = {
   deployed: DeployResult | null;
 };
 
+export interface PatchAnnotation {
+  patch_type: "human" | "ai_polished" | "machine" | "unknown";
+  patch_type_label: string;
+  is_ai: boolean;
+  editions: ("steam" | "download" | "package")[];
+  edition_labels: string[];
+  source: "declared" | "inferred" | "manual" | "unknown";
+  confidence: number;
+  evidence: string;
+}
+
 export interface PatchResource {
   name: string;
   urls: string[];
@@ -168,6 +179,35 @@ export interface PatchResource {
   verified: boolean;
   downloads: number;
   source: string;
+  annotation: PatchAnnotation;
+}
+
+export interface VndbRelease {
+  id: string;
+  title: string;
+  alttitle: string;
+  released: string;
+  platforms: string[];
+  languages: string[];
+  producers: string[];
+  minage: number | null;
+  edition_kind: "steam" | "download" | "package" | "unknown";
+  edition_label: string;
+  edition_source: "inferred" | "unknown";
+  edition_confidence: number;
+  vndb_url: string;
+}
+
+export interface VndbMatch {
+  status: "matched" | "ambiguous" | "not_found" | "degraded" | "rate_limited";
+  query: string;
+  vn: { id: string; title: string; alttitle: string; confidence: number; vndb_url: string } | null;
+  candidates: { id: string; title: string; alttitle: string; confidence: number }[];
+  releases: VndbRelease[];
+  source: string;
+  detail: string;
+  retry_after: number | null;
+  attribution: string;
 }
 
 export interface ParsedShare {
