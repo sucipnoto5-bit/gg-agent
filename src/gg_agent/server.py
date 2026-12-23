@@ -94,6 +94,7 @@ from gg_agent.m3_translator.builtin import (
     OcrSource,
     TranslateError,
     TranslatorService,
+    chain_scope,
     default_configs,
 )
 from gg_agent.m3_translator.find_cn import (
@@ -3623,13 +3624,30 @@ class SidecarApp:
             )
 
     def clipboard_status(self) -> dict:
+        scope = chain_scope(self._translate_configs())
         if self._clipboard is None:
-            return ClipboardWatcher(lambda t: None).status() | {"running": False}
+            return ClipboardWatcher(lambda t: None, scope=scope).status() | {"running": False}
+        self._clipboard.scope = scope
         return self._clipboard.status()
 
-    def clipboard_start(self) -> dict:
+    def clipboard_start(self, body: dict | None = None) -> dict:
+        # B3 云确认门：剪贴板内容会自动送去翻译，链里有云后端时
+        # 必须用户显式确认过（confirm=true）才启动，不静默外发。
+        configs = self._translate_configs()
+        scope = chain_scope(configs)
+        if scope == "cloud" and not (body or {}).get("confirm"):
+            kinds = "、".join(c.kind for c in configs if c.enabled)
+            raise ApiError(
+                409,
+                "clipboard_cloud_confirm_required",
+                f"剪贴板翻译会把复制的文本发到云端后端（{kinds}）。"
+                "确认要开启请带 confirm=true 重新请求；只用本地 Ollama 则不用确认。",
+            )
         if self._clipboard is None:
-            self._clipboard = ClipboardWatcher(lambda t: self._on_source_text(t, "clipboard"))
+            self._clipboard = ClipboardWatcher(
+                lambda t: self._on_source_text(t, "clipboard"), scope=scope
+            )
+        self._clipboard.scope = scope
         return self._clipboard.start()
 
     def clipboard_stop(self) -> dict:
@@ -4070,7 +4088,7 @@ def make_server(
                     ),
                     ("POST", "/api/translate/clipboard/start"): lambda: (
                         200,
-                        app.clipboard_start(),
+                        app.clipboard_start(body),
                     ),
                     ("POST", "/api/translate/clipboard/stop"): lambda: (
                         200,

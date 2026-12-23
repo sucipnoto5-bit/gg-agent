@@ -184,7 +184,7 @@ def test_clipboard_slow_callback_does_not_block_polling():
     import threading
     import time
 
-    texts = iter(["", "一", "二", "三"])  # 首个为 start 基线
+    texts = iter(["", "一句", "二句", "三句"])  # 首个为 start 基线
     got = []
     release = threading.Event()
 
@@ -205,11 +205,11 @@ def test_clipboard_slow_callback_does_not_block_polling():
         release.set()
         assert w.wait_idle(3)
         w.stop()
-    assert got == ["一", "二", "三"]
+    assert got == ["一句", "二句", "三句"]
 
 
 def test_clipboard_queue_full_drops_oldest_and_counts():
-    texts = iter(["a", "b", "c", "d"])
+    texts = iter(["台词一", "台词二", "台词三", "台词四"])
     got = []
     w = ClipboardWatcher(got.append, reader=lambda: next(texts, ""), queue_size=2)
     for _ in range(4):  # 未 start：只入队，验证满队列口径

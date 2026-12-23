@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -327,21 +328,74 @@ class TranslatorService:
 # ---------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------
+# 剪贴板隐私过滤 + 后端作用域（B3，issue #93）：剪贴板里什么都有，
+# 验证码/密码/密钥/链接绝不能被自动送去翻译（尤其云后端）。
+# ---------------------------------------------------------------------------
+
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def backend_scope(cfg: BackendConfig) -> str:
+    """单个后端是本机（local）还是会把文本发出去（cloud）。
+
+    免费端点恒为 cloud；ollama/openai_compatible 看 base_url 主机：
+    回环地址才算 local，局域网地址也算 cloud（文本离开了这台机器）。
+    base_url 解析不出主机时按 cloud 从严。
+    """
+    if cfg.kind in UNOFFICIAL_KINDS:
+        return "cloud"
+    host = urllib.parse.urlparse(cfg.base_url or "").hostname or ""
+    return "local" if host in _LOOPBACK_HOSTS else "cloud"
+
+
+def chain_scope(configs) -> str:
+    """启用链整体作用域：链里有任一云后端即 cloud；无启用后端为 none。"""
+    enabled = [c for c in configs if c.enabled]
+    if not enabled:
+        return "none"
+    return "cloud" if any(backend_scope(c) == "cloud" for c in enabled) else "local"
+
+
+# (正则, 人话原因)：命中即跳过，原因进 status 给用户看，不含内部标识符
+_CLIPBOARD_SKIP_PATTERNS = (
+    (re.compile(r"^\d{4}$|^\d{6}$"), "像验证码，已跳过不翻译"),
+    (
+        re.compile(r"(?i)password|passwd|verification code|one[- ]time code"),
+        "含密码或验证码字样，已跳过不翻译",
+    ),
+    (re.compile(r"密码|验证码|校验码"), "含密码或验证码字样，已跳过不翻译"),
+    (re.compile(r"(?i)^(sk-|ghp_|github_pat_|akia|bearer\s)"), "像密钥或令牌，已跳过不翻译"),
+    (re.compile(r"(?i)^https?://\S+$"), "只是链接，已跳过不翻译"),
+    (re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$"), "只是邮箱地址，已跳过不翻译"),
+)
+
+CLIPBOARD_MIN_LEN = 2
+CLIPBOARD_MAX_LEN = 4000
+# 纯 ASCII 短文本（如 Press Enter）在云后端下多半是界面/聊天碎片；
+# 本地后端不外发，照常翻（小助 2026-12-23 定）。
+CLIPBOARD_ASCII_SHORT_LEN = 40
+
+
+def clipboard_skip_reason(text: str, scope: str = "cloud") -> str:
+    """返回跳过原因（人话）；空串表示放行。过滤在入队之前，垃圾不挤队列。"""
+    t = (text or "").strip()
+    if len(t) < CLIPBOARD_MIN_LEN:
+        return "太短，已跳过不翻译"
+    if len(t) > CLIPBOARD_MAX_LEN:
+        return "太长，已跳过不翻译"
+    for pattern, reason in _CLIPBOARD_SKIP_PATTERNS:
+        if pattern.search(t):
+            return reason
+    if scope == "cloud" and len(t) <= CLIPBOARD_ASCII_SHORT_LEN and t.isascii():
+        return "纯英文短文本，云端翻译已跳过"
+    return ""
+
+
 def default_clipboard_reader():
     """返回读剪贴板的 callable；平台不支持返回 None（不假装能读）。"""
     if sys.platform == "win32":
-
-        def read_win():
-            r = subprocess.run(
-                ["powershell", "-NoProfile", "-Command", "Get-Clipboard -Raw"],
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=False,
-            )
-            return r.stdout if r.returncode == 0 else ""
-
-        return read_win
+        return _read_clipboard_win32
     if sys.platform == "darwin" and shutil.which("pbpaste"):
         return lambda: (
             subprocess.run(
@@ -360,10 +414,44 @@ def default_clipboard_reader():
     return None
 
 
+def _read_clipboard_win32() -> str:
+    """ctypes 直读 Win32 剪贴板（CF_UNICODETEXT），不再每轮起外部进程。
+
+    Linux 上无法真验，Windows 真机待 Genna 验收（进程树无外部 shell）。
+    读不到（被别的程序占用/无文本）返回空串，不抛错杀监听。
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    user32.OpenClipboard.argtypes = [wintypes.HWND]
+    user32.GetClipboardData.argtypes = [wintypes.UINT]
+    user32.GetClipboardData.restype = wintypes.HANDLE
+    kernel32.GlobalLock.argtypes = [wintypes.HANDLE]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [wintypes.HANDLE]
+    if not user32.OpenClipboard(None):
+        return ""
+    try:
+        handle = user32.GetClipboardData(13)  # CF_UNICODETEXT
+        if not handle:
+            return ""
+        ptr = kernel32.GlobalLock(handle)
+        if not ptr:
+            return ""
+        try:
+            return ctypes.wstring_at(ptr)
+        finally:
+            kernel32.GlobalUnlock(handle)
+    finally:
+        user32.CloseClipboard()
+
+
 class ClipboardWatcher:
     """轮询剪贴板，去重后回调。reader 可注入（测试 mock / 平台实现）。"""
 
-    def __init__(self, on_text, *, reader=None, interval=0.8, queue_size=8):
+    def __init__(self, on_text, *, reader=None, interval=0.8, queue_size=8, scope="cloud"):
         self.on_text = on_text
         self.reader = reader if reader is not None else default_clipboard_reader()
         self.interval = interval
@@ -375,6 +463,9 @@ class ClipboardWatcher:
         # 补翻旧句不如跟上新句），丢弃数在 status 里可见。
         self._queue: queue.Queue[str] = queue.Queue(maxsize=max(1, queue_size))
         self.dropped_total = 0
+        self.scope = scope
+        self.skipped_total = 0
+        self.last_skip_reason = ""
         self._last = ""
         self.last_error = ""
 
@@ -394,6 +485,11 @@ class ClipboardWatcher:
         if not text or text == self._last:
             return False
         self._last = text
+        reason = clipboard_skip_reason(text, self.scope)
+        if reason:
+            self.skipped_total += 1
+            self.last_skip_reason = reason
+            return False
         try:
             self._queue.put_nowait(text)
         except queue.Full:
@@ -461,6 +557,9 @@ class ClipboardWatcher:
             "running": bool(self._thread and self._thread.is_alive() and not self._stop.is_set()),
             "queued": self._queue.qsize(),
             "dropped_total": self.dropped_total,
+            "skipped_total": self.skipped_total,
+            "last_skip_reason": self.last_skip_reason,
+            "backend_scope": self.scope,
             "detail": self.last_error
             or (
                 "剪贴板监听中，复制日文即自动翻译"
