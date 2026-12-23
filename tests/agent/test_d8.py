@@ -61,6 +61,7 @@ def test_cleanup_default_plan_excludes_source_archives(tmp_path):
     """清理安全默认：源包不进默认计划（真文件），显式勾选才含；
     执行默认计划后源包仍在原地。"""
     import zipfile
+    from pathlib import Path
 
     ws = Workspace(tmp_path / "ws")
     with zipfile.ZipFile(ws.root / "downloads" / "game.zip", "w") as z:
@@ -75,9 +76,9 @@ def test_cleanup_default_plan_excludes_source_archives(tmp_path):
     reg = ToolRegistry(ws)
 
     plan = reg.cleanup_plan()
-    planned = {i["path"].rsplit("/", 1)[-1] for i in plan["items"]}
+    planned = {Path(i["path"]).name for i in plan["items"]}
     assert planned == {"readme.txt", "tmp.log"}
-    excluded = {i["path"].rsplit("/", 1)[-1] for i in plan["excluded_source_archives"]}
+    excluded = {Path(i["path"]).name for i in plan["excluded_source_archives"]}
     assert excluded == {"game.zip", "game.7z.001", "game.7z.002", "inner.rar"}
 
     token = reg.issue_confirmation(plan["plan_id"])
@@ -89,7 +90,7 @@ def test_cleanup_default_plan_excludes_source_archives(tmp_path):
 
     # 显式勾选源包才进计划，且能执行。
     picked = reg.cleanup_plan([str(ws.root / "downloads" / "game.zip")])
-    assert [i["path"].rsplit("/", 1)[-1] for i in picked["items"]] == ["game.zip"]
+    assert [Path(i["path"]).name for i in picked["items"]] == ["game.zip"]
     assert picked["excluded_source_archives"] == []
     token2 = reg.issue_confirmation(picked["plan_id"])
     assert len(reg.cleanup_execute(picked, token2)["quarantined"]) == 1
