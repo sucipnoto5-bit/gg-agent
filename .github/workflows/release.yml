@@ -1,0 +1,119 @@
+name: Release
+
+# 发版流水线（issue #91）：Windows runner 上把 Python 侧车冻成
+# externalBin、构建前端、Tauri 打 MSI/NSIS，产物上传 artifact。
+# 打 tag（v*）或手动触发都跑；不自动建 GitHub Release、不打 tag，
+# 发不发版仍是 owner 的决定，artifact 先给真机验收（#40）。
+
+on:
+  workflow_dispatch:
+    inputs:
+      with_py7zr:
+        description: "侧车冻入 py7zr（默认不进，等 owner 拍板）"
+        type: boolean
+        default: false
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  windows-installer:
+    name: Windows installer (MSI/NSIS + sidecar)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Sync Python deps
+        # py7zr 只在拍板冻入时才装；默认侧车不带它（见 build_sidecar.py）。
+        shell: pwsh
+        run: |
+          if ("${{ inputs.with_py7zr }}" -eq "true") {
+            uv sync --extra 7z
+          } else {
+            uv sync
+          }
+
+      - name: Build sidecar (PyInstaller externalBin)
+        shell: pwsh
+        run: |
+          $extra = @()
+          if ("${{ inputs.with_py7zr }}" -eq "true") { $extra = @("--with-py7zr") }
+          uv run --with pyinstaller python scripts/build_sidecar.py @extra
+          Get-ChildItem src-tauri/binaries
+
+      - name: Smoke sidecar artifact
+        # 冻出来的侧车真起一次：报端口行才算活，随后杀掉。
+        # token 只在子进程环境里，不进日志（只查端口行存在）。
+        shell: pwsh
+        timeout-minutes: 2
+        run: |
+          $exe = (Get-ChildItem src-tauri/binaries/gg-agent-sidecar-*.exe).FullName
+          $env:GG_AGENT_EMIT_TOKEN = "1"
+          $env:GG_AGENT_WORKSPACE = Join-Path $env:RUNNER_TEMP "gg-smoke-ws"
+          $p = Start-Process $exe -PassThru -RedirectStandardOutput smoke.out -RedirectStandardError smoke.err -WindowStyle Hidden
+          try {
+            $deadline = (Get-Date).AddSeconds(60)
+            $ok = $false
+            while ((Get-Date) -lt $deadline) {
+              if ((Test-Path smoke.out) -and (Select-String -Path smoke.out -Pattern '^GG_AGENT_PORT=\d+' -Quiet)) { $ok = $true; break }
+              if ($p.HasExited) { break }
+              Start-Sleep -Milliseconds 500
+            }
+            if (-not $ok) {
+              Get-Content smoke.err -ErrorAction SilentlyContinue | Select-Object -Last 30
+              throw "sidecar artifact did not report GG_AGENT_PORT"
+            }
+            Write-Host "sidecar artifact OK"
+          } finally {
+            if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+          }
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Tauri bundles (MSI/NSIS)
+        working-directory: frontend
+        # beforeBuildCommand 已在上一步手动跑过（npm run build），
+        # 这里清空避免 Tauri 在仓库根目录找不到 package.json 重跑失败；
+        # frontendDist 仍指向 ../frontend/dist。
+        run: npx tauri build --bundles msi,nsis --config '{"build":{"beforeBuildCommand":""}}'
+
+      - name: Upload installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: gg-agent-windows-installer
+          path: |
+            src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+
+      - name: Upload sidecar artifact (for debugging)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gg-agent-sidecar
+          path: src-tauri/binaries/
+          if-no-files-found: ignore

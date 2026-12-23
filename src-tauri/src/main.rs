@@ -8,8 +8,11 @@
 // Windows/macOS 异常退出路径待真机复验。
 //
 // 侧车怎么找，按优先级：
-//   1. GG_AGENT_SIDECAR_EXE：打包后的侧车可执行文件（PyInstaller/externalBin 还没做）
-//   2. GG_AGENT_PYTHON 或 PATH 里的 python，跑 -m gg_agent.server；
+//   1. GG_AGENT_SIDECAR_EXE：显式指定的侧车可执行文件（调试/真机覆盖）
+//   2. 主程序同目录的 gg-agent-sidecar[.exe]：Tauri externalBin
+//      安装后就落在这里（issue #91，scripts/build_sidecar.py 产出），
+//      干净机器无 Python 也能冷启动
+//   3. GG_AGENT_PYTHON 或 PATH 里的 python，跑 -m gg_agent.server；
 //      仓库开发时再给 GG_AGENT_SRC=<repo>/src，我们会拼进 PYTHONPATH
 // 工作区（issue #60）：GG_AGENT_WORKSPACE 环境变量优先；没给就读本机
 // 配置里上次打开的（与 Python 侧 gg_agent.workspaces 同一份文件、同
@@ -91,8 +94,23 @@ fn last_workspace() -> Option<String> {
     }
 }
 
+/// externalBin 侧车位置：与主程序同目录。开发时 cargo run 的 target
+/// 目录里没有这个文件，自然落到下面的 python 分支，不影响 dev 流程。
+fn bundled_sidecar() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let name = if cfg!(windows) {
+        "gg-agent-sidecar.exe"
+    } else {
+        "gg-agent-sidecar"
+    };
+    let candidate = exe.parent()?.join(name);
+    candidate.is_file().then_some(candidate)
+}
+
 fn sidecar_command() -> Command {
     let mut cmd = if let Ok(exe) = std::env::var("GG_AGENT_SIDECAR_EXE") {
+        Command::new(exe)
+    } else if let Some(exe) = bundled_sidecar() {
         Command::new(exe)
     } else {
         let python = std::env::var("GG_AGENT_PYTHON").unwrap_or_else(|_| "python".into());
@@ -152,7 +170,14 @@ fn sidecar_command() -> Command {
 fn spawn_sidecar() -> (Result<SidecarInfo, String>, Option<Child>) {
     let mut child = match sidecar_command().spawn() {
         Ok(c) => c,
-        Err(e) => return (Err(format!("侧车 spawn 失败：{e}（python 在 PATH 里吗？）")), None),
+        Err(e) => {
+            return (
+                Err(format!(
+                    "侧车 spawn 失败：{e}（安装包里应有同目录 gg-agent-sidecar；开发模式查 python/PATH）"
+                )),
+                None,
+            )
+        }
     };
     let Some(stdout) = child.stdout.take() else {
         return (Err("侧车 stdout 管道没拿到".into()), Some(child));
