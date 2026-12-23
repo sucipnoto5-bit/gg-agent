@@ -34,4 +34,7 @@ backups/
 credentials/
 *.enc
 .env
-.env.*
+.env.*build/
+src-tauri/binaries/
+gg-agent-sidecar.spec
+.atomcode/
