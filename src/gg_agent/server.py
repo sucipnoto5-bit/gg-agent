@@ -59,6 +59,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from gg_agent import __version__
+from gg_agent.agent.acp import AcpError, AgentSessionManager
 from gg_agent.agent.tools import ConfirmationRequired, ToolRegistry, Workspace
 from gg_agent.core import db, safety
 from gg_agent.core.cancel import JobCancelled, check_cancel
@@ -245,6 +246,7 @@ class SidecarApp:
         locale_configured: dict | None = None,
         locale_search_dirs: list | None = None,
         vndb_client=None,
+        agent_env: dict | None = None,
     ):
         workspace.root = workspace.root.resolve()  # DB 路径与四区校验要同一个基准
         workspace.db_path = workspace.root / "gg_agent.db"
@@ -315,6 +317,9 @@ class SidecarApp:
         self._translate_context: list = []
         self._clipboard: ClipboardWatcher | None = None
         self._ocr = OcrSource()
+        # ACP Agent 内核（issue #56）：会话管理器常驻，内核子进程按会话起。
+        # agent_env 注入点给测试（指向 mock ACP agent）；生产读进程环境。
+        self._agent = AgentSessionManager(workspace.root, publish=publish_event, env=agent_env)
         self._watch_stop = threading.Event()
         self._watch_thread: threading.Thread | None = None
         self._reconcile_interrupted()
@@ -1162,6 +1167,9 @@ class SidecarApp:
                 }
                 self._cleanup_plans.clear()
                 self._uninstall_plans.clear()
+                # Agent 会话钉的是旧工作区（cwd/fs 边界/MCP root），切换即关。
+                self._agent.close_all()
+                self._agent = AgentSessionManager(root, publish=publish_event, env=self._agent.env)
                 self.ws = new_ws
                 self.reg = ToolRegistry(new_ws)
                 self._workspace_source = "switch"
@@ -3577,6 +3585,72 @@ class SidecarApp:
             return self.clipboard_status()
         return self._clipboard.stop()
 
+    # -- Agent：ACP 可插拔内核（issue #56） --------------------------------
+    def agent_kernels(self) -> dict:
+        return self._agent.kernels()
+
+    def agent_session_create(self, body: dict) -> dict:
+        kernel_id = body.get("kernel_id")
+        if kernel_id is not None and not isinstance(kernel_id, str):
+            raise _bad("invalid_kernel", "kernel_id 必须是字符串")
+        try:
+            session = self._agent.create(kernel_id or None)
+        except AcpError as e:
+            raise ApiError(503, "agent_kernel_unavailable", str(e)) from e
+        return {"session": session.public()}
+
+    def agent_session_get(self, session_id: str, query: dict) -> dict:
+        raw = (query.get("after_seq") or ["0"])[0]
+        try:
+            after_seq = max(0, int(raw))
+        except ValueError:
+            raise _bad("invalid_after_seq", "after_seq 必须是非负整数") from None
+        try:
+            session = self._agent.get(session_id)
+        except AcpError as e:
+            raise ApiError(404, "agent_session_not_found", str(e)) from e
+        return {"session": session.public(after_seq)}
+
+    def agent_session_prompt(self, session_id: str, body: dict) -> dict:
+        text = body.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise _bad("invalid_text", "text 不能为空")
+        if len(text) > 20000:
+            raise _bad("invalid_text", "text 太长（上限 20000 字）")
+        try:
+            session = self._agent.prompt(session_id, text)
+        except AcpError as e:
+            status = 404 if "没有这个" in str(e) else 409
+            raise ApiError(status, "agent_prompt_rejected", str(e)) from e
+        return {"session": session.public()}
+
+    def agent_session_permission(self, session_id: str, body: dict) -> dict:
+        request_id = body.get("request_id")
+        if not isinstance(request_id, str) or not request_id:
+            raise _bad("invalid_request_id", "request_id 不能为空")
+        option_id = body.get("option_id")  # None = 用户拒绝
+        if option_id is not None and not isinstance(option_id, str):
+            raise _bad("invalid_option_id", "option_id 必须是字符串或 null")
+        try:
+            session = self._agent.resolve_permission(session_id, request_id, option_id)
+        except AcpError as e:
+            raise ApiError(409, "agent_permission_stale", str(e)) from e
+        return {"session": session.public()}
+
+    def agent_session_cancel(self, session_id: str) -> dict:
+        try:
+            session = self._agent.cancel(session_id)
+        except AcpError as e:
+            raise ApiError(404, "agent_session_not_found", str(e)) from e
+        return {"session": session.public()}
+
+    def agent_session_close(self, session_id: str) -> dict:
+        try:
+            session = self._agent.close(session_id)
+        except AcpError as e:
+            raise ApiError(404, "agent_session_not_found", str(e)) from e
+        return {"session": session.public()}
+
 
 def _search_not_configured():
     raise ApiError(
@@ -3618,6 +3692,7 @@ def make_server(
     locale_configured: dict | None = None,
     locale_search_dirs: list | None = None,
     vndb_client=None,
+    agent_env: dict | None = None,
 ) -> tuple[ThreadingHTTPServer, str]:
     """建服务，返回 (server, token)。port=0 随机端口，避免冲突。
 
@@ -3652,6 +3727,7 @@ def make_server(
             locale_configured=locale_configured,
             locale_search_dirs=locale_search_dirs,
             vndb_client=vndb_client,
+            agent_env=agent_env,
         )
 
     class Handler(BaseHTTPRequestHandler):
@@ -3751,6 +3827,23 @@ def make_server(
                     )
                 body = self._body() if method in ("POST", "PATCH") else {}
                 job_match = re.fullmatch(r"/api/jobs/([0-9a-f]+)(?:/(cancel|retry))?", path)
+                agent_match = re.fullmatch(
+                    r"/api/agent/sessions/([0-9a-f]+)(?:/(prompt|permission|cancel|close))?",
+                    path,
+                )
+                if agent_match:
+                    sid, action = agent_match.group(1), agent_match.group(2)
+                    if action is None and method == "GET":
+                        return self._send(200, app.agent_session_get(sid, query))
+                    if action == "prompt" and method == "POST":
+                        return self._send(202, app.agent_session_prompt(sid, body))
+                    if action == "permission" and method == "POST":
+                        return self._send(200, app.agent_session_permission(sid, body))
+                    if action == "cancel" and method == "POST":
+                        return self._send(200, app.agent_session_cancel(sid))
+                    if action == "close" and method == "POST":
+                        return self._send(200, app.agent_session_close(sid))
+                    raise ApiError(405, "method_not_allowed", f"{path} 不支持 {method}")
                 saves_match = re.fullmatch(
                     r"/api/library/games/(.+)/saves"
                     r"(?:/(locations|backup|backups|restore(?:/(plan|confirm))?))?",
@@ -3801,6 +3894,11 @@ def make_server(
                     return self._send(200, app.password_delete(pwd_match.group(1)))
                 routes = {
                     ("GET", "/api/status"): lambda: (200, app.status()),
+                    ("GET", "/api/agent/kernels"): lambda: (200, app.agent_kernels()),
+                    ("POST", "/api/agent/sessions"): lambda: (
+                        201,
+                        app.agent_session_create(body),
+                    ),
                     ("GET", "/api/workspaces"): lambda: (200, app.workspaces()),
                     ("POST", "/api/workspaces/open"): lambda: (200, app.open_workspace(body)),
                     ("GET", "/api/files"): lambda: (
@@ -3978,12 +4076,14 @@ def make_server(
 
         def server_close() -> None:
             app.stop_watcher()
+            app._agent.close_all()
             _close()
 
         def shutdown() -> None:
             # 只调 shutdown 不调 server_close 的调用方（不少测试）也不能
             # 把监控线程漏出去：它会继续往全局 SSE 订阅者发 watch 事件。
             app.stop_watcher()
+            app._agent.close_all()
             _shutdown()
 
         server.server_close = server_close  # type: ignore[method-assign]
