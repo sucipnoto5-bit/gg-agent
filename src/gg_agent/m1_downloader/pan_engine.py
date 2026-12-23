@@ -11,10 +11,19 @@ import json
 import os
 import subprocess
 import threading
+import time
 
 from gg_agent.m1_downloader.driver import Share
 
 PINNED_VERSION = "1.1.0"  # protocol.json ping 示例版本，升级先跑协议测试
+
+# 普通请求 30s 足够；但 startQR 例外：#32 真机实测修正——123 网盘
+# 出码需 1–2 分钟，不是挂起。qr_login 脚本超时已放宽到 180s，应用内
+# 客户端必须对齐，否则 30s 先抛 timeout 把慢出码误判成登录不可用。
+DEFAULT_TIMEOUT = 30
+QR_TIMEOUT = 180
+# 等待期间多久发一次进度提示（秒），免得 UI 长时间无反馈像卡死。
+WAIT_NOTICE_INTERVAL = 15
 
 
 class PanEngineError(RuntimeError):
@@ -28,7 +37,14 @@ class PanEngineClient:
 
     name = "pan-engine"
 
-    def __init__(self, cmd: list[str], on_event=None, timeout: float = 30):
+    def __init__(
+        self,
+        cmd: list[str],
+        on_event=None,
+        timeout: float = DEFAULT_TIMEOUT,
+        qr_timeout: float = QR_TIMEOUT,
+        wait_notice_interval: float = WAIT_NOTICE_INTERVAL,
+    ):
         self.proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
@@ -39,6 +55,8 @@ class PanEngineClient:
         )
         self.on_event = on_event
         self.timeout = timeout
+        self.qr_timeout = qr_timeout
+        self.wait_notice_interval = wait_notice_interval
         self._ids = itertools.count(1)
         self._pending: dict[int, dict] = {}
         self._cond = threading.Condition()
@@ -63,16 +81,39 @@ class PanEngineClient:
                     self._pending[msg["id"]] = msg
                 self._cond.notify_all()
 
-    def call(self, method: str, **params):
+    def call(self, method: str, _timeout: float | None = None, _on_wait=None, **params):
+        """发一个请求等回复。_timeout 覆盖本次超时；startQR 默认走
+        qr_timeout（180s，见模块头 #32 说明），其余走 timeout（30s）。
+        _on_wait(elapsed, timeout) 在等待期间按 wait_notice_interval
+        周期回调，供上层发进度提示。"""
+        timeout = _timeout
+        if timeout is None:
+            timeout = self.qr_timeout if method == "startQR" else self.timeout
         rid = next(self._ids)
         self.proc.stdin.write(
             json.dumps({"id": rid, "method": method, "params": params}, ensure_ascii=False) + "\n"
         )
         self.proc.stdin.flush()
+        deadline = time.monotonic() + timeout
         with self._cond:
-            ok = self._cond.wait_for(lambda: rid in self._pending, self.timeout)
-        if not ok:
-            raise PanEngineError(f"{method} 超时", "timeout")
+            while rid not in self._pending:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                slice_s = remaining
+                if _on_wait is not None:
+                    slice_s = min(slice_s, self.wait_notice_interval)
+                if self._cond.wait_for(lambda: rid in self._pending, slice_s):
+                    break
+                if _on_wait is not None and rid not in self._pending:
+                    _on_wait(timeout - (deadline - time.monotonic()), timeout)
+        if rid not in self._pending:
+            hint = (
+                "（123 网盘出码实测需 1–2 分钟，已等满上限；可重试或检查网络）"
+                if method == "startQR"
+                else ""
+            )
+            raise PanEngineError(f"{method} 超时（{timeout:g}s）{hint}", "timeout")
         msg = self._pending.pop(rid)
         if "error" in msg:
             raise PanEngineError(msg["error"], msg.get("code", ""))
@@ -102,6 +143,29 @@ class PanEngineClient:
         if not added:
             raise PanEngineError("引擎没收下任务", "no_task")
         return added[0]["id"]
+
+    def start_qr(self, provider: str):
+        """扫码登录出码。等待期间经 on_event 发 qr_waiting 进度事件，
+        UI 据此提示「正在出码」而不是干等到像卡死。"""
+        slow_note = (
+            "123 网盘出码较慢（实测 1–2 分钟），正在等待…"
+            if provider == "pan123"
+            else "正在等待二维码…"
+        )
+
+        def _notice(elapsed: float, timeout: float):
+            if self.on_event:
+                self.on_event(
+                    {
+                        "event": "qr_waiting",
+                        "provider": provider,
+                        "elapsed_seconds": round(elapsed, 1),
+                        "timeout_seconds": timeout,
+                        "message": slow_note,
+                    }
+                )
+
+        return self.call("startQR", _on_wait=_notice, provider=provider)
 
     def pending_captchas(self):
         return self.call("pendingCaptchas")

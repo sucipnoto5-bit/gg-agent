@@ -493,7 +493,11 @@ def test_real_process_encrypted_7z_full_chain(tmp_path):
         assert [g["name"] for g in c.post("/api/library/scan")[1]["games"]] == ["真游戏"]
         assert c.post("/api/translate/engine", {"game": "games/真游戏"})[1]["engine"] == "kirikiri"
 
+        # 安全默认：源包不进默认计划，只在 excluded 里回报；显式勾选才含。
         code, plan = c.post("/api/cleanup/plan")
+        assert not any(i["path"] == "downloads/真包.7z" for i in plan["items"])
+        assert any(i["path"] == "downloads/真包.7z" for i in plan["excluded_source_archives"])
+        code, plan = c.post("/api/cleanup/plan", {"paths": ["downloads/真包.7z"]})
         assert any(i["path"] == "downloads/真包.7z" for i in plan["items"])
         tok = c.post("/api/cleanup/confirm", {"plan_id": plan["plan_id"], "confirmed": True})[1][
             "confirmation_token"

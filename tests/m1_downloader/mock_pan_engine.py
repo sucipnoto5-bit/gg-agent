@@ -1,7 +1,9 @@
 """自写 mock pan-engine：只按 protocol.json 形状回话，覆盖错误形态。"""
 
 import json
+import os
 import sys
+import time
 
 # protocol.json 是 UTF-8 JSON 行。Windows 管道默认 cp1252 时，
 # 父进程按 utf-8 发的中文文案在这里直接 UnicodeDecodeError（CI 红因之一）。
@@ -79,6 +81,10 @@ for line in sys.stdin:
                 },
             }
         )
+    elif m == "startQR":
+        # GG_MOCK_QR_DELAY 模拟 123 盘慢出码（真机 1–2 分钟，测试里缩短）。
+        time.sleep(float(os.environ.get("GG_MOCK_QR_DELAY", "0")))
+        send({"id": rid, "result": {"provider": p.get("provider"), "qr": "mock-qr"}})
     elif m == "pendingCaptchas":
         send({"id": rid, "result": [{"id": "c1", "expiresAt": 9999999999}]})
     elif m == "listTasks":

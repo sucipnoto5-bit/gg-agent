@@ -2272,7 +2272,10 @@ class SidecarApp:
         absolute = None
         if paths is not None:
             if not isinstance(paths, list) or not paths:
-                raise _bad("invalid_paths", "paths 要么不给（全部中间文件），要么是非空列表")
+                raise _bad(
+                    "invalid_paths",
+                    "paths 要么不给（中间文件，源包默认不含），要么是非空列表（勾选才含源包）",
+                )
             absolute = []
             for p in paths:
                 resolved = self.zone_path(p, ("downloads", "extracted"), field="paths", kind="file")
@@ -2284,11 +2287,18 @@ class SidecarApp:
                 absolute.append(str(resolved))
         plan = self.reg.cleanup_plan(absolute)
         self._store_plan(self._cleanup_plans, plan["plan_id"], plan)
+        excluded = plan.get("excluded_source_archives", [])
         return {
             "plan_id": plan["plan_id"],
             "items": [{**i, "path": self.rel(i["path"])} for i in plan["items"]],
             "total_bytes": sum(i["size"] for i in plan["items"]),
-            "detail": "执行是移入隔离区（可复原），不是真删；游戏区和存档不在清理面内",
+            # 默认计划扣下的源包如实回报；想清必须显式勾选 paths 再生成计划。
+            "excluded_source_archives": [{**i, "path": self.rel(i["path"])} for i in excluded],
+            "excluded_source_archive_bytes": sum(i["size"] for i in excluded),
+            "detail": (
+                "执行是移入隔离区（可复原），不是真删；游戏区和存档不在清理面内；"
+                "源包默认不进计划，显式勾选才含"
+            ),
         }
 
     def cleanup_confirm(self, body: dict) -> dict:
