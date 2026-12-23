@@ -52,10 +52,44 @@ def test_start_qr_slow_provider_not_bound_by_default_timeout(monkeypatch):
     )
     try:
         r = c.start_qr("pan123")
-        assert r["qr"] == "mock-qr" and r["provider"] == "pan123"
+        assert r["id"] == "qr1" and r["image"].startswith("data:image/png;base64,")
         waiting = [e for e in events if e.get("event") == "qr_waiting"]
         assert waiting and "1–2 分钟" in waiting[0]["message"]
         assert waiting[0]["timeout_seconds"] == 5
+    finally:
+        c.close()
+
+
+def test_poll_qr_is_the_only_source_of_login_progress(monkeypatch):
+    """扫码进度只能问 pollQR。pendingCaptchas 是验证码挂起列表，二维码 id
+    不在里面——拿它当进度，第一次轮询就会误判「登录流程已了结」。"""
+    monkeypatch.setenv("GG_MOCK_QR_STATES", "waiting,scanned,confirmed")
+    c = PanEngineClient(MOCK)
+    try:
+        qr = c.start_qr("baidu")
+        assert qr["id"] not in [entry["id"] for entry in c.pending_captchas()]
+        assert c.poll_qr("baidu", qr["id"]) == {"state": "waiting"}
+        assert c.poll_qr("baidu", qr["id"]) == {"state": "scanned"}
+        done = c.poll_qr("baidu", qr["id"])
+        assert done["state"] == "confirmed" and done["account"]["loggedIn"] is True
+        assert c.poll_qr("baidu", qr["id"])["state"] == "confirmed"  # 用完停在最后一个
+        with pytest.raises(PanEngineError) as e:
+            c.poll_qr("baidu", "not-a-code")
+        assert e.value.code == "qr_not_found"
+    finally:
+        c.close()
+
+
+def test_poll_qr_expired_and_rejected_are_not_success(monkeypatch):
+    monkeypatch.setenv("GG_MOCK_QR_STATES", "expired,rejected")
+    c = PanEngineClient(MOCK)
+    try:
+        qr = c.start_qr("baidu")
+        expired = c.poll_qr("baidu", qr["id"])
+        assert expired == {"state": "expired"} and "account" not in expired
+        rejected = c.poll_qr("baidu", qr["id"])
+        assert rejected["state"] == "rejected" and rejected["message"] == "手机上取消了登录"
+        assert "account" not in rejected
     finally:
         c.close()
 
