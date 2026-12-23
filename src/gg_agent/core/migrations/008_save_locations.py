@@ -1,4 +1,4 @@
-"""迁移 007：存档多位置（issue #35 存档段）。
+"""迁移 008：存档多位置（issue #35 存档段）。
 
 installed_games.save_path 是单值，装不下 Ren'Py 双写（game/saves +
 %APPDATA%\\RenPy\\<save_dir>）、VirtualStore 影子份、Documents/AppData
@@ -9,7 +9,7 @@ source（scan/probe/manual 来源），旧 save_path 回填一行并继续保留
 
 import sqlite3
 
-VERSION = 7
+VERSION = 8
 
 
 def apply(conn: sqlite3.Connection) -> None:

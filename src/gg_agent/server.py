@@ -92,6 +92,8 @@ from gg_agent.m3_translator.find_cn import (
     parse_share_text,
     search_localization,
 )
+from gg_agent.m3_translator.luna_ws import LunaWsConsumer, detect_config_form
+from gg_agent.m3_translator.luna_ws import probe as luna_probe
 from gg_agent.m3_translator.patch_types import EditionKind, PatchAnnotation, annotate_from_text
 from gg_agent.m3_translator.realtime import build_luna_config, detect_engine
 from gg_agent.m3_translator.vndb import DEFAULT_BASE_URL, KanaClient
@@ -299,6 +301,7 @@ class SidecarApp:
             os.environ.get("GG_AGENT_VNDB_BASE_URL", "").strip() or DEFAULT_BASE_URL,
             cache_dir=workspace.root / ".cache" / "vndb",
         )
+        self._luna_ws: LunaWsConsumer | None = None
         self._watch_stop = threading.Event()
         self._watch_thread: threading.Thread | None = None
         self._reconcile_interrupted()
@@ -966,7 +969,9 @@ class SidecarApp:
                 },
                 "luna_translator": {
                     "configured": False,
-                    "detail": "引擎检测与配置预览可用；Luna 真配置/一键启动待 Windows 真机",
+                    "detail": "引擎检测、配置预览、WebSocket 原文消费端可用"
+                    "（/api/translate/luna-ws/*，mock 服务验过）；"
+                    "Luna 真配置/一键启动/真游戏原文待 Windows 真机",
                 },
                 "password_vault": self._vault_status(),
                 "localization_search": {
@@ -3309,6 +3314,50 @@ class SidecarApp:
         )
         return {"annotation": annotation.to_dict(), "compatibility": compat.to_dict()}
 
+    # -- 翻译：Luna WebSocket 原文消费端（issue #36） ---------------------
+    def _luna_port(self, body: dict) -> int:
+        port = body.get("port", 2333)
+        if not isinstance(port, int) or isinstance(port, bool) or not 0 < port < 65536:
+            raise _bad("invalid_port", "port 必须是 1-65535 的整数")
+        return port
+
+    def luna_ws_probe(self, body: dict) -> dict:
+        return luna_probe(self._luna_port(body))
+
+    def luna_ws_start(self, body: dict) -> dict:
+        port = self._luna_port(body)
+        if self._luna_ws is not None and self._luna_ws.port != port:
+            self._luna_ws.stop()
+            self._luna_ws = None
+        if self._luna_ws is None:
+            self._luna_ws = LunaWsConsumer(
+                port,
+                on_text=lambda text: publish_event("luna_origin", {"text": text}),
+            )
+        return self._luna_ws.start()
+
+    def luna_ws_stop(self) -> dict:
+        if self._luna_ws is None:
+            return {"running": False, "connected": False, "detail": "原文消费端本来就没在跑"}
+        return self._luna_ws.stop()
+
+    def luna_ws_status(self) -> dict:
+        if self._luna_ws is None:
+            return {
+                "running": False,
+                "connected": False,
+                "url": "ws://127.0.0.1:2333/api/ws/text/origin",
+                "detail": "原文消费端未启动；POST /api/translate/luna-ws/start 启动，"
+                "或先 probe 探测 Luna 网络服务是否开启",
+            }
+        return self._luna_ws.status()
+
+    def luna_config_form(self, body: dict) -> dict:
+        config = body.get("config")
+        if not isinstance(config, dict):
+            raise _bad("invalid_config", "config 必须是 Luna 配置对象（只读识别，不写回）")
+        return detect_config_form(config)
+
 
 def _search_not_configured():
     raise ApiError(
@@ -3613,6 +3662,20 @@ def make_server(
                     ("POST", "/api/uninstall/execute"): lambda: (200, app.uninstall_execute(body)),
                     ("POST", "/api/translate/parse-share"): lambda: (200, app.parse_share(body)),
                     ("POST", "/api/translate/engine"): lambda: (200, app.engine(body)),
+                    ("GET", "/api/translate/luna-ws/status"): lambda: (200, app.luna_ws_status()),
+                    ("POST", "/api/translate/luna-ws/probe"): lambda: (
+                        200,
+                        app.luna_ws_probe(body),
+                    ),
+                    ("POST", "/api/translate/luna-ws/start"): lambda: (
+                        200,
+                        app.luna_ws_start(body),
+                    ),
+                    ("POST", "/api/translate/luna-ws/stop"): lambda: (200, app.luna_ws_stop()),
+                    ("POST", "/api/translate/luna-config-form"): lambda: (
+                        200,
+                        app.luna_config_form(body),
+                    ),
                     ("POST", "/api/translate/search"): _search_not_configured,
                     ("POST", "/api/vndb/match"): lambda: (200, app.vndb_match(body)),
                     ("POST", "/api/translate/patch-check"): lambda: (
