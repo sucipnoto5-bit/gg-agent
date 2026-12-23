@@ -7,3 +7,4 @@ export { FourStepWriteTracker, type FourStepWriteTrackerProps } from "./FourStep
 export { SecretField, type SecretFieldProps } from "./SecretField";
 export { FriendlyEmptyState, type FriendlyEmptyStateProps } from "./FriendlyEmptyState";
 export { Skeleton, type SkeletonProps } from "./Skeleton";
+export { TranslateOverlay } from "./TranslateOverlay";
