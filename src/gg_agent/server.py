@@ -90,6 +90,7 @@ from gg_agent.m2_extractor.volumes import apply_volume_repair, plan_volume_repai
 from gg_agent.m3_translator.find_cn import parse_share_text, search_localization
 from gg_agent.m3_translator.realtime import build_luna_config, detect_engine
 from gg_agent.m5_library import meta as library_meta
+from gg_agent.m5_library import save_backup
 from gg_agent.m5_library.library import junk_candidates, scan_library, storage_report
 from gg_agent.m5_library.locale_launch import (
     build_launch_plan,
@@ -102,6 +103,7 @@ from gg_agent.m5_library.locale_launch import (
 )
 from gg_agent.m5_library.pe_inspect import PeError, inspect_pe
 from gg_agent.m5_library.prelaunch import prelaunch_check
+from gg_agent.m5_library.save_backup import SaveBackupError, SaveLocation
 from gg_agent.m5_library.uninstall import UninstallGate, build_uninstall_plan
 from gg_agent.parent_watch import ParentPidWatcher, config_from_env, watch_stdin_eof
 from gg_agent.workspaces import (
@@ -271,6 +273,7 @@ class SidecarApp:
         self._quarantine_purge_plans: dict[str, dict] = {}
         # token -> {kind, plan_id, plan_hash, expires_at}，一次性且过期
         self._quarantine_tokens: dict[str, dict] = {}
+        self._save_restore_plans: dict[str, dict] = {}
         self._quarantine_token_ttl = quarantine_token_ttl_seconds
         self._lock = threading.RLock()
         self._destructive = threading.Lock()
@@ -962,6 +965,11 @@ class SidecarApp:
                     "detail": "隔离区列表/恢复/过期清理 API 已接（计划→确认→执行，"
                     "purge 只清超过 30 天的条目）；存储页隔离区卡片待前端切片",
                 },
+                "save_backup": {
+                    "configured": True,
+                    "detail": "存档多位置探测/备份打包（zip+SHA256 清单）/三段式恢复 API 已接；"
+                    "VirtualStore 与 OneDrive 重定向真路径待 Windows 真机",
+                },
                 "watch_downloads": {
                     "configured": True,
                     "detail": "监控 downloads 区顶层：新包落稳后 SSE 提示，不自动解压；"
@@ -1166,6 +1174,7 @@ class SidecarApp:
                 "size_bytes": g["size_bytes"],
                 "executables": [self.rel(e) or e for e in g["executables"]],
                 "save_path": self.rel(g["save_path"]) if g["save_path"] else None,
+                "save_paths": [self.rel(p) or p for p in g.get("save_paths", [])],
             }
             for g in found
         ]
@@ -1176,12 +1185,16 @@ class SidecarApp:
                 "SELECT id,name,path,size_mb,save_path,version,maker,title,release_date,"
                 "tags,memo,cover_path FROM installed_games ORDER BY name"
             ).fetchall()
+            locations: dict[int, list[str]] = {}
+            for loc in conn.execute("SELECT game_id,path FROM save_locations ORDER BY game_id,id"):
+                locations.setdefault(loc["game_id"], []).append(loc["path"])
         return [
             {
                 "name": r["name"],
                 "path": self.rel(r["path"]) or r["path"],
                 "size_bytes": int((r["size_mb"] or 0) * 1e6),
                 "save_path": self.rel(r["save_path"]) if r["save_path"] else None,
+                "save_paths": [self.rel(p) or p for p in locations.get(r["id"], [])],
                 "version": r["version"],
                 "exists": Path(r["path"]).is_dir(),
                 **self._meta_dict(r),
@@ -1400,6 +1413,407 @@ class SidecarApp:
         tmp.write_bytes(data)
         os.replace(tmp, target)
         return f".covers/{game_id}.img"
+
+    # -- 存档多位置 / 备份 / 恢复（issue #35 存档段）----------------------
+    # 位置来源三类：scan（游戏目录内扫描登记）、probe（目录外探测：
+    # VirtualStore/Ren'Py 双写/Documents/AppData，命中全列）、manual
+    # （手选登记，吉里吉里 datapath 等可配置位置靠它）。备份打 zip 到
+    # backups/<游戏>/，清单带逐文件 SHA256；恢复走计划→确认→执行，
+    # 一次性 token 绑定计划哈希（同隔离区形状），执行前验包、恢复前
+    # 先把现状打一份 pre-restore 快照，旧目标整棵进隔离区不真删。
+    # manifest 里的 original_path 是不可信数据：默认只恢复到已登记/
+    # 探测到的位置，导入包要写别处必须在计划步显式 remap 并过校验。
+    def _save_locations_merged(self, conn, row) -> list[SaveLocation]:
+        registered = [
+            SaveLocation(Path(r["path"]), r["kind"], r["source"])
+            for r in conn.execute(
+                "SELECT path,kind,source FROM save_locations WHERE game_id=? ORDER BY id",
+                (row["id"],),
+            )
+        ]
+        known = {str(loc.path.resolve()).lower() for loc in registered}
+        merged = list(registered)
+        for loc in save_backup.discover_save_locations(row["path"], row["name"]):
+            if str(loc.path.resolve()).lower() not in known:
+                merged.append(loc)
+        return merged
+
+    def _save_location_dict(self, loc: SaveLocation) -> dict:
+        return {
+            "path": self.rel(loc.path) or str(loc.path),
+            "absolute_path": str(loc.path),
+            "kind": loc.kind,
+            "source": loc.source,
+            **save_backup.location_stats(loc.path),
+        }
+
+    def game_saves(self, raw_name: str) -> dict:
+        with db.connect(self.ws.db_path) as conn:
+            row = self._game_row(conn, raw_name)
+            locations = self._save_locations_merged(conn, row)
+        return {
+            "game": row["name"],
+            "locations": [self._save_location_dict(loc) for loc in locations],
+            "detail": "探测命中全列不擅自选一；目录外位置（Documents/AppData/"
+            "VirtualStore）真路径待 Windows 真机，探测不到可手选登记",
+        }
+
+    def _validate_external_save_path(self, value, *, must_exist: bool) -> Path:
+        """手选/remap 存档路径校验：四区相对或绝对路径，穿越一律拒。
+
+        存档天然在工作区外（AppData 等），所以这里不能只认四区相对；
+        但 ..、NUL、符号链接、区根/工作区根/backups 区/隔离区本身
+        仍拒绝，免得把备份区或整个工作区当存档位置恢复覆盖。
+        """
+        if not isinstance(value, str) or not value.strip() or "\x00" in value:
+            raise _bad("invalid_path", "path 必须是非空路径字符串")
+        raw = value.strip()
+        parts = [p for p in raw.replace("\\", "/").split("/") if p not in ("", ".")]
+        if ".." in parts:
+            raise _bad("path_outside_workspace", "path 含 .. 路径穿越，拒绝")
+        if parts and parts[0] in ZONES and not raw.startswith("/") and not _DRIVE.match(raw):
+            return self.zone_path(raw, ZONES, field="path", kind="dir" if must_exist else None)
+        candidate = Path(raw).expanduser()
+        if not candidate.is_absolute():
+            raise _bad(
+                "invalid_path",
+                "path 要么是四区相对路径，要么是绝对路径（存档在 AppData 等目录外位置时）",
+            )
+        if candidate.is_symlink():
+            raise _bad("path_outside_workspace", "path 本身是符号链接，拒绝")
+        resolved = candidate.resolve()
+        forbidden = [self.ws.root, *(self.ws.root / z for z in ZONES)]
+        if resolved in forbidden or resolved.parent == resolved:
+            raise _bad("invalid_path", "path 不能是工作区/区根/文件系统根目录本身")
+        if ".quarantine" in resolved.parts or resolved.is_relative_to(
+            (self.ws.root / "backups").resolve()
+        ):
+            raise _bad("invalid_path", "path 不能在隔离区或 backups 区内")
+        if must_exist and not resolved.is_dir():
+            raise ApiError(404, "not_found", f"存档目录不存在：{raw}")
+        if resolved.exists() and not resolved.is_dir():
+            raise _bad("invalid_path", f"path 已存在且不是目录：{raw}")
+        return resolved
+
+    def add_save_location(self, raw_name: str, body: dict) -> dict:
+        path = self._validate_external_save_path(body.get("path"), must_exist=True)
+        with db.connect(self.ws.db_path) as conn:
+            row = self._game_row(conn, raw_name)
+            conn.execute(
+                "INSERT OR IGNORE INTO save_locations(game_id,path,kind,source) VALUES (?,?,?,?)",
+                (row["id"], str(path), "manual", "manual"),
+            )
+            conn.execute(
+                "UPDATE installed_games SET save_path=COALESCE(save_path,?) WHERE id=?",
+                (str(path), row["id"]),
+            )
+            conn.commit()
+            db.log_op(
+                conn,
+                "m5",
+                "save_location_add",
+                target=row["name"],
+                status="success",
+                detail=str(path),
+            )
+        publish_event("library", {"stage": "save_location_added", "game": row["name"]})
+        return self.game_saves(raw_name)
+
+    def _save_backup_dir(self, game_name: str) -> Path:
+        return self.ws.root / "backups" / game_name
+
+    def create_save_backup(self, raw_name: str, body: dict) -> dict:
+        label = body.get("label")
+        if label is not None and not isinstance(label, str):
+            raise _bad("invalid_label", "label 必须是字符串")
+        with db.connect(self.ws.db_path) as conn:
+            row = self._game_row(conn, raw_name)
+            locations = self._save_locations_merged(conn, row)
+            # 探测到的位置顺手登记：之后恢复默认目标才有据可依，
+            # 位置消失时记录保留并标 exists=false，不静默丢。
+            for loc in locations:
+                conn.execute(
+                    "INSERT OR IGNORE INTO save_locations(game_id,path,kind,source) "
+                    "VALUES (?,?,?,?)",
+                    (row["id"], str(loc.path), loc.kind, loc.source),
+                )
+            conn.commit()
+        try:
+            result = save_backup.create_backup_archive(
+                row["name"],
+                row["version"],
+                locations,
+                self._save_backup_dir(row["name"]),
+                label=label,
+            )
+        except SaveBackupError as e:
+            raise _bad(e.code, e.message) from e
+        manifest = result["manifest"]
+        with db.connect(self.ws.db_path) as conn:
+            db.log_op(
+                conn,
+                "m5",
+                "save_backup",
+                target=row["name"],
+                backup_path=self.rel(result["archive"]),
+                status="success",
+                detail=json.dumps(
+                    {
+                        "files": manifest["total_files"],
+                        "bytes": manifest["total_bytes"],
+                        "locations": len(manifest["locations"]),
+                    }
+                ),
+            )
+        publish_event("library", {"stage": "save_backup_created", "game": row["name"]})
+        return {
+            "game": row["name"],
+            "backup": self.rel(result["archive"]),
+            "created_at": manifest["created_at"],
+            "version": manifest["version"],
+            "label": manifest["label"],
+            "total_files": manifest["total_files"],
+            "total_bytes": manifest["total_bytes"],
+            "locations": [
+                {
+                    "index": loc["index"],
+                    "kind": loc["kind"],
+                    "source": loc["source"],
+                    "path": self.rel(loc["original_path"]) or loc["original_path"],
+                    "file_count": len(loc["files"]),
+                }
+                for loc in manifest["locations"]
+            ],
+            "skipped_missing": result["skipped"],
+            "detail": "备份包是 zip（manifest.json 带逐文件 SHA256），拷走即导出；"
+            "恢复走 restore/plan→confirm→restore 三步",
+        }
+
+    def list_save_backups(self, raw_name: str) -> dict:
+        with db.connect(self.ws.db_path) as conn:
+            row = self._game_row(conn, raw_name)
+        backups = []
+        folder = self._save_backup_dir(row["name"])
+        if folder.is_dir() and not folder.is_symlink():
+            for archive in sorted(folder.glob("*.zip"), reverse=True):
+                entry = {"backup": self.rel(archive), "size_bytes": archive.stat().st_size}
+                try:
+                    manifest = save_backup.read_manifest(archive)
+                except SaveBackupError as e:
+                    entry.update({"valid": False, "error": e.message})
+                else:
+                    entry.update(
+                        {
+                            "valid": True,
+                            "created_at": manifest.get("created_at"),
+                            "version": manifest.get("version"),
+                            "label": manifest.get("label"),
+                            "total_files": manifest["total_files"],
+                            "total_bytes": manifest["total_bytes"],
+                            "locations": len(manifest["locations"]),
+                        }
+                    )
+                backups.append(entry)
+        return {"game": row["name"], "backups": backups}
+
+    def save_restore_plan(self, raw_name: str, body: dict) -> dict:
+        archive = self.zone_path(body.get("backup"), ("backups",), field="backup", kind="file")
+        try:
+            manifest = save_backup.verify_archive(archive)
+        except SaveBackupError as e:
+            status = 409 if e.code == "backup_hash_mismatch" else 422
+            raise ApiError(status, e.code, e.message) from e
+        remap = body.get("targets") or {}
+        if not isinstance(remap, dict):
+            raise _bad("invalid_targets", "targets 必须是 {位置序号: 路径} 对象")
+        with db.connect(self.ws.db_path) as conn:
+            row = self._game_row(conn, raw_name)
+            known = {
+                str(loc.path.resolve()).lower(): loc.path
+                for loc in self._save_locations_merged(conn, row)
+            }
+        targets: dict[int, Path] = {}
+        items = []
+        for loc in manifest["locations"]:
+            index = loc["index"]
+            raw_target = remap.get(str(index), remap.get(index))
+            if raw_target is not None:
+                target = self._validate_external_save_path(raw_target, must_exist=False)
+            else:
+                target = known.get(str(Path(loc["original_path"]).resolve()).lower())
+                if target is None:
+                    raise _bad(
+                        "save_target_unregistered",
+                        f"备份位置 {index} 的原路径 {loc['original_path']} 不是这款游戏"
+                        "已登记/探测到的存档位置；导入包请在 targets 里显式指定恢复到哪，"
+                        "不按清单里的路径直接写",
+                        {"index": index, "original_path": loc["original_path"]},
+                    )
+            targets[index] = target
+            items.append(
+                {
+                    "index": index,
+                    "kind": loc.get("kind"),
+                    "from": self.rel(loc["original_path"]) or loc["original_path"],
+                    "to": self.rel(target) or str(target),
+                    "file_count": len(loc["files"]),
+                    "current": save_backup.location_stats(target),
+                }
+            )
+        canonical = json.dumps(
+            {
+                "game": row["name"],
+                "backup": self.rel(archive),
+                "manifest_sha256": hashlib.sha256(
+                    json.dumps(manifest, sort_keys=True, ensure_ascii=False).encode()
+                ).hexdigest(),
+                "targets": {str(k): str(v) for k, v in sorted(targets.items())},
+            },
+            sort_keys=True,
+            ensure_ascii=False,
+        )
+        plan = {
+            "plan_id": uuid.uuid4().hex,
+            "kind": "save_restore",
+            "game": row["name"],
+            "archive": archive,
+            "targets": targets,
+            "plan_hash": hashlib.sha256(canonical.encode()).hexdigest(),
+        }
+        self._store_plan(self._save_restore_plans, plan["plan_id"], plan)
+        return {
+            "plan_id": plan["plan_id"],
+            "game": row["name"],
+            "backup": self.rel(archive),
+            "backup_created_at": manifest.get("created_at"),
+            "backup_version": manifest.get("version"),
+            "items": items,
+            "total_files": manifest["total_files"],
+            "detail": "执行前会再验一遍哈希、先把现状打 pre-restore 快照、"
+            "旧目标整棵移入隔离区（可复原）再写入；确认 token 一次性",
+        }
+
+    def save_restore_confirm(self, body: dict) -> dict:
+        entry = self._get_plan(self._save_restore_plans, body.get("plan_id"), "存档恢复")
+        self._require_confirmed(body, entry)
+        token = secrets.token_urlsafe(24)
+        expires_at = time.time() + self._quarantine_token_ttl
+        with self._lock:
+            now = time.time()
+            for key in [k for k, v in self._quarantine_tokens.items() if v["expires_at"] < now]:
+                self._quarantine_tokens.pop(key, None)
+            self._quarantine_tokens[token] = {
+                "kind": "save_restore",
+                "plan_id": entry["plan"]["plan_id"],
+                "plan_hash": entry["plan"]["plan_hash"],
+                "expires_at": expires_at,
+            }
+        return {
+            "plan_id": entry["plan"]["plan_id"],
+            "confirmation_token": token,
+            "expires_at": expires_at,
+            "detail": "token 一次性、绑定这份计划，过期或执行过一次后作废",
+        }
+
+    def save_restore_execute(self, body: dict) -> dict:
+        entry = self._get_plan(self._save_restore_plans, body.get("plan_id"), "存档恢复")
+        if entry["executed"]:
+            raise ApiError(409, "plan_already_executed", "这份计划已经执行过了，确认不能重放")
+        plan = entry["plan"]
+        op = uuid.uuid4().hex[:12]
+        with self._destructive:
+            if entry["executed"]:
+                raise ApiError(409, "plan_already_executed", "这份计划已经执行过了，确认不能重放")
+            self._consume_quarantine_token(body, plan, "save_restore")
+            entry["executed"] = True  # 单次尝试：失败也重新计划+确认
+            with db.connect(self.ws.db_path) as conn:
+                db.log_op(
+                    conn,
+                    "m5",
+                    "save_restore",
+                    target=plan["game"],
+                    backup_path=self.rel(plan["archive"]),
+                    status="started",
+                    detail=json.dumps({"plan_id": plan["plan_id"]}),
+                    operation_id=op,
+                )
+            try:
+                # 恢复前快照现状（有文件才打）；快照失败就不动目标。
+                current = [
+                    SaveLocation(path, "manual", "manual")
+                    for path in plan["targets"].values()
+                    if save_backup.location_stats(path)["file_count"] > 0
+                ]
+                snapshot = None
+                if current:
+                    snapshot = save_backup.create_backup_archive(
+                        plan["game"],
+                        None,
+                        current,
+                        self._save_backup_dir(plan["game"]),
+                        label="pre-restore",
+                    )["archive"]
+                result = save_backup.restore_archive(
+                    plan["archive"], plan["targets"], self.ws.root / ".quarantine"
+                )
+            except SaveBackupError as e:
+                status = 409 if e.code == "backup_hash_mismatch" else 422
+                with db.connect(self.ws.db_path) as conn:
+                    db.log_op(
+                        conn,
+                        "m5",
+                        "save_restore",
+                        target=plan["game"],
+                        status="failed",
+                        detail=json.dumps({"plan_id": plan["plan_id"], "error": e.message}),
+                        operation_id=op,
+                    )
+                raise ApiError(status, e.code, e.message) from e
+            except OSError as e:
+                with db.connect(self.ws.db_path) as conn:
+                    db.log_op(
+                        conn,
+                        "m5",
+                        "save_restore",
+                        target=plan["game"],
+                        status="failed",
+                        detail=json.dumps({"plan_id": plan["plan_id"], "error": str(e)}),
+                        operation_id=op,
+                    )
+                raise ApiError(500, "save_restore_failed", f"存档恢复失败：{e}") from e
+            with db.connect(self.ws.db_path) as conn:
+                db.log_op(
+                    conn,
+                    "m5",
+                    "save_restore",
+                    target=plan["game"],
+                    backup_path=self.rel(plan["archive"]),
+                    status="success",
+                    detail=json.dumps(
+                        {
+                            "plan_id": plan["plan_id"],
+                            "pre_restore_snapshot": self.rel(snapshot) if snapshot else None,
+                            "quarantined_previous": [
+                                self.rel(p) or p for p in result["quarantined_previous"]
+                            ],
+                        },
+                        ensure_ascii=False,
+                    ),
+                    operation_id=op,
+                )
+        publish_event("library", {"stage": "save_restored", "game": plan["game"]})
+        return {
+            "game": plan["game"],
+            "restored": [
+                {"index": r["index"], "to": self.rel(r["target"]) or r["target"]}
+                for r in result["restored"]
+            ],
+            "pre_restore_snapshot": self.rel(snapshot) if snapshot else None,
+            "quarantined_previous": [self.rel(p) or p for p in result["quarantined_previous"]],
+            "operation_id": op,
+            "detail": "恢复完成且逐文件哈希复验通过；恢复前现状在 pre-restore 快照里，"
+            "旧目录整棵在隔离区",
+        }
 
     def storage(self) -> dict:
         return storage_report(self.ws.root)
@@ -3008,6 +3422,29 @@ def make_server(
                     )
                 body = self._body() if method in ("POST", "PATCH") else {}
                 job_match = re.fullmatch(r"/api/jobs/([0-9a-f]+)(?:/(cancel|retry))?", path)
+                saves_match = re.fullmatch(
+                    r"/api/library/games/(.+)/saves"
+                    r"(?:/(locations|backup|backups|restore(?:/(plan|confirm))?))?",
+                    path,
+                )
+                if saves_match:
+                    game_name = urllib.parse.unquote(saves_match.group(1))
+                    action, sub = saves_match.group(2), saves_match.group(3)
+                    if action is None and method == "GET":
+                        return self._send(200, app.game_saves(game_name))
+                    if action == "locations" and method == "POST":
+                        return self._send(200, app.add_save_location(game_name, body))
+                    if action == "backup" and method == "POST":
+                        return self._send(201, app.create_save_backup(game_name, body))
+                    if action == "backups" and method == "GET":
+                        return self._send(200, app.list_save_backups(game_name))
+                    if action == "restore/plan" and sub == "plan" and method == "POST":
+                        return self._send(200, app.save_restore_plan(game_name, body))
+                    if action == "restore/confirm" and sub == "confirm" and method == "POST":
+                        return self._send(200, app.save_restore_confirm(body))
+                    if action == "restore" and sub is None and method == "POST":
+                        return self._send(200, app.save_restore_execute(body))
+                    raise ApiError(405, "method_not_allowed", f"{path} 不支持 {method}")
                 meta_match = re.fullmatch(r"/api/library/games/(.+)/meta", path)
                 if meta_match:
                     # <name> 是单个目录名（URL 编码）；解码后含分隔符等

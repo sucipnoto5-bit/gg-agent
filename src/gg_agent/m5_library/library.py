@@ -93,6 +93,17 @@ def scan_library(conn: sqlite3.Connection, games_dir: str | Path) -> list[dict]:
             "save_path=COALESCE(excluded.save_path, installed_games.save_path)",
             (d.name, str(d), size / 1e6, str(saves[0]) if saves else None),
         )
+        # 多位置登记（迁移 007）：目录内全部存档目录进 save_locations，
+        # 不再只留第一个。只增不删——手选/探测登记的位置重扫不能清掉，
+        # 消失的位置由 exists 标记呈现，不静默丢记录。
+        row = conn.execute("SELECT id FROM installed_games WHERE path=?", (str(d),)).fetchone()
+        if row is not None:
+            for save_dir in saves:
+                conn.execute(
+                    "INSERT OR IGNORE INTO save_locations(game_id,path,kind,source) "
+                    "VALUES (?,?,?,?)",
+                    (row[0], str(save_dir), "in_game", "scan"),
+                )
         out.append(
             {
                 "name": d.name,
@@ -100,6 +111,7 @@ def scan_library(conn: sqlite3.Connection, games_dir: str | Path) -> list[dict]:
                 "size_bytes": size,
                 "executables": [str(e) for e in exes],
                 "save_path": str(saves[0]) if saves else None,
+                "save_paths": [str(s) for s in saves],
             }
         )
     conn.commit()

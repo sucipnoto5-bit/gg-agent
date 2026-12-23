@@ -29,7 +29,9 @@ Windows PowerShell 里环境变量要分开设：`$env:GG_AGENT_PORT="8765"` 这
   不是防 token 持有者本人。token 不进 URL 查询串，SSE 也是用 fetch 流带头订阅，
   没用带不了自定义头的 EventSource。
 - 路径参数一律四区相对路径（`downloads/包.7z`、`games/游戏名`）。绝对路径、盘符、
-  `..`、不在允许区、任一层是符号链接，全部在进服务层之前 422。服务层
+  `..`、不在允许区、任一层是符号链接，全部在进服务层之前 422。例外是存档
+  手选/remap 路径：存档天然在 AppData 等工作区外，允许绝对路径，但 `..`、
+  符号链接、工作区/区根/backups 区/隔离区仍拒绝。服务层
   （`agent.tools` / `m5_library.uninstall`）自己还有一层核查，删除面不靠单层把关。
 - 清理和卸载是计划 → 确认 → 执行。计划存在服务端（30 分钟过期），GUI 只能拿
   `plan_id`，改不了计划本体；确认 token 本地生成、一次性、绑定计划哈希，
@@ -82,6 +84,10 @@ Windows PowerShell 里环境变量要分开设：`$env:GG_AGENT_PORT="8765"` 这
 | `GET /api/quarantine` | 隔离区条目：原路径/原因/时间/大小/所在区、是否过期、能否恢复；孤儿 `.meta` 只报计数 |
 | `POST /api/quarantine/restore/plan|confirm` + `POST /api/quarantine/restore` | 恢复一条：计划→确认→执行，原处已有文件 409 拒绝覆盖（`SafetyError` 原样返回） |
 | `POST /api/quarantine/purge/plan|confirm` + `POST /api/quarantine/purge` | 真删过期条目（可勾选子集）：二次确认+一次性 token+`op_log`，未过期不删 |
+| `GET /api/library/games/<name>/saves` | 存档多位置：登记（scan/manual）+ 目录外探测（VirtualStore/Ren'Py 双写/Documents 含 OneDrive 候选/AppData/LocalLow，命中全列），每处 kind/source/exists/文件数/字节 |
+| `POST /api/library/games/<name>/saves/locations` | 手选登记存档位置（`{path}` 四区相对或绝对路径，穿越/链接/区根拒绝） |
+| `POST /api/library/games/<name>/saves/backup` · `GET .../saves/backups` | 多位置全收打 zip 到 `backups/<游戏>/`（manifest.json 带版本/时间/每位置来源/逐文件 SHA256，拷走即导出）；列表标每包是否有效 |
+| `POST /api/library/games/<name>/saves/restore/plan|confirm` + `POST .../saves/restore` | 三段式恢复：计划步验包哈希、默认只恢复到已登记/探测位置（导入包须 `targets` 显式 remap，不按 manifest 路径直写）；一次性 token 绑定计划哈希；执行前再验哈希、先打 pre-restore 快照、旧目标整棵进隔离区、写后逐文件复验。哈希不符 409、包内穿越 422 |
 | `POST /api/translate/parse-share` | 路线A 文案解析 + 候选质量排序 |
 | `POST /api/translate/engine` | 引擎检测 + Luna 配置预览 |
 | `POST /api/translate/search` | 501：在线搜汉化还没有资源站源 |
