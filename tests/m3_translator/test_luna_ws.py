@@ -243,3 +243,13 @@ def test_invalid_port_rejected():
         LunaWsConsumer(0)
     with pytest.raises(ValueError):
         probe(99999)
+
+
+def test_status_hook_waiting_from_connected_at_not_started_at():
+    # Luna 晚开：消费者启动很久后才连上，刚连上不该立刻报 hook_silent
+    c = LunaWsConsumer(2333)
+    now = time.monotonic()
+    c._started_at = now - 3600
+    c._connected_at = now
+    c._connected = True
+    assert c.status()["hook"]["state"] == "waiting"

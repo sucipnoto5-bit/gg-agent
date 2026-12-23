@@ -141,3 +141,10 @@ def test_search_localization_annotation_priority_and_sort():
     assert out[-1].patch_type is PatchType.MACHINE
     d = out[0].to_dict()
     assert d["annotation"]["patch_type_label"] == "人工汉化"
+
+
+def test_edition_parse_recognizes_detect_vocabulary():
+    # detect_editions/infer 认的词，parse 也要认，别静默吃成 unknown
+    assert EditionKind.parse("DMM版") is EditionKind.DOWNLOAD
+    assert EditionKind.parse("通常版") is EditionKind.PACKAGE
+    assert EditionKind.parse("限定版") is EditionKind.PACKAGE
