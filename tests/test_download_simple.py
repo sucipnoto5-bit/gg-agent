@@ -53,3 +53,33 @@ def test_qr_rejects_non_qr_provider(tmp_path):
     with pytest.raises(ApiError) as e:
         app.qr_start("mega")
     assert e.value.code == "provider_not_qr"
+
+
+def test_telegram_provider_and_detect(tmp_path):
+    rows = {p["id"]: p for p in pan_providers(False, False)}
+    assert rows["telegram"]["ready"] is True and "公开频道" in rows["telegram"]["note"]
+    app = _app(tmp_path)
+    found = app.detect_links("看这个 https://t.me/somegamechan/123 好东西")
+    assert found["telegram"]["kind"] == "public" and not found["direct"]
+    found = app.detect_links("https://t.me/c/123456/78")
+    assert found["telegram"]["kind"] == "private"
+
+
+def test_telegram_private_honest_error(tmp_path):
+    app = _app(tmp_path)
+    with pytest.raises(ApiError) as e:
+        app.download_job({"text": "https://t.me/+AbCdEfGh"})
+    assert e.value.code == "telegram_login_required"
+
+
+def test_telegram_embed_parse():
+    from gg_agent.m1_downloader.telegram import parse_embed_html, parse_telegram_link
+
+    page = (
+        '<a class="tgme_widget_message_document_wrap" '
+        'href="https://cdn.example/f.zip">x</a>'
+        '<div class="tgme_widget_message_document_title">game.zip</div>'
+    )
+    assert parse_embed_html(page) == {"url": "https://cdn.example/f.zip", "name": "game.zip"}
+    assert parse_embed_html("<p>只有文字</p>") is None
+    assert parse_telegram_link("https://t.me/s/chan_name/9").kind == "public"

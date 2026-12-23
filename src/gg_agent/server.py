@@ -2437,10 +2437,22 @@ class SidecarApp:
 
     # -- 下载 ---------------------------------------------------------------
     def detect_links(self, text: str) -> dict:
+        from gg_agent.m1_downloader.telegram import parse_telegram_link
+
         pan_urls, pwd = parse_share_text(text)
-        direct = [u.rstrip(".，。、") for u in _URL.findall(text) if not _PAN_HOST.search(u)]
+        tg = parse_telegram_link(text)
+        direct = [
+            u.rstrip(".，。、")
+            for u in _URL.findall(text)
+            if not _PAN_HOST.search(u) and not re.search(r"(t\.me|telegram\.me)/", u, re.I)
+        ]
         return {
             "pan": [{"url": u, "pwd": pwd} for u in pan_urls],
+            "telegram": (
+                {"url": tg.url, "kind": tg.kind, "channel": tg.channel, "message_id": tg.message_id}
+                if tg
+                else None
+            ),
             "direct": direct,
             "magnet": _MAGNET.findall(text),
             "pan_engine_configured": bool(self._pan_cmd),
@@ -2537,6 +2549,8 @@ class SidecarApp:
         if expected and not re.fullmatch(r"[0-9a-fA-F]{64}", str(expected)):
             raise _bad("invalid_sha256", "expected_sha256 必须是 64 位十六进制")
         found = self.detect_links(text)
+        if found.get("telegram"):
+            return self._telegram_job(text, retry_of=retry_of)
         if found.get("magnet"):
             return self._magnet_job(found["magnet"][0], retry_of=retry_of)
         if found["pan"] and not found["direct"]:
@@ -2674,6 +2688,26 @@ class SidecarApp:
 
         self._run_job(job, work, on_cancel=lambda: {"message": "磁力任务已取消"})
         return job
+
+    def _telegram_job(self, text: str, retry_of: str | None = None) -> dict:
+        """Telegram 渠道：公开频道免登录解析直链下载；私有明说需凭证。"""
+        from gg_agent.m1_downloader.telegram import parse_telegram_link, resolve_public
+
+        link = parse_telegram_link(text)
+        if link is None:
+            raise _bad("no_link_found", "没识别到 Telegram 链接")
+        if link.kind != "public":
+            raise ApiError(
+                501,
+                "telegram_login_required",
+                "私有频道/邀请链接需要先登录 Telegram 账号获取凭证，当前渠道待接。"
+                "公开频道贴 t.me/<频道>/<消息号> 可免登录直接下。",
+            )
+        try:
+            found = resolve_public(link)
+        except RuntimeError as e:
+            raise ApiError(502, "telegram_resolve_failed", str(e)) from e
+        return self.download_job({"text": found["url"]}, retry_of=retry_of)
 
     def _pan_job(self, text: str, retry_of: str | None = None) -> dict:
         # 分享文案含提取码，不落库（红线7）：params 只记路线，

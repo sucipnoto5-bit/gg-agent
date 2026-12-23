@@ -19,3 +19,4 @@
 | dropbox.png | Dropbox | cfl.dropboxstatic.com（Dropbox 官方静态域） |
 | mega.png | Mega | mega.nz/favicon.ico |
 | pikpak.png | PikPak | mypikpak.com/favicon.ico |
+| telegram.png | Telegram | telegram.org/favicon.ico（官方站图标） |

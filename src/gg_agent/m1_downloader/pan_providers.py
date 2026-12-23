@@ -25,6 +25,7 @@ PAN_PROVIDERS: list[dict] = [
     {"id": "dropbox", "name": "Dropbox", "login": "openlist", "driver": "Dropbox"},
     {"id": "mega", "name": "Mega", "login": "none", "driver": "Mega"},
     {"id": "pikpak", "name": "PikPak", "login": "pending", "driver": "PikPak"},
+    {"id": "telegram", "name": "Telegram", "login": "telegram", "driver": "Telegram"},
 ]
 
 QR_PROVIDERS = {p["id"] for p in PAN_PROVIDERS if p["login"] == "qr"}
@@ -39,6 +40,8 @@ def pan_providers(openlist_configured: bool, pan_engine_configured: bool) -> lis
         elif p["login"] == "openlist":
             ready = openlist_configured
             note = "" if openlist_configured else "经 OpenList 中转接入，尚未配置"
+        elif p["login"] == "telegram":
+            ready, note = True, "公开频道免登录贴 t.me 链接直接下；私有频道需登录凭证，待接"
         elif p["login"] == "none":
             ready, note = True, "免登录，贴分享链接直接下载"
         else:
