@@ -327,8 +327,52 @@ type ExtractProgress = { job_id: string; archive: string; depth: number } & (
   | { stage: "layer_done"; files: number; backend: string; format: string }
 );
 
+/** ACP Agent 内核（issue #56）：可插拔 codex/claude/gemini，无内核降级本地指令。 */
+export type AgentKernel = {
+  id: string;
+  title: string;
+  command: string[];
+  available: boolean;
+  path: string | null;
+  install_hint: string;
+};
+export type AgentKernels = {
+  kernels: AgentKernel[];
+  available: boolean;
+  fallback: string | null;
+};
+export type AgentPermission = {
+  request_id: string;
+  session_id: string;
+  tool_call: { title?: string; [key: string]: unknown };
+  options: { optionId: string; name?: string; kind?: string }[];
+};
+export type AgentSessionEvent = {
+  seq: number;
+  kind: string;
+  data: Record<string, unknown>;
+  ts: number;
+};
+export type AgentSession = {
+  id: string;
+  kernel_id: string;
+  kernel_title: string;
+  status: "starting" | "idle" | "running" | "failed" | "closed";
+  error: string | null;
+  seq: number;
+  events: AgentSessionEvent[];
+  pending_permissions: AgentPermission[];
+};
+export type AgentStreamData = {
+  session_id: string;
+  seq: number;
+  event_kind: string;
+  data: Record<string, unknown>;
+};
+
 /** GET /events 的 data 帧；注释与心跳不属于事件。 */
 export type SidecarEvent = { ts: number } & (
+  | { kind: "agent"; data: AgentStreamData }
   | { kind: "job"; data: Job }
   | { kind: "extract"; data: ExtractProgress }
   | { kind: "pan"; data: Record<string, unknown> }
@@ -386,6 +430,16 @@ export interface ApiEndpoints {
   revealPassword: Endpoint<{ id: number }, { id: number; password: string }>;
   deletePassword: Endpoint<{ id: number }, { deleted: number; keyring_cleared: boolean; detail: string }>;
   checkPasswords: Endpoint<void, { total: number; readable: number; unreadable_ids: number[] }>;
+  agentKernels: Endpoint<void, AgentKernels>;
+  agentSessionCreate: Endpoint<{ kernel_id?: string }, { session: AgentSession }>;
+  agentSession: Endpoint<{ id: string; after_seq?: number }, { session: AgentSession }>;
+  agentPrompt: Endpoint<{ id: string; text: string }, { session: AgentSession }>;
+  agentPermission: Endpoint<
+    { id: string; request_id: string; option_id: string | null },
+    { session: AgentSession }
+  >;
+  agentCancel: Endpoint<{ id: string }, { session: AgentSession }>;
+  agentClose: Endpoint<{ id: string }, { session: AgentSession }>;
 }
 
 export type ApiRequest<K extends keyof ApiEndpoints> = ApiEndpoints[K]["request"];

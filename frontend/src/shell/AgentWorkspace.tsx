@@ -3,9 +3,11 @@ import {
   Activity, ArrowUp, Check, ChevronRight, FileArchive, History, Library,
   MessageSquarePlus, PanelTopOpen, Sparkles, Stethoscope, X,
 } from "lucide-react";
-import { api } from "../api";
+import { api, subscribeEvents } from "../api";
 import { PrelaunchReportView, TaskStatusBadge } from "../components";
-import type { Game, Job, PrelaunchReport } from "../types/api";
+import type {
+  AgentKernels, AgentPermission, Game, Job, PrelaunchReport,
+} from "../types/api";
 import { taskDetail, taskDisplay, type Page } from "./model";
 import { Tasks } from "./Panels";
 import {
@@ -23,6 +25,7 @@ type Answer = {
   job?: Job;
   tasks?: boolean;
   page?: Page;
+  permissions?: AgentPermission[];
 };
 type Turn = { prompt: string; answer: Answer };
 
@@ -78,15 +81,28 @@ async function answerLocal(text: string, previous?: Answer): Promise<Answer> {
   return { text: "当前使用本地指令，还不能自由对话。可以让我找压缩包、查看游戏库、做启动前体检或查询任务。" };
 }
 
-// 工作流状态留在当前窗口；不用 localStorage 保存对话、文件路径或分享文案。
+// ACP 内核（issue #56）：有内核走真会话（流式+权限卡片），
+// 没内核明说并降级本地指令。对话只留当前窗口，不落 localStorage。
 export function useAgentSession() {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [draft, setDraft] = useState("");
   const [share, setShare] = useState("");
   const [busy, setBusy] = useState(false);
+  const [kernels, setKernels] = useState<AgentKernels | null>(null);
   const pending = useRef(false);
   const generation = useRef(0);
+  const sessionId = useRef<string | null>(null);
+  const lastSeq = useRef(0);
   const last = turns[turns.length - 1]?.answer;
+
+  useEffect(() => {
+    let active = true;
+    api.agentKernels().then(k => { if (active) setKernels(k); }).catch(() => {
+      if (active) setKernels({ kernels: [], available: false, fallback: "侧车未连接，当前使用本地指令。" });
+    });
+    return () => { active = false; };
+  }, []);
+
   function clear() {
     generation.current++;
     pending.current = false;
@@ -94,6 +110,10 @@ export function useAgentSession() {
     setTurns([]);
     setDraft("");
     setShare("");
+    const sid = sessionId.current;
+    sessionId.current = null;
+    lastSeq.current = 0;
+    if (sid) void api.agentClose(sid).catch(() => undefined);
   }
   async function run(prompt: string, action: () => Promise<Answer>, source = "") {
     if (pending.current) return;
@@ -111,14 +131,87 @@ export function useAgentSession() {
     setBusy(false);
     setTurns(old => [...old.slice(0, -1), { prompt, answer }]);
   }
+
+  // ACP 一轮：建会话（复用）→ 发 prompt → SSE 流式拼文本/收权限卡片，
+  // turn_done/turn_failed 收尾；SSE 断了靠轮询 session 事件补齐。
+  async function runAcp(text: string): Promise<Answer> {
+    if (!sessionId.current) {
+      const created = await api.agentSessionCreate();
+      sessionId.current = created.session.id;
+      lastSeq.current = created.session.seq;
+    }
+    const sid = sessionId.current;
+    let answerText = "";
+    let permissions: AgentPermission[] = [];
+    const applyEvent = (kind: string, data: Record<string, unknown>) => {
+      if (kind === "update") {
+        const update = data.update as { sessionUpdate?: string; content?: { text?: string } } | undefined;
+        if (update?.sessionUpdate === "agent_message_chunk" && update.content?.text) {
+          answerText += update.content.text;
+        }
+      } else if (kind === "permission_request") {
+        permissions = [...permissions, data as unknown as AgentPermission];
+      } else if (kind === "permission_resolved") {
+        permissions = permissions.filter(p => p.request_id !== data.request_id);
+      }
+      setTurns(old => [...old.slice(0, -1), {
+        ...old[old.length - 1],
+        answer: { text: answerText || "Agent 正在工作…", permissions },
+      }]);
+    };
+    const finished = new Promise<void>((resolve) => {
+      const stop = subscribeEvents(evt => {
+        if (evt.kind !== "agent" || evt.data.session_id !== sid) return;
+        if (evt.data.seq <= lastSeq.current) return;
+        lastSeq.current = evt.data.seq;
+        applyEvent(evt.data.event_kind, evt.data.data);
+        if (evt.data.event_kind === "turn_done" || evt.data.event_kind === "turn_failed") {
+          stop(); resolve();
+        }
+      }, () => undefined);
+      // 兜底轮询：SSE 不通时按 seq 补事件，状态 idle 即收尾
+      const timer = setInterval(() => {
+        void api.agentSession(sid, lastSeq.current).then(({ session }) => {
+          for (const e of session.events) {
+            if (e.seq > lastSeq.current) { lastSeq.current = e.seq; applyEvent(e.kind, e.data); }
+          }
+          permissions = session.pending_permissions;
+          if (session.status !== "running") { clearInterval(timer); stop(); resolve(); }
+        }).catch(() => undefined);
+      }, 1500);
+    });
+    await api.agentPrompt(sid, text);
+    await finished;
+    return { text: answerText || "Agent 已完成，但没有返回文本。", permissions };
+  }
+
   function send(value: string) {
     const text = value.trim();
     if (!text || pending.current) return;
     const safe = /https?:|密码|提取码|密钥|token|password|secret|[a-z]+:\/\//i.test(text) ? "已隐藏输入内容" : text;
-    void run(safe, () => answerLocal(text, last), intentOf(text) === "link" ? text : "");
+    if (kernels?.available) {
+      void run(safe, () => runAcp(text));
+    } else {
+      void run(safe, () => answerLocal(text, last), intentOf(text) === "link" ? text : "");
+    }
   }
   function cancel() {
+    const sid = sessionId.current;
+    if (sid && busy) { void api.agentCancel(sid).catch(() => undefined); return; }
     setTurns(old => [...old.slice(0, -1), { ...old[old.length - 1], answer: { text: "已取消计划，没有提交入库任务。" } }]);
+  }
+  function resolvePermission(requestId: string, optionId: string | null) {
+    const sid = sessionId.current;
+    if (!sid) return;
+    void api.agentPermission(sid, requestId, optionId).catch(() => undefined);
+    setTurns(old => [...old.slice(0, -1), {
+      ...old[old.length - 1],
+      answer: {
+        ...old[old.length - 1].answer,
+        permissions: (old[old.length - 1].answer.permissions ?? [])
+          .filter(p => p.request_id !== requestId),
+      },
+    }]);
   }
   function confirm(plan: InstallPlan) {
     if (plan !== last?.plan) return;
@@ -127,7 +220,9 @@ export function useAgentSession() {
       return { text: `《${plan.title}》的入库任务`, job };
     });
   }
+  const kernelTitle = kernels?.kernels.find(k => k.available)?.title;
   return { draft, setDraft, share, setShare, turns, busy, clear, send, confirm, cancel,
+    kernels, kernelTitle, resolvePermission,
     choosePackage: (file: PackageFile) => void run(file.name, () => preview(file)),
     chooseGame: (game: Game) => void run(`体检 · ${game.name}`, () => checkGame(game)),
   };
@@ -168,6 +263,17 @@ function Reply({ answer, current, session, jobs, navigate }: {
         {answer.games?.map(game => <button key={game.path} onClick={() => session.chooseGame(game)}><Stethoscope size={16} />{game.name}<ChevronRight size={15} /></button>)}
       </div>}
       {current && page && navigate && <button onClick={() => navigate(page)}>前往{page}<ChevronRight size={15} /></button>}
+      {answer.permissions?.map(perm => <div className="agent-plan" key={perm.request_id}>
+        <strong>Agent 请求确认</strong>
+        <p>{perm.tool_call.title ?? "执行一个操作"}</p>
+        <div className="choices">
+          {perm.options.map(opt => <button key={opt.optionId}
+            className={opt.kind?.startsWith("allow") ? "primary" : undefined}
+            onClick={() => session.resolvePermission(
+              perm.request_id, opt.kind?.startsWith("reject") ? null : opt.optionId)}>
+            {opt.name ?? opt.optionId}</button>)}
+        </div>
+      </div>)}
       {plan && <div className="agent-plan">
         <strong>入库计划</strong>
         <ol>{planSteps(plan).map(step => <li key={step}>{step}</li>)}</ol>
@@ -222,7 +328,12 @@ export function AgentWorkspace({ session, jobs, popOut, navigate, visible }: {
             value={draft} onChange={event => setDraft(event.target.value)} onKeyDown={e => {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(draft); }
             }} />
-          <div><span title="仅用内置规则匹配，未连接语言模型"><Activity size={15} />本地指令 · 未接模型</span>
+          <div><span title={session.kernels?.available
+            ? `ACP 内核：${session.kernelTitle}，工具经 MCP 调用，破坏性操作需你确认`
+            : session.kernels?.fallback ?? "正在检测 Agent 内核…"}>
+            <Activity size={15} />{session.kernels?.available
+              ? `${session.kernelTitle} · ACP 内核`
+              : "本地指令 · 未接模型"}</span>
             <button className="primary" aria-label="发送指令" type="submit" disabled={!draft.trim() || busy}><ArrowUp size={19} /></button>
           </div>
         </form>
