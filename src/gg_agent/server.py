@@ -92,9 +92,9 @@ from gg_agent.m3_translator.find_cn import (
     parse_share_text,
     search_localization,
 )
-from gg_agent.m3_translator.patch_types import EditionKind, PatchAnnotation, annotate_from_text
 from gg_agent.m3_translator.luna_ws import LunaWsConsumer, detect_config_form
 from gg_agent.m3_translator.luna_ws import probe as luna_probe
+from gg_agent.m3_translator.patch_types import EditionKind, PatchAnnotation, annotate_from_text
 from gg_agent.m3_translator.realtime import build_luna_config, detect_engine
 from gg_agent.m3_translator.vndb import DEFAULT_BASE_URL, KanaClient
 from gg_agent.m5_library import meta as library_meta
