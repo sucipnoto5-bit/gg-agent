@@ -85,6 +85,95 @@ describe("侧车契约", () => {
       ["/api/extract/volumes/verify", "POST", { archive: "downloads/g.001", checklist: "MD5  g.001\\n" }],
     ]);
   });
+
+  it("任务历史按条件查询；取消和重试只认路径里的任务 id，补的密码只进重试请求体", async () => {
+    const fetchMock = vi.fn(async (_path: string, _init: RequestInit) => Response.json({ job: {} }));
+    vi.stubGlobal("fetch", fetchMock);
+    setToken("test-token-value");
+    const secret = "pw-for-retry";
+    await api.jobs();
+    await api.jobs({ status: "failed", limit: 50 });
+    await api.cancelJob("a12");
+    await api.retryJob("a12");
+    await api.retryJob("a12", { password: secret });
+
+    const calls = fetchMock.mock.calls as unknown as [string, RequestInit][];
+    expect(calls.map(([url, init]) => [init.method, url])).toEqual([
+      ["GET", "/api/jobs"],
+      ["GET", "/api/jobs?status=failed&limit=50"],
+      ["POST", "/api/jobs/a12/cancel"],
+      ["POST", "/api/jobs/a12/retry"],
+      ["POST", "/api/jobs/a12/retry"],
+    ]);
+    expect(calls[0][1]).not.toHaveProperty("body");
+    expect(JSON.parse(calls[2][1].body as string)).toEqual({});
+    expect(JSON.parse(calls[3][1].body as string)).toEqual({});
+    expect(JSON.parse(calls[4][1].body as string)).toEqual({ password: secret });
+    for (const [url] of calls) expect(url).not.toContain(secret);
+  });
+
+  it("隔离区恢复与过期清理都先要计划，确认带明确同意，执行只带计划与一次性令牌", async () => {
+    const fetchMock = vi.fn(async (_path: string, _init: RequestInit) => Response.json({}));
+    vi.stubGlobal("fetch", fetchMock);
+    await api.quarantine();
+    await api.quarantineRestorePlan("extracted/.quarantine/2026-12-22/a.abc");
+    await api.quarantineRestoreConfirm("p1");
+    await api.quarantineRestore("p1", "tok-1");
+    await api.quarantinePurgePlan();
+    await api.quarantinePurgePlan(["a", "b"]);
+    await api.quarantinePurgeConfirm("p2");
+    await api.quarantinePurge("p2", "tok-2");
+
+    const calls = fetchMock.mock.calls as unknown as [string, RequestInit][];
+    expect(calls.map(([url, init]) => [init.method, url])).toEqual([
+      ["GET", "/api/quarantine"],
+      ["POST", "/api/quarantine/restore/plan"],
+      ["POST", "/api/quarantine/restore/confirm"],
+      ["POST", "/api/quarantine/restore"],
+      ["POST", "/api/quarantine/purge/plan"],
+      ["POST", "/api/quarantine/purge/plan"],
+      ["POST", "/api/quarantine/purge/confirm"],
+      ["POST", "/api/quarantine/purge"],
+    ]);
+    expect(calls[0][1]).not.toHaveProperty("body");
+    expect(JSON.parse(calls[1][1].body as string)).toEqual({ path: "extracted/.quarantine/2026-12-22/a.abc" });
+    expect(JSON.parse(calls[2][1].body as string)).toEqual({ plan_id: "p1", confirmed: true });
+    expect(JSON.parse(calls[3][1].body as string)).toEqual({ plan_id: "p1", confirmation_token: "tok-1" });
+    expect(JSON.parse(calls[4][1].body as string)).toEqual({});
+    expect(JSON.parse(calls[5][1].body as string)).toEqual({ paths: ["a", "b"] });
+    expect(JSON.parse(calls[6][1].body as string)).toEqual({
+      plan_id: "p2", confirmed: true, acknowledge_permanent: true,
+    });
+    expect(JSON.parse(calls[7][1].body as string)).toEqual({ plan_id: "p2", confirmation_token: "tok-2" });
+  });
+
+  it("工作区列表只读；切换只发路径，不自行创建目录", async () => {
+    const fetchMock = vi.fn(async (_path: string, _init: RequestInit) => Response.json({}));
+    vi.stubGlobal("fetch", fetchMock);
+    await api.workspaces();
+    await api.openWorkspace("/tmp/另一处工作区");
+    const calls = fetchMock.mock.calls as unknown as [string, RequestInit][];
+    expect(calls.map(([url, init]) => [init.method, url])).toEqual([
+      ["GET", "/api/workspaces"],
+      ["POST", "/api/workspaces/open"],
+    ]);
+    expect(calls[0][1]).not.toHaveProperty("body");
+    expect(JSON.parse(calls[1][1].body as string)).toEqual({ path: "/tmp/另一处工作区" });
+  });
+
+  it("游戏资料只 PATCH 给出字段，游戏名进路径时编码", async () => {
+    const fetchMock = vi.fn(async (_path: string, _init: RequestInit) => Response.json({}));
+    vi.stubGlobal("fetch", fetchMock);
+    await api.gameMeta("海风/来信");
+    await api.updateGameMeta("海风/来信", { title: "海风来信", tags: ["纯爱"], memo: null });
+    const calls = fetchMock.mock.calls as unknown as [string, RequestInit][];
+    expect(calls.map(([url, init]) => [init.method, url])).toEqual([
+      ["GET", "/api/library/games/%E6%B5%B7%E9%A3%8E%2F%E6%9D%A5%E4%BF%A1/meta"],
+      ["PATCH", "/api/library/games/%E6%B5%B7%E9%A3%8E%2F%E6%9D%A5%E4%BF%A1/meta"],
+    ]);
+    expect(calls[0][1]).not.toHaveProperty("body");
+    expect(JSON.parse(calls[1][1].body as string)).toEqual({ title: "海风来信", tags: ["纯爱"], memo: null });
+  });
 });
 
 describe("parseSseBuffer", () => {
