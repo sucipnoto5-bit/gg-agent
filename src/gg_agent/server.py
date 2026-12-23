@@ -2452,7 +2452,7 @@ class SidecarApp:
 
     def qr_start(self, provider: str) -> dict:
         """网盘扫码登录出码（#91/#40）：image 是 dataURL，前端直接塞 <img>；
-        扫码状态走 qr_status 轮询。首钩/换号都走这条通道，不用人去引擎 GUI。"""
+        扫码进度拿返回的 id 问 qr_poll。首钩/换号都走这条通道，不用人去引擎 GUI。"""
         if not self._pan_cmd:
             raise ApiError(
                 501,
@@ -2466,8 +2466,39 @@ class SidecarApp:
         except PanEngineError as e:
             raise ApiError(502, "pan_engine_error", str(e)) from e
 
+    def qr_poll(self, provider: str, qr_id: str) -> dict:
+        """查一次扫码结果：state 是 waiting/scanned/confirmed/expired/rejected，
+        confirmed 才是登录生效（引擎这时已存好账号，带回 account）。"""
+        if not self._pan_cmd:
+            raise ApiError(
+                501,
+                "pan_engine_not_configured",
+                "未配置 pan-engine（GG_AGENT_PAN_ENGINE），扫码登录不可用。",
+            )
+        if (
+            not provider
+            or not qr_id
+            or len(provider) > 64
+            or len(qr_id) > 256
+            or any(ord(c) < 32 for c in provider + qr_id)
+        ):
+            raise _bad("invalid_qr", "provider 和 qr_id 都要带")
+        from gg_agent.m1_downloader.pan_engine import PanEngineError
+
+        try:
+            return self._pan_client().poll_qr(provider, qr_id)
+        except PanEngineError as e:
+            raise ApiError(502, "pan_engine_error", str(e)) from e
+
     def qr_status(self) -> dict:
-        """扫码状态轮询：pending 里还有该码 = 未扫；消失 = 登录流程已了结。"""
+        """验证码挂起列表（pendingCaptchas）：下载途中网盘要验证码时用。
+        这不是扫码登录进度——二维码 id 不会出现在这里，进度问 qr_poll。"""
+        if not self._pan_cmd:
+            raise ApiError(
+                501,
+                "pan_engine_not_configured",
+                "未配置 pan-engine（GG_AGENT_PAN_ENGINE），验证码查询不可用。",
+            )
         from gg_agent.m1_downloader.pan_engine import PanEngineError
 
         try:
@@ -4021,6 +4052,13 @@ def make_server(
                         app.qr_start(str(body.get("provider") or "baidu")),
                     ),
                     ("GET", "/api/downloads/qr/status"): lambda: (200, app.qr_status()),
+                    ("GET", "/api/downloads/qr/poll"): lambda: (
+                        200,
+                        app.qr_poll(
+                            str((query.get("provider") or [""])[0]),
+                            str((query.get("qr_id") or [""])[0]),
+                        ),
+                    ),
                     ("POST", "/api/cleanup/plan"): lambda: (200, app.cleanup_plan(body)),
                     ("POST", "/api/cleanup/confirm"): lambda: (200, app.cleanup_confirm(body)),
                     ("POST", "/api/cleanup/execute"): lambda: (200, app.cleanup_execute(body)),

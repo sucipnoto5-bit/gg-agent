@@ -170,6 +170,12 @@ class PanEngineClient:
 
         return self.call("startQR", _on_wait=_notice, provider=provider)
 
+    def poll_qr(self, provider: str, qr_id: str):
+        """查一次扫码结果：state 是 waiting/scanned/confirmed/expired/rejected，
+        confirmed 时引擎已经存好账号并带回 account。pendingCaptchas 是
+        验证码挂起列表，二维码 id 不在里面，不能拿它当扫码进度。"""
+        return self.call("pollQR", provider=provider, qrId=qr_id)
+
     def pending_captchas(self):
         return self.call("pendingCaptchas")
 
