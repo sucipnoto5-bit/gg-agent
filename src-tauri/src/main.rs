@@ -1,3 +1,6 @@
+// 隐藏 Windows 控制台窗口（release 打包后启动不再弹黑框）；debug 保留便于看日志。
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 // Tauri shell：spawn Python 侧车，把地址和 token 交给前端，退出时收掉子进程。
 //
 // ⚠️ 待 Windows 真机：这份代码最初是在没有 Rust 工具链的 Linux 机器上写的。
