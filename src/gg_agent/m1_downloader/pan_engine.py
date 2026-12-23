@@ -131,7 +131,10 @@ class PanEngineClient:
             link={"provider": share.provider, "id": share.id, "url": share.url},
             pwd=share.pwd,
         )
-        entries = [e for e in opened.get("entries", []) if not e.get("isDir")]
+        # 目录条目不过滤：引擎会自动把目录展开成文件任务。实测（#40）
+        # 百度纯目录分享（A099/）被 isDir 过滤后 entries 清空，
+        # addShareTasks 一个任务都收不到，整条下载链路报废。
+        entries = opened.get("entries", [])
         r = self.call(
             "addShareTasks",
             entries=entries,
