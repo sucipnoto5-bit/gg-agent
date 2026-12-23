@@ -38,6 +38,20 @@ SCHEMAS = {
         "properties": {"plan": {"type": "object"}, "confirmation_token": {"type": "string"}},
         "required": ["plan", "confirmation_token"],
     },
+    "library_games": {"type": "object", "properties": {}},
+    "quarantine_list": {"type": "object", "properties": {}},
+    "save_locations": {
+        "type": "object",
+        "properties": {"game_name": {"type": "string"}},
+        "required": ["game_name"],
+    },
+    "save_backup": {
+        "type": "object",
+        "properties": {"game_name": {"type": "string"}, "label": {"type": "string"}},
+        "required": ["game_name"],
+    },
+    "locale_tools": {"type": "object", "properties": {}},
+    "translate_status": {"type": "object", "properties": {}},
 }
 
 

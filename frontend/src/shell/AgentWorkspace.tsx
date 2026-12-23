@@ -10,6 +10,7 @@ import type {
 } from "../types/api";
 import { taskDetail, taskDisplay, type Page } from "./model";
 import { Tasks } from "./Panels";
+import { McpPanel } from "./McpPanel";
 import {
   inspectPackage, intentOf, isPackage, matchNames, planSteps, prelaunchOnce, submitPlan, titleOf, workflowError,
   type InstallPlan, type PackageFile,
@@ -294,6 +295,7 @@ export function AgentWorkspace({ session, jobs, popOut, navigate, visible }: {
   const input = useRef<HTMLTextAreaElement>(null);
   const thread = useRef<HTMLDivElement>(null);
   const [showTasks, setShowTasks] = useState(false);
+  const [showMcp, setShowMcp] = useState(false);
   const empty = !turns.length;
   const active = jobs.filter(j => j.status === "queued" || j.status === "running").length;
   useEffect(() => {
@@ -309,6 +311,7 @@ export function AgentWorkspace({ session, jobs, popOut, navigate, visible }: {
       <button title="后台任务" aria-label="后台任务" aria-pressed={showTasks} onClick={() => setShowTasks(v => !v)}>
         {showTasks ? <X size={17} /> : <History size={17} />}{active > 0 && active}
       </button>
+      <button title="内置 MCP" aria-label="内置 MCP" aria-pressed={showMcp} onClick={() => setShowMcp(v => !v)}>MCP</button>
       {popOut && <button title="打开独立助手窗口" aria-label="打开独立助手窗口" onClick={popOut}><PanelTopOpen size={17} /></button>}
     </div>
     <div className={`agent-body ${empty ? "agent-start" : ""}`} hidden={showTasks}>
@@ -343,5 +346,6 @@ export function AgentWorkspace({ session, jobs, popOut, navigate, visible }: {
       </div>
     </div>
     {showTasks && <div className="agent-thread"><h2>后台任务</h2><Tasks jobs={jobs} privacy={false} /></div>}
+    {showMcp && <div className="agent-thread"><McpPanel /></div>}
   </section>;
 }

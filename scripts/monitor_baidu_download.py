@@ -16,9 +16,7 @@ try:
             print("任务列表为空（可能需重新添加）")
             sys.exit(1)
         pending = [
-            t
-            for t in entries
-            if t.get("status") not in ("done", "completed", "failed", "error")
+            t for t in entries if t.get("status") not in ("done", "completed", "failed", "error")
         ]
         for t in entries:
             print(

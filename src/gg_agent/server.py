@@ -3367,6 +3367,23 @@ class SidecarApp:
             return {"running": False, "connected": False, "detail": "原文消费端本来就没在跑"}
         return self._luna_ws.stop()
 
+    def mcp_servers(self) -> dict:
+        from gg_agent.agent.mcp_registry import list_servers
+
+        return list_servers(self.ws.root)
+
+    def mcp_server_toggle(self, body: dict) -> dict:
+        from gg_agent.agent.mcp_registry import save_toggle
+
+        server_id = body.get("id")
+        enabled = body.get("enabled")
+        if not isinstance(server_id, str) or not isinstance(enabled, bool):
+            raise _bad("invalid_mcp_toggle", "需要 id 字符串与 enabled 布尔")
+        try:
+            return save_toggle(self.ws.root, server_id, enabled)
+        except ValueError as e:
+            raise _bad("unknown_mcp_server", str(e)) from e
+
     def luna_ws_status(self) -> dict:
         if self._luna_ws is None:
             return {
@@ -4020,6 +4037,11 @@ def make_server(
                         app.clipboard_stop(),
                     ),
                     ("POST", "/api/vndb/match"): lambda: (200, app.vndb_match(body)),
+                    ("GET", "/api/agent/mcp-servers"): lambda: (200, app.mcp_servers()),
+                    ("POST", "/api/agent/mcp-servers/toggle"): lambda: (
+                        200,
+                        app.mcp_server_toggle(body),
+                    ),
                     ("POST", "/api/translate/patch-check"): lambda: (
                         200,
                         app.patch_check(body),
