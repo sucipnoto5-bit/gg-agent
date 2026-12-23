@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import queue
 import shutil
 import subprocess
 import sys
@@ -362,12 +363,18 @@ def default_clipboard_reader():
 class ClipboardWatcher:
     """轮询剪贴板，去重后回调。reader 可注入（测试 mock / 平台实现）。"""
 
-    def __init__(self, on_text, *, reader=None, interval=0.8):
+    def __init__(self, on_text, *, reader=None, interval=0.8, queue_size=8):
         self.on_text = on_text
         self.reader = reader if reader is not None else default_clipboard_reader()
         self.interval = interval
         self._stop = threading.Event()
         self._thread = None
+        self._worker = None
+        # 翻译回调可能走慢网络：监听线程只入队，单工作线程串行消费，
+        # 慢后端不再钉死剪贴板轮询。队列满丢最旧并计数（原文已过期，
+        # 补翻旧句不如跟上新句），丢弃数在 status 里可见。
+        self._queue: queue.Queue[str] = queue.Queue(maxsize=max(1, queue_size))
+        self.dropped_total = 0
         self._last = ""
         self.last_error = ""
 
@@ -387,8 +394,39 @@ class ClipboardWatcher:
         if not text or text == self._last:
             return False
         self._last = text
-        self.on_text(text)
+        try:
+            self._queue.put_nowait(text)
+        except queue.Full:
+            try:
+                self._queue.get_nowait()
+                self._queue.task_done()
+            except queue.Empty:
+                pass
+            self.dropped_total += 1
+            self._queue.put_nowait(text)
         return True
+
+    def _work(self):
+        while not self._stop.is_set():
+            try:
+                text = self._queue.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            try:
+                self.on_text(text)
+            except Exception as e:  # 回调失败不杀工作线程
+                self.last_error = str(e)
+            finally:
+                self._queue.task_done()
+
+    def wait_idle(self, timeout=5.0) -> bool:
+        """等队列消费完（测试与停机用）。"""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self._queue.unfinished_tasks == 0:
+                return True
+            time.sleep(0.01)
+        return self._queue.unfinished_tasks == 0
 
     def start(self):
         if not self.available:
@@ -401,6 +439,9 @@ class ClipboardWatcher:
             self._last = (self.reader() or "").strip()
         except Exception:
             self._last = ""
+        self._stop.clear()
+        self._worker = threading.Thread(target=self._work, daemon=True, name="clipboard-translate")
+        self._worker.start()
         self._thread = threading.Thread(target=self._run, daemon=True, name="clipboard-watch")
         self._thread.start()
         return self.status()
@@ -411,12 +452,15 @@ class ClipboardWatcher:
 
     def stop(self):
         self._stop.set()
+        self._last = ""  # 清记忆：重开后同一句复制仍能触发
         return self.status()
 
     def status(self):
         return {
             "available": self.available,
             "running": bool(self._thread and self._thread.is_alive() and not self._stop.is_set()),
+            "queued": self._queue.qsize(),
+            "dropped_total": self.dropped_total,
             "detail": self.last_error
             or (
                 "剪贴板监听中，复制日文即自动翻译"
