@@ -6,4 +6,4 @@ VNDB/Bangumi 公开 API 真测通。
 
 未验证，不假装：Windows 真机全部（Tauri spawn、DPAPI、回收站、7-Zip/unrar 真路径、
 真加密包）、网盘真账号、真实汉化包、商业 MCP 客户端、Luna/Translumo/GARbro 真机。
-xp3 只有降级报告。直链是标准库续传，不是 aria2。GUI 页面没动（只有侧车骨架）。
+xp3 只有降级报告。直链已接 aria2：装了 aria2c 走 RPC 多连接、磁力/BT 下完不播种，aria2c 不在 PATH 时自动回退标准库单连接续传（#63）。GUI 不止侧车骨架：前端工作台已接真实 API（#66/#80）；Tauri 真机窗口与转区启动真机效果仍待 #40。

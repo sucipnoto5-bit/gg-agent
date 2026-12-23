@@ -2,7 +2,7 @@
 
 GG-Agent 是 Windows + Linux 全平台应用，不是 Windows 优先、Linux 凑合。这份文档记录每块能力在哪个平台真验过，没验的明说没验。
 
-## 验证状态（2026-12-21 解压形态轮）
+## 验证状态（2026-12-22 晚，基线 main 61b6df8）
 
 | 能力 | Linux | Windows |
 |---|---|---|
@@ -18,7 +18,7 @@ GG-Agent 是 Windows + Linux 全平台应用，不是 Windows 优先、Linux 凑
 | 下载续传/哈希/监控目录 | ✅ 本地 HTTP 真下载 | ✅ 同代码 CI |
 | pan-engine | ⚠ 只 mock 协议，真账号待 Sato 扫码 | ⚠ 同左 |
 | MCP/编排/确认门 | ✅ 真子进程端到端 | ✅ CI |
-| GUI Tauri | ❌ 未做 Linux 构建验证 | ⚠ 脚手架 cargo check 过，页面未做 |
+| GUI Tauri | ⚠ 开发模式（浏览器 + 侧车）真跑通过；Tauri 壳未做 Linux 构建验证 | ⚠ macOS arm64 调试包跑通（2026-12-21）；Windows 真机窗口启动待 #40；页面已接真实 API（#66/#80） |
 | 打包 | ⚠ 见 D10 试打包 | ❌ MSI/杀毒待真机 |
 
 ## 平台决策
