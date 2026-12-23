@@ -93,21 +93,13 @@ from gg_agent.m3_translator.find_cn import (
     search_localization,
 )
 from gg_agent.m3_translator.patch_types import EditionKind, PatchAnnotation, annotate_from_text
+from gg_agent.m3_translator.luna_ws import LunaWsConsumer, detect_config_form
+from gg_agent.m3_translator.luna_ws import probe as luna_probe
 from gg_agent.m3_translator.realtime import build_luna_config, detect_engine
 from gg_agent.m3_translator.vndb import DEFAULT_BASE_URL, KanaClient
 from gg_agent.m5_library import meta as library_meta
 from gg_agent.m5_library import save_backup
 from gg_agent.m5_library.library import junk_candidates, scan_library, storage_report
-from gg_agent.m5_library.locale_launch import (
-    build_launch_plan,
-    classify_failure,
-    detect_locale_tools,
-    execute_plan,
-    get_launch_profile,
-    record_launch_outcome,
-    save_launch_profile,
-)
-from gg_agent.m5_library.pe_inspect import PeError, inspect_pe
 from gg_agent.m5_library.prelaunch import prelaunch_check
 from gg_agent.m5_library.save_backup import SaveBackupError, SaveLocation
 from gg_agent.m5_library.uninstall import UninstallGate, build_uninstall_plan
@@ -267,9 +259,6 @@ class SidecarApp:
         # 启动即 touch 当前工作区：Tauri 壳下次启动读 last 恢复它。
         self._workspace_store = RecentWorkspaces(workspace_config)
         self._workspace_source = workspace_source
-        # 转区工具探测注入点（测试用假工具）；生产走环境变量+常见目录
-        self._locale_configured = locale_configured
-        self._locale_search_dirs = locale_search_dirs
         self._workspace_store.touch(workspace.root)
         self._switch_lock = threading.Lock()
         self._switching = False
@@ -299,6 +288,7 @@ class SidecarApp:
             os.environ.get("GG_AGENT_VNDB_BASE_URL", "").strip() or DEFAULT_BASE_URL,
             cache_dir=workspace.root / ".cache" / "vndb",
         )
+        self._luna_ws: LunaWsConsumer | None = None
         self._watch_stop = threading.Event()
         self._watch_thread: threading.Thread | None = None
         self._reconcile_interrupted()
@@ -966,7 +956,9 @@ class SidecarApp:
                 },
                 "luna_translator": {
                     "configured": False,
-                    "detail": "引擎检测与配置预览可用；Luna 真配置/一键启动待 Windows 真机",
+                    "detail": "引擎检测、配置预览、WebSocket 原文消费端可用"
+                    "（/api/translate/luna-ws/*，mock 服务验过）；"
+                    "Luna 真配置/一键启动/真游戏原文待 Windows 真机",
                 },
                 "password_vault": self._vault_status(),
                 "localization_search": {
@@ -1876,185 +1868,6 @@ class SidecarApp:
         report["game"] = self.rel(game)
         report["game_dir"] = self.rel(game)
         return report
-
-    # -- 转区启动（issue #35 二期）------------------------------------------
-    def locale_tools(self) -> dict:
-        """探测 LE/LR/Ntleas：装没装、文件齐不齐、有哪些 profile。只读。"""
-        return detect_locale_tools(
-            configured=self._locale_configured, search_dirs=self._locale_search_dirs
-        )
-
-    def _saved_launch_profile(self, game_rel: str) -> dict | None:
-        with db.connect(self.ws.db_path) as conn:
-            return get_launch_profile(conn, game_rel)
-
-    def _build_launch(self, body: dict) -> tuple[Path, str, dict]:
-        """校验 + 体检 + 每游戏记忆合并，拼启动计划。plan/launch 共用。"""
-        game = self.zone_path(body.get("game"), ("games", "extracted"), field="game", kind="dir")
-        game_rel = self.rel(game)
-        saved = self._saved_launch_profile(game_rel) or {}
-
-        def pick(field, default=None):
-            value = body.get(field)
-            if value is not None:
-                return value
-            saved_value = saved.get(field)
-            return default if saved_value is None else saved_value
-
-        exe_rel = pick("exe")
-        if exe_rel is not None and (
-            not isinstance(exe_rel, str) or "\x00" in exe_rel or len(exe_rel) > 512
-        ):
-            raise _bad("invalid_exe", "exe 是游戏目录内的相对路径字符串")
-        report = prelaunch_check(game, exe=exe_rel or None)
-        main_rel = report["main_exe"]
-        if not main_rel:
-            raise ApiError(
-                422,
-                "no_main_exe",
-                "体检没找到能启动的主程序，先看体检报告",
-                {"prelaunch": report},
-            )
-        exe_path = game / main_rel
-        bits = report["bits"]
-        # 混合链：主程序 32 位但目录里有 64 位候选，疑似启动器拉主程序
-        mixed_chain = False
-        if bits == 32:
-            main_check = next(
-                (c for c in report["checks"] if c["id"] == "main_exe"), {"evidence": {}}
-            )
-            for cand in main_check["evidence"].get("candidates", [])[:20]:
-                if cand["path"] == main_rel:
-                    continue
-                try:
-                    if inspect_pe(game / cand["path"]).bits == 64:
-                        mixed_chain = True
-                        break
-                except (PeError, OSError):
-                    continue
-        variant = pick("variant")
-        if variant is None:
-            patch = next(
-                (
-                    c["evidence"].get("patch_candidates", [])
-                    for c in report["checks"]
-                    if c["id"] == "main_exe"
-                ),
-                [],
-            )
-            variant = "patched" if main_rel in patch else "raw"
-        args = pick("args", [])
-        if (
-            not isinstance(args, list)
-            or len(args) > 64
-            or not all(isinstance(a, str) and "\x00" not in a and len(a) <= 1024 for a in args)
-        ):
-            raise _bad("invalid_args", "args 是字符串列表（最多 64 个）")
-        exclude = body.get("exclude_tools") or []
-        if not isinstance(exclude, list) or not all(isinstance(t, str) for t in exclude):
-            raise _bad("invalid_exclude_tools", "exclude_tools 是工具 id 列表")
-        preferred = pick("tool")
-        if preferred is None and saved.get("last_outcome") == "success":
-            preferred = saved.get("last_tool")  # 成功方案记忆：下次优先
-        run_as_admin = pick("run_as_admin", False)
-        if not isinstance(run_as_admin, bool):
-            raise _bad("invalid_run_as_admin", "run_as_admin 必须是布尔值")
-        try:
-            plan = build_launch_plan(
-                exe_path=str(exe_path),
-                bits=bits,
-                tools=self.locale_tools()["tools"],
-                mode=pick("mode", "auto"),
-                variant=variant,
-                region=pick("region"),
-                timezone=pick("timezone"),
-                args=args,
-                preferred_tool=preferred,
-                exclude_tools=exclude,
-                profile_guid=pick("profile_guid"),
-                run_as_admin=run_as_admin,
-                mixed_chain=mixed_chain,
-            )
-        except ValueError as e:
-            raise _bad("invalid_launch_options", str(e)) from e
-        plan["game"] = game_rel
-        plan["main_exe"] = main_rel
-        plan["mixed_chain"] = mixed_chain
-        plan["saved_profile"] = saved or None
-        plan["prelaunch"] = {
-            "overall": report["overall"],
-            "blockers": report["blockers"],
-            "warnings": [c["id"] for c in report["checks"] if c["severity"] == "warning"],
-        }
-        return game, game_rel, plan
-
-    def launch_plan(self, body: dict) -> dict:
-        """只拼计划不执行：模式/区域/降级链每一环的命令或跳过原因。"""
-        return self._build_launch(body)[2]
-
-    def launch(self, body: dict) -> dict:
-        """按降级链真启动。工具非零退出自动降级下一环；全灭如实报，
-        附系统区域提示（只提示不自动改）。成功方案记进每游戏记忆。"""
-        game, game_rel, plan = self._build_launch(body)
-        wait = body.get("wait_seconds", 1.0)
-        if not isinstance(wait, (int, float)) or isinstance(wait, bool) or not 0 <= wait <= 10:
-            raise _bad("invalid_wait_seconds", "wait_seconds 是 0–10 的数字")
-        result = execute_plan(plan, cwd=str(game), wait_seconds=float(wait))
-        with db.connect(self.ws.db_path) as conn:
-            if result["launched"]:
-                record_launch_outcome(conn, game_rel, result["tool"], "success")
-                conn.execute(
-                    "UPDATE installed_games SET last_played=datetime('now') WHERE path=?",
-                    (str(game),),
-                )
-                conn.commit()
-            elif result["tried"]:
-                record_launch_outcome(conn, game_rel, result["tried"][-1]["tool"], "failure")
-        publish_event(
-            "launch", {"game": game_rel, "launched": result["launched"], "tool": result["tool"]}
-        )
-        return {**plan, "result": result}
-
-    def launch_profile_get(self, query: dict) -> dict:
-        game = self.zone_path(
-            (query.get("game") or [None])[0], ("games", "extracted"), field="game", kind="dir"
-        )
-        return {"game": self.rel(game), "profile": self._saved_launch_profile(self.rel(game))}
-
-    def launch_profile_save(self, body: dict) -> dict:
-        game = self.zone_path(body.get("game"), ("games", "extracted"), field="game", kind="dir")
-        fields = {k: v for k, v in body.items() if k != "game"}
-        try:
-            with db.connect(self.ws.db_path) as conn:
-                profile = save_launch_profile(conn, self.rel(game), fields)
-        except ValueError as e:
-            raise _bad("invalid_launch_profile", str(e)) from e
-        return {"game": self.rel(game), "profile": profile}
-
-    def launch_feedback(self, body: dict) -> dict:
-        """用户回报启动结果：失败分类成人话 + 给出降级下一环的计划。"""
-        game_rel_body = body.get("game")
-        outcome = body.get("outcome")
-        tool = body.get("tool")
-        if outcome not in ("success", "failure"):
-            raise _bad("invalid_outcome", "outcome 必须是 success/failure")
-        if tool is not None and tool not in ("le", "lr", "ntleas", "direct"):
-            raise _bad("invalid_tool", "tool 必须是 le/lr/ntleas/direct")
-        error_text = body.get("error_text") or ""
-        if not isinstance(error_text, str) or len(error_text) > 4096:
-            raise _bad("invalid_error_text", "error_text 是不超过 4096 字的字符串")
-        game = self.zone_path(game_rel_body, ("games", "extracted"), field="game", kind="dir")
-        game_rel = self.rel(game)
-        with db.connect(self.ws.db_path) as conn:
-            profile = record_launch_outcome(conn, game_rel, tool, outcome)
-        out = {"game": game_rel, "profile": profile, "outcome": outcome}
-        if outcome == "failure":
-            out["classification"] = classify_failure(error_text, body.get("exit_code"))
-            if tool and tool != "direct":
-                out["next_plan"] = self.launch_plan(
-                    {"game": game_rel, "exclude_tools": [tool], "mode": "locale"}
-                )
-        return out
 
     # -- 解压 ---------------------------------------------------------------
     def extract_plan(self, body: dict) -> dict:
@@ -3309,6 +3122,50 @@ class SidecarApp:
         )
         return {"annotation": annotation.to_dict(), "compatibility": compat.to_dict()}
 
+    # -- 翻译：Luna WebSocket 原文消费端（issue #36） ---------------------
+    def _luna_port(self, body: dict) -> int:
+        port = body.get("port", 2333)
+        if not isinstance(port, int) or isinstance(port, bool) or not 0 < port < 65536:
+            raise _bad("invalid_port", "port 必须是 1-65535 的整数")
+        return port
+
+    def luna_ws_probe(self, body: dict) -> dict:
+        return luna_probe(self._luna_port(body))
+
+    def luna_ws_start(self, body: dict) -> dict:
+        port = self._luna_port(body)
+        if self._luna_ws is not None and self._luna_ws.port != port:
+            self._luna_ws.stop()
+            self._luna_ws = None
+        if self._luna_ws is None:
+            self._luna_ws = LunaWsConsumer(
+                port,
+                on_text=lambda text: publish_event("luna_origin", {"text": text}),
+            )
+        return self._luna_ws.start()
+
+    def luna_ws_stop(self) -> dict:
+        if self._luna_ws is None:
+            return {"running": False, "connected": False, "detail": "原文消费端本来就没在跑"}
+        return self._luna_ws.stop()
+
+    def luna_ws_status(self) -> dict:
+        if self._luna_ws is None:
+            return {
+                "running": False,
+                "connected": False,
+                "url": "ws://127.0.0.1:2333/api/ws/text/origin",
+                "detail": "原文消费端未启动；POST /api/translate/luna-ws/start 启动，"
+                "或先 probe 探测 Luna 网络服务是否开启",
+            }
+        return self._luna_ws.status()
+
+    def luna_config_form(self, body: dict) -> dict:
+        config = body.get("config")
+        if not isinstance(config, dict):
+            raise _bad("invalid_config", "config 必须是 Luna 配置对象（只读识别，不写回）")
+        return detect_config_form(config)
+
 
 def _search_not_configured():
     raise ApiError(
@@ -3545,21 +3402,6 @@ def make_server(
                     ("GET", "/api/library/junk"): lambda: (200, {"junk": app.junk()}),
                     ("POST", "/api/library/deploy"): lambda: (200, app.deploy(body)),
                     ("POST", "/api/library/prelaunch"): lambda: (200, app.prelaunch(body)),
-                    ("GET", "/api/library/locale-tools"): lambda: (200, app.locale_tools()),
-                    ("POST", "/api/library/launch/plan"): lambda: (200, app.launch_plan(body)),
-                    ("POST", "/api/library/launch"): lambda: (200, app.launch(body)),
-                    ("GET", "/api/library/launch/profile"): lambda: (
-                        200,
-                        app.launch_profile_get(query),
-                    ),
-                    ("POST", "/api/library/launch/profile"): lambda: (
-                        200,
-                        app.launch_profile_save(body),
-                    ),
-                    ("POST", "/api/library/launch/feedback"): lambda: (
-                        200,
-                        app.launch_feedback(body),
-                    ),
                     ("POST", "/api/extract/plan"): lambda: (200, app.extract_plan(body)),
                     ("POST", "/api/extract/jobs"): lambda: (202, {"job": app.extract_job(body)}),
                     ("GET", "/api/passwords"): lambda: (200, app.passwords()),
@@ -3613,6 +3455,20 @@ def make_server(
                     ("POST", "/api/uninstall/execute"): lambda: (200, app.uninstall_execute(body)),
                     ("POST", "/api/translate/parse-share"): lambda: (200, app.parse_share(body)),
                     ("POST", "/api/translate/engine"): lambda: (200, app.engine(body)),
+                    ("GET", "/api/translate/luna-ws/status"): lambda: (200, app.luna_ws_status()),
+                    ("POST", "/api/translate/luna-ws/probe"): lambda: (
+                        200,
+                        app.luna_ws_probe(body),
+                    ),
+                    ("POST", "/api/translate/luna-ws/start"): lambda: (
+                        200,
+                        app.luna_ws_start(body),
+                    ),
+                    ("POST", "/api/translate/luna-ws/stop"): lambda: (200, app.luna_ws_stop()),
+                    ("POST", "/api/translate/luna-config-form"): lambda: (
+                        200,
+                        app.luna_config_form(body),
+                    ),
                     ("POST", "/api/translate/search"): _search_not_configured,
                     ("POST", "/api/vndb/match"): lambda: (200, app.vndb_match(body)),
                     ("POST", "/api/translate/patch-check"): lambda: (
