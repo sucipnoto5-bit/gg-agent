@@ -17,7 +17,6 @@ OCR 只留接口。
 from __future__ import annotations
 
 import hashlib
-import queue
 import json
 import queue
 import shutil
