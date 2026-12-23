@@ -190,6 +190,32 @@ function DownloadPage({ jobs, refreshKey, status, initialText }: {
   const [tasks, setTasks] = useState<any[]>([]);
   const [error, setError] = useState("");
   const pan = status?.capabilities?.pan_engine;
+  const [qr, setQr] = useState<any>(null);
+  const [qrMsg, setQrMsg] = useState("");
+
+  const startQr = async () => {
+    setQrMsg("");
+    try {
+      const r = await api.qrStart("baidu");
+      setQr(r);
+      // 轮询扫码状态：该码从 pending 消失即登录流程了结（自动或手机确认）
+      const timer = setInterval(() => {
+        api
+          .qrStatus()
+          .then((s) => {
+            const ids = (s.pending as Array<Record<string, unknown>>).map((c) => c.id);
+            if (!ids.includes(r.id)) {
+              clearInterval(timer);
+              setQr(null);
+              setQrMsg("登录流程已了结（新登录态已生效）。");
+            }
+          })
+          .catch(() => undefined);
+      }, 3000);
+    } catch (e) {
+      setQrMsg(errorText(e));
+    }
+  };
 
   useEffect(() => {
     api.downloads().then((d) => setTasks(d.tasks)).catch((e) => setError(errorText(e)));
@@ -244,6 +270,14 @@ function DownloadPage({ jobs, refreshKey, status, initialText }: {
             {!found.direct.length && !found.pan.length && <div>没识别到链接。</div>}
           </div>
         )}
+      </section>
+      <section className="card">
+        <h2>网盘扫码登录</h2>
+        <p className="muted">下载大文件或换号前，用百度 App 扫码；二维码由网盘引擎即时出码，约一分钟内有效。</p>
+        <button onClick={startQr}>出码</button>
+        {qr && <img src={qr.image} alt="网盘扫码登录" width={220} />}
+        {qr?.hint && <p className="muted">{qr.hint}</p>}
+        {qrMsg && <p className="muted">{qrMsg}</p>}
       </section>
       <section className="card">
         <h2>任务</h2>

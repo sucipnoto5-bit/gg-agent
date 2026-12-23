@@ -2448,6 +2448,33 @@ class SidecarApp:
             )
         return self._pan
 
+    def qr_start(self, provider: str) -> dict:
+        """网盘扫码登录出码（#91/#40）：image 是 dataURL，前端直接塞 <img>；
+        扫码状态走 qr_status 轮询。首钩/换号都走这条通道，不用人去引擎 GUI。"""
+        if not self._pan_cmd:
+            raise ApiError(
+                501,
+                "pan_engine_not_configured",
+                "未配置 pan-engine（GG_AGENT_PAN_ENGINE），扫码登录不可用。",
+            )
+        from gg_agent.m1_downloader.pan_engine import PanEngineError
+
+        try:
+            return self._pan_client().start_qr(provider)
+        except PanEngineError as e:
+            raise ApiError(502, "pan_engine_error", str(e)) from e
+
+    def qr_status(self) -> dict:
+        """扫码状态轮询：pending 里还有该码 = 未扫；消失 = 登录流程已了结。"""
+        from gg_agent.m1_downloader.pan_engine import PanEngineError
+
+        try:
+            caps = self._pan_client().pending_captchas()
+        except PanEngineError as e:
+            raise ApiError(502, "pan_engine_error", str(e)) from e
+        entries = caps if isinstance(caps, list) else caps.get("captchas", caps.get("entries", []))
+        return {"pending": entries}
+
     def download_job(self, body: dict, retry_of: str | None = None) -> dict:
         text = body.get("text") or body.get("url") or ""
         if not isinstance(text, str) or not text.strip():
@@ -3963,6 +3990,11 @@ def make_server(
                     ),
                     ("POST", "/api/downloads"): lambda: (202, {"job": app.download_job(body)}),
                     ("GET", "/api/downloads"): lambda: (200, app.downloads()),
+                    ("POST", "/api/downloads/qr/start"): lambda: (
+                        200,
+                        app.qr_start(str(body.get("provider") or "baidu")),
+                    ),
+                    ("GET", "/api/downloads/qr/status"): lambda: (200, app.qr_status()),
                     ("POST", "/api/cleanup/plan"): lambda: (200, app.cleanup_plan(body)),
                     ("POST", "/api/cleanup/confirm"): lambda: (200, app.cleanup_confirm(body)),
                     ("POST", "/api/cleanup/execute"): lambda: (200, app.cleanup_execute(body)),

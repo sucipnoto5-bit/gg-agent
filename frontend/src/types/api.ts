@@ -415,6 +415,8 @@ export interface ApiEndpoints {
   detect: Endpoint<{ text: string }, DetectedLinks>;
   download: Endpoint<DownloadInput, { job: DownloadJob }>;
   downloads: Endpoint<void, DownloadInfo & { tasks: DownloadTask[] }>;
+  qrStart: Endpoint<{ provider: string }, { id: string; image: string; hint: string }>;
+  qrStatus: Endpoint<void, { pending: Array<Record<string, unknown>> }>;
   cleanupPlan: Endpoint<{ paths?: string[] }, CleanupPlan>;
   cleanupConfirm: Endpoint<ConfirmRequest, PlanConfirmation>;
   cleanupExecute: Endpoint<PlanConfirmation, CleanupResult>;
