@@ -115,7 +115,11 @@ def test_detect_finds_tools_profiles_and_companions(tmp_path):
     assert tools["lr"]["profiles"][0]["guid"] == LR_GUID_JA
     assert set(tools["ntleas"]["paths_by_bits"]) == {"32", "64"}
     assert tools["le"]["runtime"]["requirement"] == ".NET Framework"
-    assert tools["lr"]["runtime"]["verified"] is False  # Linux 查不了注册表，不假绿
+    if sys.platform == "win32":
+        # Windows 上真读注册表，状态是实测的 ok/missing
+        assert tools["lr"]["runtime"]["status"] in ("ok", "missing")
+    else:
+        assert tools["lr"]["runtime"]["verified"] is False  # Linux 查不了，不假绿
 
 
 def test_detect_missing_tools_gives_official_guidance_not_silent_download(tmp_path):
