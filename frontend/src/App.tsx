@@ -114,7 +114,7 @@ export default function App() {
       if (active) {
         setRuntime("tauri");
         setConn("unreachable");
-        setConnDetail("本地服务启动失败，请检查 Python 环境并重启应用。");
+        setConnDetail("程序的后台部分没有启动成功。可以试试：1) 完全关闭本程序后重新打开；2) 重启电脑；3) 看是否被杀毒软件拦截。还不行就点「复制诊断信息」发给维护者求助。");
       }
     });
     return () => { active = false; disconnect(); };
@@ -130,7 +130,7 @@ export default function App() {
         setJobs(old => combineJobs(old, snapshot.jobs));
         if (stream !== "connected") setRefreshKey(v => v + 1);
       } catch {
-        if (active) { stopStream.current?.(); setConn("unreachable"); setConnDetail("连接已中断，请重试。"); }
+        if (active) { stopStream.current?.(); setConn("unreachable"); setConnDetail("和后台部分的连接断开了，你的文件不会丢。可以试试：完全关闭本程序后重新打开；还不行就点「复制诊断信息」求助。"); }
       }
     };
     void sync();
@@ -145,6 +145,11 @@ export default function App() {
       <p>{connDetail}</p>
       {runtime === "browser" && <TokenForm onSaved={connect} />}
       <button onClick={connect}>重试连接</button>
+      <button onClick={() => void navigator.clipboard?.writeText(
+        `GG-Agent 诊断信息\n状态: ${conn}\n运行方式: ${runtime || "未知"}\n详情: ${connDetail}\n时间: ${new Date().toISOString()}`)}>
+        复制诊断信息
+      </button>
+      {conn === "not_configured" && <p className="muted">工作区就是存放下载和解压游戏的文件夹，建议选空间大的磁盘。设置方法见 README「三步上手」。</p>}
     </>}
   </section>;
   return <><AppShell connected={conn === "connected"} status={status} stream={stream} jobs={jobs}
@@ -225,8 +230,9 @@ function DownloadPage({ jobs, refreshKey, status, initialText }: {
     <>
       <section className="card">
         <h2>从链接下载</h2>
+        <p className="muted">把别人发给你的链接（连同提取码）整段粘贴到下面，然后点「开始下载」。下载完会自动解压并进游戏库。</p>
         <p className="muted">{status?.user_notice}</p>
-        {!pan?.configured && <p className="warn-text">未配置网盘服务，仍可使用直链下载。</p>}
+        {!pan?.configured && <p className="warn-text">还没连接网盘服务：直链可以直接下；百度/夸克这类链接暂时下不了，可以先用浏览器下载后把文件放进工作区的 downloads 文件夹，这里会自动发现。</p>}
         <textarea
           rows={4}
           placeholder="粘贴直链，或整段分享文案（链接+提取码）"
@@ -234,7 +240,9 @@ function DownloadPage({ jobs, refreshKey, status, initialText }: {
           onChange={(e) => setText(e.target.value)}
         />
         <div className="row">
-          <input placeholder="期望 SHA256（可选）" value={sha} onChange={(e) => setSha(e.target.value)} />
+          <details><summary>高级选项（不懂可以不填）</summary>
+          <input placeholder="文件校验码 SHA256（可选，用来检查下载有没有损坏）" value={sha} onChange={(e) => setSha(e.target.value)} />
+          </details>
           <button
             onClick={() =>
               api.detect(text).then(setFound).catch((e) => setError(errorText(e)))
@@ -282,14 +290,15 @@ function DownloadPage({ jobs, refreshKey, status, initialText }: {
       <section className="card">
         <h2>任务</h2>
         <JobList jobs={jobs} kind="download" />
+        {tasks.length === 0 && <p className="muted">还没有下载任务。把链接粘贴到上面，点「开始下载」就会出现在这里。</p>}
         {tasks.length > 0 && (
           <table>
             <thead><tr><th>状态</th><th>目标</th><th>来源</th><th>详情</th></tr></thead>
             <tbody>
               {tasks.map((t) => (
                 <tr key={t.id}>
-                  <td>{t.status}</td><td className="mono">{t.dest}</td>
-                  <td className="mono trunc">{sourceName(t.source)}</td><td>{t.status === "failed" ? "请检查下载来源" : "—"}</td>
+                  <td>{{queued:"排队中",running:"下载中",done:"已完成",failed:"失败",cancelled:"已取消"}[t.status as string] ?? t.status}</td><td className="mono">{t.dest}</td>
+                  <td className="mono trunc">{sourceName(t.source)}</td><td>{t.status === "failed" ? "没下成：可能是链接失效、提取码不对或网络中断。检查后重新粘贴再试；网盘链接还要先连接网盘服务。" : "—"}</td>
                 </tr>
               ))}
             </tbody>

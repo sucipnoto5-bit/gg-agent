@@ -23,6 +23,26 @@
 
 > **先说实话：** GG-Agent 现在是可运行的开发版（v0.1.0，见 [CHANGELOG](CHANGELOG.md)），还没有一键安装包。后端、侧车 API 和前端工作台已经接通真实链路，Linux 上用真实工具测过、Windows 上有 CI；但 Windows 真机验收、LunaTranslator 真游戏出中文、正式打包都还没收口，[功能矩阵](#现在到底能用什么)里逐项写清了，不拿路线图冒充功能。平台口径：后端与开发模式面向 Windows / Linux；Tauri 桌面壳在 macOS 上跑通过调试包，Windows 真机还没跑过。
 
+## 三步上手（玩家看这里）
+
+1. **贴链接**：把别人发你的链接（连同提取码、解压密码）整段粘贴进「获取游戏」页。
+2. **等它干活**：自动下载、认包、解压、试密码，进游戏库；缺卷或密码不对会用人话告诉你缺什么。
+3. **点开始玩**：在游戏库里启动；日文游戏可接翻译。清理时文件先进隔离区，30 天内可恢复，不会直接删掉。
+
+> 现在还没有一键安装包（打包已接线，真机验收中，见 #91/#40）。下面的「快速开始」是开发模式，需要装 Python/Node 等工具；只想玩游戏的玩家建议等安装包版。
+
+### 术语表（一句人话）
+
+| 词 | 意思 |
+|---|---|
+| 工作区 | 存放下载、解压和游戏的文件夹，建议选空间大的磁盘 |
+| 游戏库 | 已解压登记好的游戏列表 |
+| 隔离区 | 清理时文件先放这里，30 天内可恢复，不是直接删除 |
+| 解压密码库 | 本机加密保存的解压密码，解压时自动试 |
+| 体检 | 启动前只读检查：主程序、引擎、存档位置对不对 |
+| 侧车 | 程序的后台部分，界面靠它干活；连不上时按界面提示重启即可 |
+| MCP | 让 AI Agent 操作本工具的接口，玩家不用管 |
+
 ## 你是不是也这样
 
 玩日文视觉小说，最耗时间的往往不是游戏本身：
@@ -103,7 +123,7 @@ GG_AGENT_WORKSPACE=~/GG-Agent GG_AGENT_PORT=8765 GG_AGENT_TOKEN=自己定一个 
 cd frontend && npm ci && npm run dev
 ```
 
-打开 http://127.0.0.1:1420 ，填上刚才定的 token 就能用。Windows PowerShell 里环境变量要逐条设，例如 `$env:GG_AGENT_PORT="8765"`。端点、安全形状和还没接的东西，[docs/sidecar-api.md](docs/sidecar-api.md) 写得很细。
+打开 http://127.0.0.1:1420 ，填上刚才定的 token 就能用。token 不用「编」出什么花样：随便定一串字符，启动命令和网页里填同一串即可，它只是防止本机其他网页乱连后台。桌面安装包版会自动生成并传递，玩家不用填。Windows PowerShell 里环境变量要逐条设，例如 `$env:GG_AGENT_PORT="8765"`。端点、安全形状和还没接的东西，[docs/sidecar-api.md](docs/sidecar-api.md) 写得很细。
 
 网盘下载是可选外挂：配置 `GG_AGENT_PAN_ENGINE` 指向你自己的 pan-engine 进程（见 [渠道规划](docs/channel-roadmap.md)）才会启用；或配置 `GG_AGENT_OPENLIST_URL` + `GG_AGENT_OPENLIST_TOKEN` 连你自装的 [OpenList](https://github.com/OpenListTeam/OpenList) 实例。都没配置时网盘链接会明确报错，不会假装入队。Tauri 桌面壳在 macOS 上跑通过调试包（spawn 侧车、读端口/token、退出收子进程），Windows 真机窗口启动还在收口；开发模式（浏览器 + 侧车）不需要 Rust。
 
