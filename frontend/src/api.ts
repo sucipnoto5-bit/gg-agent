@@ -2,7 +2,7 @@
 // token、错误形态、SSE 解析都收在这里，页面只管显示诚实的状态。
 
 import type {
-  ApiEndpoints, ApiErrorBody, ApiRequest, ApiResponse, SidecarEvent, SidecarInfo, Zone,
+  ApiEndpoints, ApiErrorBody, ApiRequest, ApiResponse, JobsQuery, SidecarEvent, SidecarInfo, Zone,
 } from "./types/api";
 
 export type { ApiErrorBody, Job, SidecarEvent } from "./types/api";
@@ -84,10 +84,23 @@ function post<K extends keyof ApiEndpoints>(path: string, body: ApiRequest<K>) {
   return request<ApiResponse<K>>("POST", path, body);
 }
 
+// 只带给了值的筛选条件；一个都没给就不出现查询串，路径和原先一样。
+function jobsQuery(query: JobsQuery): string {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== undefined) params.set(key, String(value));
+  }
+  const text = params.toString();
+  return text ? `?${text}` : "";
+}
+
 export const api = {
   health: () => request<ApiResponse<"health">>("GET", "/health"),
   version: () => request<ApiResponse<"version">>("GET", "/version"),
   status: () => request<ApiResponse<"status">>("GET", "/api/status"),
+  workspaces: () => request<ApiResponse<"workspaces">>("GET", "/api/workspaces"),
+  // 切换工作区：只打开已有目录；有任务在跑会 409 workspace_busy，不打断任务。
+  openWorkspace: (path: string) => post<"openWorkspace">("/api/workspaces/open", { path }),
   files: (zone: Zone = "downloads") => request<ApiResponse<"files">>("GET", `/api/files?zone=${zone}`),
   games: () => request<ApiResponse<"games">>("GET", "/api/library/games"),
   scan: () => request<ApiResponse<"scan">>("POST", "/api/library/scan"),
@@ -112,8 +125,14 @@ export const api = {
     post<"repairVolumes">("/api/extract/volumes/repair", { archive, renames }),
   verifyVolumes: (archive: string, checklist: string) =>
     post<"verifyVolumes">("/api/extract/volumes/verify", { archive, checklist }),
-  jobs: () => request<ApiResponse<"jobs">>("GET", "/api/jobs"),
+  jobs: (query: JobsQuery = {}) => request<ApiResponse<"jobs">>("GET", `/api/jobs${jobsQuery(query)}`),
   job: (id: string) => request<ApiResponse<"job">>("GET", `/api/jobs/${encodeURIComponent(id)}`),
+  // 取消：排队中立即生效，运行中只置取消标记、等检查点停下。重试用
+  // 原参数新建任务（retry_of 指回原任务），原记录保留；密码只进请求体。
+  cancelJob: (id: string) =>
+    request<ApiResponse<"cancelJob">>("POST", `/api/jobs/${encodeURIComponent(id)}/cancel`),
+  retryJob: (id: string, extra: ApiRequest<"retryJob"> = {}) =>
+    post<"retryJob">(`/api/jobs/${encodeURIComponent(id)}/retry`, extra),
   detect: (text: string) => post<"detect">("/api/downloads/detect", { text }),
   download: (text: string, expected_sha256?: string) =>
     post<"download">("/api/downloads", { text, expected_sha256 }),
@@ -125,6 +144,22 @@ export const api = {
     post<"cleanupConfirm">("/api/cleanup/confirm", { plan_id, confirmed: true }),
   cleanupExecute: (plan_id: string, confirmation_token: string) =>
     post<"cleanupExecute">("/api/cleanup/execute", { plan_id, confirmation_token }),
+  // 隔离区：恢复是单人单份（一次一条），过期清理可整批或挑子集；确认
+  // 要显式 acknowledge_permanent，因为清理是真删，不进回收站。
+  quarantine: () => request<ApiResponse<"quarantine">>("GET", "/api/quarantine"),
+  quarantineRestorePlan: (path: string) =>
+    post<"quarantineRestorePlan">("/api/quarantine/restore/plan", { path }),
+  quarantineRestoreConfirm: (plan_id: string) =>
+    post<"quarantineRestoreConfirm">("/api/quarantine/restore/confirm", { plan_id, confirmed: true }),
+  quarantineRestore: (plan_id: string, confirmation_token: string) =>
+    post<"quarantineRestore">("/api/quarantine/restore", { plan_id, confirmation_token }),
+  quarantinePurgePlan: (paths?: string[]) =>
+    post<"quarantinePurgePlan">("/api/quarantine/purge/plan", paths ? { paths } : {}),
+  quarantinePurgeConfirm: (plan_id: string) =>
+    post<"quarantinePurgeConfirm">(
+      "/api/quarantine/purge/confirm", { plan_id, confirmed: true, acknowledge_permanent: true }),
+  quarantinePurge: (plan_id: string, confirmation_token: string) =>
+    post<"quarantinePurge">("/api/quarantine/purge", { plan_id, confirmation_token }),
   uninstallPlan: (game: string) => post<"uninstallPlan">("/api/uninstall/plan", { game }),
   uninstallConfirm: (plan_id: string) =>
     post<"uninstallConfirm">("/api/uninstall/confirm", { plan_id, confirmed: true }),

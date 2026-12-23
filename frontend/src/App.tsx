@@ -18,11 +18,16 @@ import {
   type VaultState,
 } from "./api";
 import { AppShell } from "./shell/AppShell";
+import { TaskActions } from "./shell/Panels";
 import { combineJobs, isUserArea, taskDetail, taskDisplay, topDirs } from "./shell/model";
 import { PrelaunchReportView, SafetyConfirmModal, SecretField, TaskStatusBadge, TranslateOverlay } from "./components";
 import type {
   CleanupPlan,
   PrelaunchReport,
+  QuarantineEntry,
+  QuarantineList,
+  QuarantineRestorePlan,
+  QuarantinePurgePlan,
   SidecarStatus,
   StorageReport,
   UninstallPlan,
@@ -55,7 +60,7 @@ function ErrorBox({ error }: { error: string }) {
   return error ? <p className="error">{error}</p> : null;
 }
 
-function JobList({ jobs, kind }: { jobs: Job[]; kind?: string }) {
+function JobList({ jobs, kind, onJob }: { jobs: Job[]; kind?: string; onJob: (job: Job) => void }) {
   const shown = kind ? jobs.filter((j) => j.kind === kind) : jobs;
   if (!shown.length) return <p className="muted">还没有任务。</p>;
   return (
@@ -69,6 +74,7 @@ function JobList({ jobs, kind }: { jobs: Job[]; kind?: string }) {
             <progress value={j.progress} max={1} />
           )}
           <div className="muted">{taskDetail(j)}</div>
+          <TaskActions job={j} onChange={onJob} />
         </li>
       ))}
     </ul>
@@ -80,6 +86,7 @@ export default function App() {
   const [connDetail, setConnDetail] = useState("");
   const [status, setStatus] = useState<SidecarStatus | null>(null);
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [jobTotal, setJobTotal] = useState(0);
   const [events, setEvents] = useState<Pick<SidecarEvent, "kind" | "ts">[]>([]);
   const [stream, setStream] = useState<StreamState | "off">("off");
   const [runtime, setRuntime] = useState("");
@@ -96,6 +103,7 @@ export default function App() {
       if (current !== generation.current) return;
       setStatus(s);
       setJobs(snapshot.jobs);
+      setJobTotal(snapshot.total);
       setConn("connected");
       setConnDetail("");
     } catch (e) {
@@ -114,17 +122,24 @@ export default function App() {
         if (evt.kind === "job") {
           const job = evt.data;
           setJobs((prev) => combineJobs(prev, [job]));
-          if (job.status === "done" || job.status === "failed") {
+          if (job.status === "done" || job.status === "failed" || job.status === "cancelled") {
             setRefreshKey((k) => k + 1); // 任务落地后各页列表重新拉
           }
         }
         if (["cleanup", "uninstall", "library", "passwords"].includes(evt.kind)) {
           setRefreshKey((k) => k + 1);
         }
+        if (evt.kind === "workspace") {
+          // 别的窗口切了工作区：整页重载拿新工作区的状态、任务与事件流。
+          window.location.reload();
+        }
       },
       setStream,
     );
   }, []);
+
+  // 取消/重试接口直接回任务快照，先合进列表，不等 SSE 那一帧。
+  const updateJob = useCallback((job: Job) => setJobs((prev) => combineJobs(prev, [job])), []);
 
   const disconnect = useCallback(() => {
     generation.current++;
@@ -179,10 +194,11 @@ export default function App() {
     </>}
   </section>;
   return <><AppShell connected={conn === "connected"} status={status} stream={stream} jobs={jobs}
+    jobTotal={jobTotal} updateJob={updateJob}
     refresh={refreshKey} connection={connection}>
     {(page, share) => <>
-      {page === "获取游戏" && <DownloadPage jobs={jobs} refreshKey={refreshKey} status={status} initialText={share} />}
-      {page === "解压" && <ExtractPage jobs={jobs} refreshKey={refreshKey} />}
+      {page === "获取游戏" && <DownloadPage jobs={jobs} onJob={updateJob} refreshKey={refreshKey} status={status} initialText={share} />}
+      {page === "解压" && <ExtractPage jobs={jobs} onJob={updateJob} refreshKey={refreshKey} />}
       {page === "翻译工坊" && <TranslatePage refreshKey={refreshKey} />}
       {page === "存储与清理" && <LibraryPage refreshKey={refreshKey} />}
       {page === "设置" && <SettingsPage status={status} events={events} runtime={runtime} stream={stream} onReconnect={connect} />}
@@ -212,8 +228,8 @@ function sourceName(value: string) {
   catch { return "来源未知"; }
 }
 
-function DownloadPage({ jobs, refreshKey, status, initialText }: {
-  jobs: Job[]; refreshKey: number; status: SidecarStatus | null; initialText: string;
+function DownloadPage({ jobs, onJob, refreshKey, status, initialText }: {
+  jobs: Job[]; onJob: (job: Job) => void; refreshKey: number; status: SidecarStatus | null; initialText: string;
 }) {
   const [text, setText] = useState(initialText);
   const [sha, setSha] = useState("");
@@ -334,7 +350,7 @@ function DownloadPage({ jobs, refreshKey, status, initialText }: {
       </section>
       <section className="card">
         <h2>任务</h2>
-        <JobList jobs={jobs} kind="download" />
+        <JobList jobs={jobs} onJob={onJob} kind="download" />
         {tasks.length === 0 && <p className="muted">还没有下载任务。把链接粘贴到上面，点「开始下载」就会出现在这里。</p>}
         {tasks.length > 0 && (
           <table>
@@ -354,7 +370,7 @@ function DownloadPage({ jobs, refreshKey, status, initialText }: {
   );
 }
 
-function ExtractPage({ jobs, refreshKey }: any) {
+function ExtractPage({ jobs, onJob, refreshKey }: any) {
   const [files, setFiles] = useState<any[]>([]);
   const [archive, setArchive] = useState("");
   const [password, setPassword] = useState("");
@@ -646,7 +662,7 @@ function ExtractPage({ jobs, refreshKey }: any) {
         <ErrorBox error={verifyError} />
         {verifyJobState && <VolumeVerifyResult job={verifyJobState} />}
         <h3>逐卷校验任务</h3>
-        <JobList jobs={jobs} kind="volume-verify" />
+        <JobList jobs={jobs} onJob={onJob} kind="volume-verify" />
       </section>
       <PasswordVaultCard
         refreshKey={refreshKey}
@@ -664,7 +680,7 @@ function ExtractPage({ jobs, refreshKey }: any) {
             再重新解压。
           </p>
         )}
-        <JobList jobs={jobs} kind="extract" />
+        <JobList jobs={jobs} onJob={onJob} kind="extract" />
       </section>
     </>
   );
@@ -1042,6 +1058,111 @@ function TranslatePage({ refreshKey }: any) {
   );
 }
 
+// 隔离区卡片（issue #59）：列表只读；恢复与过期清理都按
+// 计划 → 明确确认 → 执行。过期清理是真删，确认文案单独说死。
+function QuarantineCard({ refreshKey, onChanged }: { refreshKey: number; onChanged: () => void }) {
+  const [list, setList] = useState<QuarantineList | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const [restorePlan, setRestorePlan] = useState<QuarantineRestorePlan | null>(null);
+  const [purgePlan, setPurgePlan] = useState<QuarantinePurgePlan | null>(null);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let active = true;
+    api.quarantine().then((d) => { if (active) { setList(d); setLoadError(""); } })
+      .catch((e) => { if (active) setLoadError(errorText(e)); });
+    return () => { active = false; };
+  }, [refreshKey]);
+  const run = async (fn: () => Promise<void>) => {
+    setBusy(true);
+    setError("");
+    try { await fn(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+  };
+  const expiredOnly = list?.entries.filter((e) => e.expired) ?? [];
+  return <section className="card">
+    <h2>隔离区</h2>
+    <p className="muted">清理和卸载的文件先隔离在这里（保留 {list?.retain_days ?? 30} 天，可复原），
+      过了保留期的清理是真删。删除、恢复前都会让你核对范围。</p>
+    {loadError ? <ErrorBox error={loadError} /> : !list ? <p className="muted">正在读取隔离区…</p> :
+      list.entries.length === 0 ? <p className="muted">隔离区是空的。</p> : <>
+        <p className="muted">
+          共 {list.entries.length} 项 · {formatBytes(list.total_bytes)}
+          {list.expired_count > 0 && <> · 过期 {list.expired_count} 项（{formatBytes(list.expired_bytes)}）</>}
+          {list.orphan_meta.count > 0 && <> · {list.orphan_meta.count} 条只剩记录、文件本体已不在</>}
+        </p>
+        <table>
+          <thead><tr><th>原位置</th><th>大小</th><th>进入原因</th><th>状态</th><th></th></tr></thead>
+          <tbody>
+            {list.entries.map((entry: QuarantineEntry) => (
+              <tr key={entry.id}>
+                <td className="mono">{entry.original ?? entry.name}{entry.conflict && <span className="error">（原位置已有同名文件）</span>}</td>
+                <td>{formatBytes(entry.size)}</td>
+                <td>{entry.reason}</td>
+                <td>{entry.expired ? "已过保留期" :
+                  `保留至 ${new Date(entry.expires_at * 1000).toLocaleDateString()}`}</td>
+                <td>
+                  {entry.restorable ? (
+                    <button disabled={busy} onClick={() => run(async () => {
+                      setRestorePlan(await api.quarantineRestorePlan(entry.id));
+                    })}>恢复…</button>
+                  ) : <span className="muted">{entry.restore_blocked_reason ?? "无法恢复"}</span>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {list.warnings.length > 0 && <ul className="muted">{list.warnings.map((w) => <li key={w}>{w}</li>)}</ul>}
+        {expiredOnly.length > 0 && <div className="row">
+          <button disabled={busy} onClick={() => run(async () => {
+            setPurgePlan(await api.quarantinePurgePlan());
+          })}>清理过期的 {expiredOnly.length} 项（真删）</button>
+        </div>}
+      </>}
+    {/* 恢复确认：展示条目与落点，冲突时先说明不允许覆盖 */}
+    {restorePlan && <SafetyConfirmModal
+      kind="restore"
+      scope={{
+        plan_id: restorePlan.plan_id,
+        items: [{ path: restorePlan.entry.original, size: restorePlan.entry.size, zone: "downloads" }],
+        total_bytes: restorePlan.entry.size,
+        detail: restorePlan.conflict
+          ? `原位置已有同名文件，需要先处理后才能恢复：${restorePlan.entry.original ?? restorePlan.entry.name}`
+          : `恢复到原位置：${restorePlan.entry.original ?? restorePlan.entry.name}`,
+      }}
+      onClose={() => setRestorePlan(null)}
+      onConfirm={async (planId: string) => {
+        const receipt = await api.quarantineRestoreConfirm(planId);
+        const done = await api.quarantineRestore(planId, receipt.confirmation_token);
+        setNotice(`已恢复 ${done.restored}`);
+        setRestorePlan(null);
+        onChanged();
+      }} />}
+    {/* 过期清理确认：明确真删、不进回收站 */}
+    {purgePlan && <SafetyConfirmModal
+      kind="purge"
+      scope={{
+        plan_id: purgePlan.plan_id,
+        items: purgePlan.items.map((entry) => ({
+          path: entry.original, size: entry.size, zone: "downloads",
+        })),
+        total_bytes: purgePlan.total_bytes,
+        detail: `仅限超过保留期（${purgePlan.retain_days} 天）的条目；执行后不可恢复。`,
+      }}
+      onClose={() => setPurgePlan(null)}
+      onConfirm={async (planId: string) => {
+        const receipt = await api.quarantinePurgeConfirm(planId);
+        const done = await api.quarantinePurge(planId, receipt.confirmation_token);
+        setNotice(`已清理 ${done.purged.length} 项（${formatBytes(done.purged_bytes)}）` +
+          (done.failed.length ? `，${done.failed.length} 项失败` : ""));
+        setPurgePlan(null);
+        onChanged();
+      }} />}
+    {notice && <p className="ok">{notice}</p>}
+    <ErrorBox error={error} />
+  </section>;
+}
+
 function LibraryPage({ refreshKey }: any) {
   const [games, setGames] = useState<any[]>([]);
   const [storage, setStorage] = useState<StorageReport | null>(null);
@@ -1132,6 +1253,8 @@ function LibraryPage({ refreshKey }: any) {
             reload();
           }} />}
       </section>
+
+      <QuarantineCard refreshKey={refreshKey + localRefresh} onChanged={reload} />
 
       <section className="card">
         <h2>部署解压产物</h2>

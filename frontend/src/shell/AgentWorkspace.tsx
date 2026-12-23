@@ -251,8 +251,9 @@ function JobOutcome({ receipt, job }: { receipt: Job; job: Job }) {
   </div>;
 }
 
-function Reply({ answer, current, session, jobs, navigate }: {
-  answer: Answer; current: boolean; session: Session; jobs: Job[]; navigate?: (page: Page) => void;
+function Reply({ answer, current, session, jobs, onJob, navigate }: {
+  answer: Answer; current: boolean; session: Session; jobs: Job[]; onJob: (job: Job) => void;
+  navigate?: (page: Page) => void;
 }) {
   const { plan, job, page } = answer;
   return <div className="agent-reply">
@@ -283,13 +284,14 @@ function Reply({ answer, current, session, jobs, navigate }: {
       </div>}
       {answer.report && <PrelaunchReportView report={answer.report} />}
       {job && <JobOutcome key={job.id} receipt={job} job={jobs.find(item => item.id === job.id) ?? job} />}
-      {current && answer.tasks && <Tasks jobs={jobs} privacy={false} />}
+      {current && answer.tasks && <Tasks jobs={jobs} privacy={false} onChange={onJob} />}
     </div>
   </div>;
 }
 
-export function AgentWorkspace({ session, jobs, popOut, navigate, visible }: {
-  session: Session; jobs: Job[]; popOut?: () => void; navigate?: (page: Page) => void; visible: boolean;
+export function AgentWorkspace({ session, jobs, onJob, popOut, navigate, visible }: {
+  session: Session; jobs: Job[]; onJob: (job: Job) => void; popOut?: () => void;
+  navigate?: (page: Page) => void; visible: boolean;
 }) {
   const { turns, draft, setDraft, busy, send, clear } = session;
   const input = useRef<HTMLTextAreaElement>(null);
@@ -322,7 +324,7 @@ export function AgentWorkspace({ session, jobs, popOut, navigate, visible }: {
       </div> : <div className="agent-thread" ref={thread} role="log" aria-label="当前对话">
         {turns.map((turn, i) => <article key={i}>
           <p className="agent-prompt">{turn.prompt}</p>
-          <Reply answer={turn.answer} session={session} current={i === turns.length - 1 && !busy} jobs={jobs} navigate={navigate} />
+          <Reply answer={turn.answer} session={session} current={i === turns.length - 1 && !busy} jobs={jobs} onJob={onJob} navigate={navigate} />
         </article>)}
       </div>}
       <div className="agent-entry">
@@ -345,7 +347,7 @@ export function AgentWorkspace({ session, jobs, popOut, navigate, visible }: {
         <div className="agent-foot">对话仅在当前窗口保留 · 后台任务可跨窗口查看</div>
       </div>
     </div>
-    {showTasks && <div className="agent-thread"><h2>后台任务</h2><Tasks jobs={jobs} privacy={false} /></div>}
+    {showTasks && <div className="agent-thread"><h2>后台任务</h2><Tasks jobs={jobs} privacy={false} onChange={onJob} /></div>}
     {showMcp && <div className="agent-thread"><McpPanel /></div>}
   </section>;
 }
