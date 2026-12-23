@@ -5,6 +5,7 @@ fs 工作区边界、MCP 工具暴露形状、取消、侧车 HTTP 端点全链�
 """
 
 import json
+import os
 import sys
 import threading
 import time
@@ -197,3 +198,14 @@ def test_sidecar_agent_endpoints(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_mcp_servers_env_carries_pythonpath(tmp_path):
+    """真机实测 #132：内核在工作区启动 MCP 子进程，包未安装时
+    -m gg_agent 找不到模块握手断。env 必须带包所在目录。"""
+    from gg_agent.agent.acp import mcp_servers_for
+
+    servers = mcp_servers_for(tmp_path)
+    env = {e["name"]: e["value"] for e in servers[0]["env"]}
+    assert "PYTHONPATH" in env
+    assert (Path(env["PYTHONPATH"].split(os.pathsep)[0]) / "gg_agent").is_dir()

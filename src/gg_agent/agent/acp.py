@@ -321,12 +321,20 @@ def mcp_servers_for(workspace_root: Path) -> list[dict]:
     走本机 gg-agent CLI 的 mcp 子命令（stdio）；打包后 sys.executable
     是侧车本体时同样成立（侧车入口带 CLI 分发，见 cli_registry）。
     """
+    # 内核在工作区目录启动 MCP 子进程，包未安装（开发/侧车源码形态）
+    # 时 -m gg_agent 找不到模块、握手直接断。把包所在目录经
+    # PYTHONPATH 传给子进程；已安装时该目录同样无害。
+    pkg_parent = str(Path(__file__).resolve().parent.parent.parent)
+    env = [{"name": "PYTHONPATH", "value": pkg_parent}]
+    existing = os.environ.get("PYTHONPATH")
+    if existing and existing != pkg_parent:
+        env[0]["value"] = pkg_parent + os.pathsep + existing
     return [
         {
             "name": "gg-agent",
             "command": sys.executable,
             "args": ["-m", "gg_agent", "mcp", str(workspace_root)],
-            "env": [],
+            "env": env,
         }
     ]
 
@@ -467,6 +475,21 @@ class AgentSessionManager:
             session.acp_session_id = created.get("sessionId")
             if not session.acp_session_id:
                 raise AcpError("内核没返回 sessionId")
+            # 显式选 workspace-write 模式（若内核提供）：审批走
+            # session/request_permission 转前端卡片，而不是被内核
+            # 本地配置的 approval_policy=never 直接拒绝工具调用
+            # （#132 云机实测）。不支持 set_mode 的内核忽略即可。
+            modes = (created.get("modes") or {}).get("availableModes") or []
+            if any(m.get("id") == "workspace-write" for m in modes if isinstance(m, dict)):
+                with contextlib.suppress(Exception):
+                    client.request(
+                        "session/set_mode",
+                        {
+                            "sessionId": session.acp_session_id,
+                            "modeId": "workspace-write",
+                        },
+                        timeout=30,
+                    )
             session.status = "idle"
             self._emit(
                 session,
