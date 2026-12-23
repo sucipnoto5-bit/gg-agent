@@ -164,12 +164,55 @@ def test_microsoft_and_google_free_shapes():
 
 
 def test_clipboard_watcher_dedupe_and_ocr_stub():
-    texts = iter(["第一句", "第一句", "第二句", ""])
+    texts = iter(["", "第一句", "第一句", "第二句", ""])  # 首个为 start 基线
     got = []
-    w = ClipboardWatcher(got.append, reader=lambda: next(texts, ""))
-    assert w.poll_once() is True
-    assert w.poll_once() is False  # 去重
-    assert w.poll_once() is True
+    w = ClipboardWatcher(got.append, reader=lambda: next(texts, ""), interval=60)
+    w.start()  # 工作线程消费队列；interval 大，靠手动 poll_once 驱动
+    try:
+        assert w.poll_once() is True
+        assert w.poll_once() is False  # 去重
+        assert w.poll_once() is True
+        assert w.wait_idle(3)
+    finally:
+        w.stop()
     assert got == ["第一句", "第二句"]
     assert ClipboardWatcher(got.append, reader=None).available in (True, False)
     assert OcrSource().status()["available"] is False
+
+
+def test_clipboard_slow_callback_does_not_block_polling():
+    import threading
+    import time
+
+    texts = iter(["", "一", "二", "三"])  # 首个为 start 基线
+    got = []
+    release = threading.Event()
+
+    def slow(text):
+        release.wait(5)
+        got.append(text)
+
+    w = ClipboardWatcher(slow, reader=lambda: next(texts, ""), interval=0.01)
+    w.start()
+    try:
+        # 第一句卡在慢回调里时，轮询仍能收下后续两句（入队不阻塞）
+        deadline = time.monotonic() + 3
+        while w.status()["queued"] < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert w.status()["queued"] == 2
+        assert w.status()["dropped_total"] == 0
+    finally:
+        release.set()
+        assert w.wait_idle(3)
+        w.stop()
+    assert got == ["一", "二", "三"]
+
+
+def test_clipboard_queue_full_drops_oldest_and_counts():
+    texts = iter(["a", "b", "c", "d"])
+    got = []
+    w = ClipboardWatcher(got.append, reader=lambda: next(texts, ""), queue_size=2)
+    for _ in range(4):  # 未 start：只入队，验证满队列口径
+        assert w.poll_once() is True
+    assert w.dropped_total == 2
+    assert w.status()["queued"] == 2
