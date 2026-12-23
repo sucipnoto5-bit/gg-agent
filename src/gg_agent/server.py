@@ -1200,7 +1200,8 @@ class SidecarApp:
                 self._agent.close_all()
                 self._agent = AgentSessionManager(root, publish=publish_event, env=self._agent.env)
                 self.ws = new_ws
-                self.reg = ToolRegistry(new_ws)
+                # 与初始构造同一套 scheduler，切工作区后端不分叉
+                self.reg = ToolRegistry(new_ws, scheduler=self.scheduler)
                 self._workspace_source = "switch"
                 self._watcher = DirectoryWatcher(
                     root / "downloads", stable_seconds=self._watch_stable_seconds

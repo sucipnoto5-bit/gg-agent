@@ -800,6 +800,9 @@ export interface ApiEndpoints {
   downloads: Endpoint<void, DownloadInfo & { tasks: DownloadTask[] }>;
   qrStart: Endpoint<{ provider: string }, { id: string; image: string; hint: string }>;
   qrStatus: Endpoint<void, { pending: Array<Record<string, unknown>> }>;
+  // 扫码进度只能问 qrPoll（state 分支）；qrStatus 是验证码挂起列表，
+  // 二维码 id 不在里面，拿它当进度第一次轮询就误报登录已了结。
+  qrPoll: Endpoint<{ provider: string; qr_id: string }, { state: string; account?: string; hint?: string }>;
   cleanupPlan: Endpoint<{ paths?: string[] }, CleanupPlan>;
   cleanupConfirm: Endpoint<ConfirmRequest, PlanConfirmation>;
   cleanupExecute: Endpoint<PlanConfirmation, CleanupResult>;

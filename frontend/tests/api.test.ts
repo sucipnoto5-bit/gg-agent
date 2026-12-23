@@ -18,6 +18,15 @@ afterEach(() => vi.unstubAllGlobals());
 beforeEach(() => setToken(""));
 
 describe("侧车契约", () => {
+  it("扫码进度问 qrPoll 并编码 provider/qr_id，不拿验证码列表当进度", async () => {
+    const fetchMock = vi.fn(async (_path: string, _init: RequestInit) => Response.json({ state: "waiting" }));
+    vi.stubGlobal("fetch", fetchMock);
+    await api.qrPoll("baidu", "qr 1/2");
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
+      "/api/downloads/qr/poll?provider=baidu&qr_id=qr%201%2F2",
+    ]);
+  });
+
   it("文件列表和单任务查询只发 GET，不附带请求体", async () => {
     const fetchMock = vi.fn(async (_path: string, _init: RequestInit) => Response.json({}));
     vi.stubGlobal("fetch", fetchMock);
