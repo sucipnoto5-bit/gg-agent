@@ -99,6 +99,14 @@ class ToolRegistry:
             "deploy": (self.deploy, False),
             "cleanup_plan": (self.cleanup_plan, False),
             "cleanup_execute": (self.cleanup_execute, True),
+            # #101 扩充：只读为主，备份是新增文件不删东西，均非破坏性；
+            # 恢复/清理执行仍走计划+确认 token，不在这里开后门。
+            "library_games": (self.library_games, False),
+            "quarantine_list": (self.quarantine_list, False),
+            "save_locations": (self.save_locations, False),
+            "save_backup": (self.save_backup, False),
+            "locale_tools": (self.locale_tools, False),
+            "translate_status": (self.translate_status, False),
         }
 
     def list_tools(self) -> list[dict]:
@@ -257,6 +265,98 @@ class ToolRegistry:
             ):
                 moved.append(str(recycle(p, self.ws.root / ".quarantine").location))
         return {"quarantined": moved}
+
+    # -- #101 扩充工具 -----------------------------------------------------
+    def library_games(self) -> dict:
+        with db.connect(self.ws.db_path) as conn:
+            rows = conn.execute(
+                "SELECT name,path,size_mb,save_path,version FROM installed_games ORDER BY name"
+            ).fetchall()
+        return {
+            "games": [
+                {
+                    "name": r["name"],
+                    "path": r["path"],
+                    "size_mb": r["size_mb"],
+                    "save_path": r["save_path"],
+                    "version": r["version"],
+                    "exists": Path(r["path"]).is_dir(),
+                }
+                for r in rows
+            ]
+        }
+
+    def quarantine_list(self) -> dict:
+        from gg_agent.core import safety
+
+        roots = [(self.ws.root / ".quarantine", ".quarantine")]
+        scan = safety.scan_quarantine(roots)
+        return {
+            "entries": [
+                {
+                    "path": str(e.path),
+                    "size": e.size,
+                    "expired": e.expired,
+                }
+                for e in scan.entries
+            ],
+            "total_bytes": sum(e.size + e.meta_size for e in scan.entries),
+            "retain_days": safety.QUARANTINE_RETAIN_DAYS,
+            "warnings": scan.warnings,
+        }
+
+    def save_locations(self, game_name: str) -> dict:
+        from gg_agent.m5_library.save_backup import discover_save_locations, location_stats
+
+        game_dir = self.ws.root / "games" / game_name
+        locations = discover_save_locations(game_dir, game_name)
+        return {
+            "game": game_name,
+            "locations": [
+                {
+                    "path": str(loc.path),
+                    "kind": loc.kind,
+                    "source": loc.source,
+                    **location_stats(loc.path),
+                }
+                for loc in locations
+            ],
+        }
+
+    def save_backup(self, game_name: str, label: str | None = None) -> dict:
+        from gg_agent.m5_library.save_backup import (
+            create_backup_archive,
+            discover_save_locations,
+        )
+
+        game_dir = self.ws.root / "games" / game_name
+        locations = discover_save_locations(game_dir, game_name)
+        if not locations:
+            raise ValueError(f"没找到 {game_name} 的存档位置，先确认游戏已部署")
+        dest_dir = self.ws.root / "backups"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        result = create_backup_archive(
+            game_name=game_name,
+            version=None,
+            locations=locations,
+            dest_dir=dest_dir,
+            label=label,
+        )
+        return result if isinstance(result, dict) else {"archive": str(result)}
+
+    def locale_tools(self) -> dict:
+        from gg_agent.m5_library.locale_launch import detect_locale_tools
+
+        return detect_locale_tools()
+
+    def translate_status(self) -> dict:
+        from gg_agent.m3_translator.luna_ws import LunaWsConsumer
+
+        consumer = LunaWsConsumer()
+        return {
+            "luna_ws": consumer.status(),
+            "detail": "内置翻译层见 #93/#95；此处只报 Luna 原文通道状态",
+        }
 
 
 def run_pipeline(ws: Workspace, source: str, game_name: str) -> dict:

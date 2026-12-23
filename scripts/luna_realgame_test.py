@@ -50,7 +50,8 @@ while time.time() < deadline:
         print(f"[剪贴板新译文] {clip[:60]}", flush=True)
     left = int(deadline - time.time())
     if left % 30 < 5:
-        print(f"[{120 - left}s] WS 原文 {len(texts)} 条 / 剪贴板译文 {len(trans_snips)} 条", flush=True)
+        msg = f"WS 原文 {len(texts)} 条 / 剪贴板译文 {len(trans_snips)} 条"
+        print(f"[{120 - left}s] {msg}", flush=True)
 consumer.stop()
 
 print("== 结果")

@@ -31,3 +31,19 @@ def _mcp(args: list[str]) -> int:
 
     serve(ToolRegistry(Workspace(args[0])))
     return 0
+
+
+@register("mcp-fetch", "启动网页抓取 MCP server（#101 内置）")
+def _mcp_fetch(args: list[str]) -> int:
+    from gg_agent.agent.mcp_extra import serve_extra
+
+    serve_extra("fetch")
+    return 0
+
+
+@register("mcp-fs", "启动文件系统 MCP server（限工作区）：mcp-fs <root>")
+def _mcp_fs(args: list[str]) -> int:
+    from gg_agent.agent.mcp_extra import serve_extra
+
+    serve_extra("fs", args[0])
+    return 0
