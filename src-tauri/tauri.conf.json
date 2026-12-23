@@ -37,6 +37,11 @@
     ],
     "resources": {
       "../dist/gg-agent-sidecar/_internal": "_internal"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
     }
   }
 }
