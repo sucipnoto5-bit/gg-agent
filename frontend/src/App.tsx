@@ -22,8 +22,23 @@ import { combineJobs, isUserArea, taskDetail, taskDisplay, topDirs } from "./she
 import { PrelaunchReportView, SafetyConfirmModal, SecretField, TaskStatusBadge, TranslateOverlay } from "./components";
 import type { CleanupPlan, PrelaunchReport, SidecarStatus, StorageReport, UninstallPlan } from "./types/api";
 import "./App.css";
+import "./PanLogin.css";
 
 type Conn = "checking" | "connected" | "unauthorized" | "unreachable" | "not_configured";
+
+// 引擎目前支持扫码出码的网盘（provider 与 pan-engine 一致）。新增网盘只需加一行。
+const PAN_PROVIDERS = [
+  { id: "baidu", name: "百度网盘", domain: "pan.baidu.com" },
+  { id: "pan123", name: "123云盘", domain: "www.123pan.com" },
+];
+
+/** 图标取自网盘官网自带的 favicon，取不到时退回首字，不使用自绘或臆造的图标。 */
+function PanIcon({ domain, name }: { domain: string; name: string }) {
+  const [failed, setFailed] = useState(false);
+  return failed
+    ? <span className="pan-icon pan-icon-fallback" aria-hidden="true">{name.slice(0, 1)}</span>
+    : <img className="pan-icon" src={`https://${domain}/favicon.ico`} alt="" width={22} height={22} onError={() => setFailed(true)} />;
+}
 
 function ErrorBox({ error }: { error: string }) {
   return error ? <p className="error">{error}</p> : null;
@@ -193,10 +208,14 @@ function DownloadPage({ jobs, refreshKey, status, initialText }: {
   const [qr, setQr] = useState<any>(null);
   const [qrMsg, setQrMsg] = useState("");
 
-  const startQr = async () => {
+  const [qrProvider, setQrProvider] = useState("");
+
+  const startQr = async (provider: string) => {
     setQrMsg("");
+    setQr(null);
+    setQrProvider(provider);
     try {
-      const r = await api.qrStart("baidu");
+      const r = await api.qrStart(provider);
       setQr(r);
       // 轮询扫码状态：该码从 pending 消失即登录流程了结（自动或手机确认）
       const timer = setInterval(() => {
@@ -272,12 +291,27 @@ function DownloadPage({ jobs, refreshKey, status, initialText }: {
         )}
       </section>
       <section className="card">
-        <h2>网盘扫码登录</h2>
-        <p className="muted">下载大文件或换号前，用百度 App 扫码；二维码由网盘引擎即时出码，约一分钟内有效。</p>
-        <button onClick={startQr}>出码</button>
-        {qr && <img src={qr.image} alt="网盘扫码登录" width={220} />}
+        <h2 className="title-with-help">
+          网盘登录
+          <span className="help-tip" tabIndex={0} role="note" aria-label="网盘登录说明">
+            ?
+            <span className="help-tip-body" role="tooltip">
+              下载大文件或换号前，点下面的网盘图标，再用对应的网盘 App 扫码登录。二维码约一分钟内有效，过期后再点一次图标即可重新出码。
+            </span>
+          </span>
+        </h2>
+        <div className="pan-providers">
+          {PAN_PROVIDERS.map((p) => (
+            <button key={p.id} className="pan-provider" aria-pressed={qrProvider === p.id} onClick={() => startQr(p.id)}>
+              <PanIcon domain={p.domain} name={p.name} />
+              <span>{p.name}</span>
+            </button>
+          ))}
+        </div>
+        {qr && <img src={qr.image} alt="网盘扫码登录二维码" width={220} />}
         {qr?.hint && <p className="muted">{qr.hint}</p>}
         {qrMsg && <p className="muted">{qrMsg}</p>}
+        <p className="muted small">目前支持扫码登录的网盘；其他网盘会陆续加入。</p>
       </section>
       <section className="card">
         <h2>任务</h2>

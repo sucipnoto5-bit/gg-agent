@@ -1,0 +1,12 @@
+/* 网盘登录：标题右侧「?」悬停/聚焦显示说明；下方一排网盘图标按钮 */
+.title-with-help { display: flex; align-items: center; gap: 8px; }
+.help-tip { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; border: 1px solid rgb(var(--line) / .5); font-size: .8rem; font-weight: 600; color: rgb(var(--muted)); cursor: help; }
+.help-tip:hover, .help-tip:focus { color: rgb(var(--accent)); border-color: rgb(var(--accent) / .7); outline: none; }
+.help-tip-body { display: none; position: absolute; left: 26px; top: -6px; z-index: 5; width: min(320px, 70vw); padding: 10px 12px; border: var(--hairline); border-radius: var(--radius-control); background: rgb(var(--raised)); box-shadow: var(--shadow-panel); font-size: .85rem; font-weight: 400; line-height: 1.5; color: rgb(var(--muted)); }
+.help-tip:hover .help-tip-body, .help-tip:focus .help-tip-body { display: block; }
+.pan-providers { display: flex; flex-wrap: wrap; gap: 10px; margin: 4px 0 12px; }
+.pan-provider { padding: 8px 14px; }
+.pan-provider[aria-pressed="true"] { border-color: rgb(var(--accent) / .8); background-color: rgb(var(--accent) / .15); }
+.pan-icon { width: 22px; height: 22px; border-radius: 5px; object-fit: contain; }
+.pan-icon-fallback { display: inline-flex; align-items: center; justify-content: center; background: rgb(var(--accent) / .25); font-size: .8rem; font-weight: 700; }
+.muted.small { font-size: .82rem; }
