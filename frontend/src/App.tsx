@@ -52,6 +52,7 @@ import onedriveIcon from "./assets/pan/onedrive.png";
 import dropboxIcon from "./assets/pan/dropbox.png";
 import megaIcon from "./assets/pan/mega.png";
 import pikpakIcon from "./assets/pan/pikpak.png";
+import telegramIcon from "./assets/pan/telegram.png";
 
 // 网盘清单（#123/#124）：官方 logo 随包，登录入口按 OpenList 驱动生成。
 // qr=扫码登录获取凭证；openlist=经中转层登录；none=免登；pending=待接明说。
@@ -69,12 +70,14 @@ const PAN_PROVIDERS = [
   { id: "dropbox", name: "Dropbox", icon: dropboxIcon, login: "openlist" },
   { id: "mega", name: "Mega", icon: megaIcon, login: "none" },
   { id: "pikpak", name: "PikPak", icon: pikpakIcon, login: "pending" },
+  { id: "telegram", name: "Telegram", icon: telegramIcon, login: "telegram" },
 ] as const;
 
 function linkKind(text: string): string {
   const t = text.trim();
   if (!t) return "";
   if (/magnet:\?/i.test(t)) return "识别为磁力链接，点下载即可";
+  if (/(t\.me|telegram\.me)\//i.test(t)) return "识别为 Telegram 链接，公开频道点下载即可，私有频道需登录";
   if (/(pan\.quark\.cn|pan\.baidu\.com|123pan|123865|mega\.nz|alipan\.com|drive\.uc\.cn|cloud\.189\.cn|yun\.139\.com|115\.com|drive\.google\.com|onedrive\.live\.com|1drv\.ms|dropbox\.com|pikpak\.com)/i.test(t))
     return "识别为网盘分享链接，点下载即可";
   if (/https?:\/\//i.test(t)) return "识别为直链，点下载即可";
@@ -301,7 +304,7 @@ function DownloadPage({ jobs, onJob, refreshKey, status, initialText }: {
     <>
       <section className="card">
         <h2>贴链接，点下载</h2>
-        <p className="muted">磁力、直链、网盘分享链接都行，整段分享文案也可以直接贴。</p>
+        <p className="muted">磁力、直链、网盘分享、Telegram 链接都行，整段分享文案也可以直接贴。</p>
         {status?.user_notice && <p className="muted">{status.user_notice}</p>}
         <textarea
           rows={3}
@@ -337,7 +340,7 @@ function DownloadPage({ jobs, onJob, refreshKey, status, initialText }: {
         {found && <p className="muted">{found}</p>}
       </section>
       <section className="card">
-        <h2>网盘登录</h2>
+        <h2>网盘与 Telegram 登录</h2>
         <p className="muted">点图标登录，凭证保存后下次免登。Mega 免登录，贴链接直接下。</p>
         <div className="pan-row">
           {PAN_PROVIDERS.map((p) => (
@@ -348,6 +351,7 @@ function DownloadPage({ jobs, onJob, refreshKey, status, initialText }: {
               title={p.name}
               onClick={() => {
                 if (p.login === "qr") void startQr(p.id);
+                else if (p.login === "telegram") { setPanSel(p.id); setQrMsg("Telegram 公开频道免登录，把 t.me 链接贴到上面点下载；私有频道需登录凭证，接入待接。"); }
                 else if (p.login === "none") { setPanSel(p.id); setQrMsg("Mega 免登录，把分享链接贴到上面点下载就行。"); }
                 else if (p.login === "openlist") { setPanSel(p.id); setQrMsg(`${p.name}经 OpenList 中转登录，配置好中转层后在这里获取凭证；未配置时贴分享链接可先试。`); }
                 else { setPanSel(p.id); setQrMsg(`${p.name}登录接入待接，贴分享链接可先试。`); }
