@@ -3,7 +3,7 @@ import type { TaskState } from "../components";
 
 export const pages = ["Agent", "游戏库", "获取游戏", "解压", "翻译工坊", "存档", "存储与清理", "设置"] as const;
 export type Page = typeof pages[number];
-export type Drawer = "tasks" | "search" | "add" | null;
+export type Drawer = "tasks" | "search" | "add" | "workspace" | null;
 export type Preferences = {
   theme: "ocean" | "mist" | "light" | "sakura";
   accent: "sky" | "lilac" | "sakura";
@@ -57,11 +57,21 @@ export function readPreferences(): Preferences {
 
 export function taskDisplay(job: Job): { state: TaskState; label?: string } {
   if (job.status === "failed") {
+    if (job.error?.code === "interrupted") return { state: "blocked", label: "被中断" };
     return job.error?.code === "password_required"
       ? { state: "needs_you", label: "需要密码" } : { state: "blocked", label: "失败" };
   }
+  // 已取消不是失败也不算完成：归到「没在跑」的闲置态，靠文字说清楚。
+  if (job.status === "cancelled") return { state: "idle", label: "已取消" };
   if (job.status === "queued") return { state: "idle" };
-  if (job.status === "running") return { state: "working" };
+  if (job.status === "running") {
+    return job.cancel_requested ? { state: "working", label: "正在取消" } : { state: "working" };
+  }
+  if (job.kind === "volume-verify") {
+    if (job.result?.status === "no_checklist") return { state: "needs_you", label: "需要校验列表" };
+    if (job.result?.status === "problems") return { state: "blocked", label: "发现分卷问题" };
+    return { state: "done", label: "校验通过" };
+  }
   if (job.result?.route === "pan-engine" && job.result.state === "submitted") {
     return { state: "idle", label: "已提交网盘" };
   }
@@ -88,10 +98,53 @@ export function topDirs(paths: string[]): string[] {
 
 // 只展示受控提示，不直接渲染引擎输出、查询字符串或任意异常文本。
 export function taskDetail(job: Job) {
-  if (job.error?.code === "password_required") return "请在解压页重新输入密码。";
+  if (job.error?.code === "password_required") return "需要解压密码：到解压页重新输入，或在任务中心补密码后重试。";
+  if (job.error?.code === "interrupted") return "本地服务重启时任务被打断，可以重试。";
   if (job.status === "failed") return "请检查文件和本地运行环境，再重新发起任务。";
+  if (job.status === "running" && job.cancel_requested) return "已请求取消，等当前步骤停下。";
+  if (job.status === "cancelled") {
+    return taskActions(job).retry ? "任务已取消，可以重试。" : "任务已取消；这类任务需要到对应页面重新发起。";
+  }
   if (job.result?.state === "submitted") return "等待网盘返回文件，暂未确认下载完成。";
   if (job.status !== "done") return job.status === "queued" ? "等待处理" : "正在处理";
+  if (job.kind === "volume-verify") {
+    if (job.result?.status === "no_checklist") return "没有可解析的校验列表，无法点名分卷。";
+    if (job.result?.status === "problems") return "报告含有缺卷、坏卷、多余卷或无法判定项。";
+    return "已完成逐卷校验。";
+  }
   if (job.kind === "extract") return job.result?.deployed ? "已解压并加入游戏库" : "已解压至工作区";
   return "已保存至下载区";
+}
+
+// 任务中心筛选。已取消也是闲置态，所以「进行中」要把它排除；「已结束」含取消。
+export const taskFilters = ["全部", "进行中", "需处理", "已结束"] as const;
+export type TaskFilter = typeof taskFilters[number];
+export function taskFilterMatches(job: Job, filter: TaskFilter): boolean {
+  if (filter === "全部") return true;
+  if (filter === "已结束") return job.status === "done" || job.status === "failed" || job.status === "cancelled";
+  const { state } = taskDisplay(job);
+  if (filter === "进行中") return (state === "working" || state === "idle") && job.status !== "cancelled";
+  return state === "blocked" || state === "needs_you";
+}
+
+// 后端只给这三种任务存了重试参数，其余类型重试会回 retry_unsupported。
+const retryableKinds = ["extract", "download", "openlist"];
+// 已请求取消的运行中任务不再给取消入口，等它落地；重试只对结束的任务开放。
+export function taskActions(job: Job): { cancel: boolean; retry: boolean } {
+  return {
+    cancel: (job.status === "queued" || job.status === "running") && !job.cancel_requested,
+    retry: (job.status === "failed" || job.status === "cancelled") && retryableKinds.includes(job.kind),
+  };
+}
+
+export function taskKindLabel(kind: string): string {
+  const labels: Record<string, string> = { extract: "解压", download: "下载", openlist: "网盘", "volume-verify": "分卷校验" };
+  return labels[kind] ?? "任务";
+}
+
+// 历史落库后 total 是全量条数；快照之后新建的任务还没算进去，取大者。
+export function historyNote(total: number | undefined, shown: number): string {
+  const count = Math.max(total ?? 0, shown);
+  return count > shown ? `共 ${count} 条任务记录，当前显示最近 ${shown} 条。`
+    : `共 ${count} 条任务记录，重启本地服务后仍会保留。`;
 }

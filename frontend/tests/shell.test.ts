@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { combineJobs, isUserArea, taskDetail, taskDisplay, topDirs } from "../src/shell/model";
+import {
+  combineJobs, historyNote, isUserArea, taskActions, taskDetail, taskDisplay, taskFilterMatches, taskFilters,
+  taskKindLabel, topDirs,
+} from "../src/shell/model";
 import type { Job } from "../src/types/api";
 
 const example: Job = {
@@ -18,6 +21,67 @@ describe("任务中心", () => {
     expect(taskDisplay(job).state).toBe("needs_you");
     expect(taskDisplay({ ...job, error: null }).state).toBe("blocked");
     expect(taskDetail(job)).not.toContain("内部事件文本");
+  });
+  it("逐卷校验任务按结果状态显示，不把校验报告当成下载回执", () => {
+    const noList = {
+      ...example, kind: "volume-verify", status: "done", result: { status: "no_checklist" },
+    } as Job;
+    const problems = {
+      ...example, kind: "volume-verify", status: "done", result: { status: "problems" },
+    } as Job;
+    const ok = {
+      ...example, kind: "volume-verify", status: "done", result: { status: "ok" },
+    } as Job;
+    expect(taskDisplay(noList)).toEqual({ state: "needs_you", label: "需要校验列表" });
+    expect(taskDetail(noList)).toContain("无法点名");
+    expect(taskDisplay(problems)).toEqual({ state: "blocked", label: "发现分卷问题" });
+    expect(taskDetail(problems)).toContain("缺卷、坏卷");
+    expect(taskDisplay(ok)).toEqual({ state: "done", label: "校验通过" });
+    expect(taskDetail(ok)).toBe("已完成逐卷校验。");
+  });
+  it("取消分两步：已请求时显示正在取消且不给入口，落地后是已取消并可重试", () => {
+    const requested = { ...example, cancel_requested: true } as Job;
+    expect(taskDisplay(requested)).toEqual({ state: "working", label: "正在取消" });
+    expect(taskDetail(requested)).toContain("等当前步骤停下");
+    expect(taskActions(requested).cancel).toBe(false);
+    const cancelled = { ...example, status: "cancelled" } as Job;
+    expect(taskDisplay(cancelled)).toEqual({ state: "idle", label: "已取消" });
+    expect(taskDetail(cancelled)).toBe("任务已取消，可以重试。");
+    expect(taskActions(cancelled)).toEqual({ cancel: false, retry: true });
+  });
+  it("服务重启打断的任务说明原因并可重试；没有重试参数的类型不给入口", () => {
+    const interrupted = {
+      ...example, status: "failed", error: { code: "interrupted", message: "内部事件文本" },
+    } as Job;
+    expect(taskDisplay(interrupted)).toEqual({ state: "blocked", label: "被中断" });
+    expect(taskDetail(interrupted)).toContain("重启");
+    expect(taskDetail(interrupted)).not.toContain("内部事件文本");
+    expect(taskActions(interrupted).retry).toBe(true);
+    const verify = { ...example, kind: "volume-verify", status: "failed" } as Job;
+    expect(taskActions(verify)).toEqual({ cancel: false, retry: false });
+    expect(taskDetail({ ...verify, status: "cancelled" } as Job)).toContain("对应页面");
+    expect(taskActions({ ...example, status: "done" } as Job)).toEqual({ cancel: false, retry: false });
+    expect(taskActions(example)).toEqual({ cancel: true, retry: false });
+  });
+  it("筛选：已取消不算进行中但算已结束；任务类型有可读名字", () => {
+    const cancelled = { ...example, status: "cancelled" } as Job;
+    const failed = { ...example, status: "failed" } as Job;
+    const done = { ...example, status: "done" } as Job;
+    for (const job of [example, cancelled, failed, done]) expect(taskFilterMatches(job, "全部")).toBe(true);
+    expect(taskFilterMatches(example, "进行中")).toBe(true);
+    expect(taskFilterMatches(cancelled, "进行中")).toBe(false);
+    expect(taskFilterMatches(failed, "需处理")).toBe(true);
+    for (const job of [failed, cancelled, done]) expect(taskFilterMatches(job, "已结束")).toBe(true);
+    expect(taskFilterMatches(example, "已结束")).toBe(false);
+    expect(taskFilters).toContain("已结束");
+    expect([taskKindLabel("extract"), taskKindLabel("volume-verify"), taskKindLabel("openlist")])
+      .toEqual(["解压", "分卷校验", "网盘"]);
+    expect(taskKindLabel("something-new")).toBe("任务");
+  });
+  it("历史条数：全量比快照多时如实说明只显示最近一段", () => {
+    expect(historyNote(250, 100)).toBe("共 250 条任务记录，当前显示最近 100 条。");
+    expect(historyNote(3, 5)).toBe("共 5 条任务记录，重启本地服务后仍会保留。");
+    expect(historyNote(undefined, 2)).toBe("共 2 条任务记录，重启本地服务后仍会保留。");
   });
   it("断线后迟到的旧快照不覆盖较新的任务结果", () => {
     const done = { ...example, status: "done", updated_at: 2 } as const;

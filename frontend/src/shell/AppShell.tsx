@@ -6,7 +6,7 @@ import {
 import type { Game, Job, SidecarStatus } from "../types/api";
 import { Appearance, AmbientBackground, useWallpaper, wallStyle } from "./Appearance";
 import { Collection, GameDetails, Saves, useLibrary } from "./Collection";
-import { AddGame, CommandSearch, Panel, Tasks } from "./Panels";
+import { AddGame, CommandSearch, Panel, Tasks, WorkspacePicker } from "./Panels";
 import { AgentWorkspace, useAgentSession } from "./AgentWorkspace";
 import { pages, preferenceKey, readPreferences, visiblePages, type Drawer, type Page, type Preferences } from "./model";
 import "./shell.css";
@@ -40,12 +40,14 @@ interface ShellProps {
   connected: boolean;
   stream: string;
   jobs: Job[];
+  jobTotal: number;
+  updateJob: (job: Job) => void;
   refresh: number;
   connection: ReactNode;
   children: (page: Page, share: string) => ReactNode;
 }
 
-export function AppShell({ status, connected, stream, jobs, refresh, connection, children }: ShellProps) {
+export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob, refresh, connection, children }: ShellProps) {
   const [prefs, setPrefs] = useState(readPreferences);
   const [page, setPage] = useState<Page>(prefs.home);
   const [drawer, setDrawer] = useState<Drawer>(null);
@@ -94,7 +96,7 @@ export function AppShell({ status, connected, stream, jobs, refresh, connection,
     window.addEventListener("keydown", key);
     return () => { window.removeEventListener("storage", sync); window.removeEventListener("keydown", key); };
   }, [privacy, standalone]);
-  if (!connected && (drawer === "tasks" || drawer === "add" || selected)) close();
+  if (!connected && (drawer === "tasks" || drawer === "add" || drawer === "workspace" || selected)) close();
   function launchAssistant() {
     openAssistant().catch(() => setWarning("无法打开独立窗口，请允许此窗口弹出或在任务面板查看进度。"));
   }
@@ -107,7 +109,7 @@ export function AppShell({ status, connected, stream, jobs, refresh, connection,
     <AmbientBackground tone={privacy ? null : tone ?? selectedTone} />
     {standalone ? <main className="standalone" aria-label="独立助手窗口">
       {!connected ? connection : privacy ? <p>隐私模式已开启，当前对话和任务已隐藏。</p> :
-        <AgentWorkspace session={session} jobs={jobs} visible />}
+        <AgentWorkspace session={session} jobs={jobs} onJob={updateJob} visible />}
     </main> : <>
       <nav className="rail" aria-label="工作区导航">
         <div className="logo"><img src="/mark.svg" alt="GGA" width="40" height="40" /></div>
@@ -124,7 +126,7 @@ export function AppShell({ status, connected, stream, jobs, refresh, connection,
       </nav>
       <header className="bar">
         <strong className="wordmark">GGA</strong>
-        <span className="location"><ChevronRight size={15} />{privacy ? "本地空间" : workspace ?? "工作区"}</span>
+        <button className="location" title="切换工作区" aria-label="切换工作区" disabled={privacy} onClick={() => setDrawer("workspace")}><ChevronRight size={15} />{privacy ? "本地空间" : workspace ?? "工作区"}</button>
         <button className="search-bar" aria-label="全局搜索" disabled={privacy} onClick={() => setDrawer("search")}>
           <Search size={17} /><span>搜索游戏或交给 Agent</span><kbd>{navigator.platform.includes("Mac") ? "⌘ K" : "Ctrl K"}</kbd>
         </button>
@@ -136,7 +138,7 @@ export function AppShell({ status, connected, stream, jobs, refresh, connection,
         <div className={page === "Agent" ? "stage-inner agent-stage" : "stage-inner"}>
           {warning && <p role="alert">{warning}</p>}
           {page !== "游戏库" && page !== "Agent" && <h1>{page}</h1>}
-          {showTools && <AgentWorkspace session={session} visible={page === "Agent"} jobs={jobs} popOut={launchAssistant} navigate={next => navigate(next, true)} />}
+          {showTools && <AgentWorkspace session={session} visible={page === "Agent"} jobs={jobs} onJob={updateJob} popOut={launchAssistant} navigate={next => navigate(next, true)} />}
           {page === "设置" && <Appearance prefs={prefs} change={change} image={image} setImage={setImage} />}
           {!connected && connection}
           {connected && privacy && page !== "游戏库" && <section className="card"><h2>隐私模式已开启</h2>
@@ -153,7 +155,7 @@ export function AppShell({ status, connected, stream, jobs, refresh, connection,
         <span>{connected && stream !== "connected" ? "事件流未连接 · 定时刷新" : ""}</span>
         <span>{status ? `${status.platform === "darwin" ? "macOS" : status.platform === "win32" ? "Windows" : status.platform} · v${status.version}` : "GG-Agent"}</span></footer>
       {drawer === "tasks" && <Panel title="任务与审批" onClose={close}>
-        <Tasks jobs={jobs} privacy={privacy} />
+        <Tasks jobs={jobs} total={jobTotal} privacy={privacy} onChange={updateJob} />
         <p className="muted">清理与卸载请到存储页核对范围。通用审批尚未接入。</p>
         <button onClick={launchAssistant}><Sparkles size={16} />打开独立助手</button>
       </Panel>}
@@ -162,9 +164,16 @@ export function AppShell({ status, connected, stream, jobs, refresh, connection,
           ask={showTools && !session.busy ? query => { navigate("Agent"); session.send(query); } : undefined} />
       </Panel>}
       {drawer === "add" && showTools && <Panel center title="添加游戏" onClose={close}><AddGame navigate={navigate} scan={library.scan} /></Panel>}
+      {drawer === "workspace" && !privacy && <Panel title="切换工作区" onClose={close}>
+        <WorkspacePicker current={status?.workspace ?? ""} />
+      </Panel>}
       {selected && showTools && <Panel title="游戏详情" onClose={close}>
         {/* 按路径重建：换一款游戏时不带上一次的体检结论。 */}
-        <GameDetails key={selected.path} game={selected} onManage={() => navigate("存储与清理")} />
+        <GameDetails key={selected.path} game={selected} onManage={() => navigate("存储与清理")}
+          onUpdated={result => {
+            setSelected(prev => prev && prev.path === result.path ? { ...prev, ...result.meta, cover: result.cover } : prev);
+            library.reload();
+          }} />
       </Panel>}
     </>}
   </div>;

@@ -36,6 +36,7 @@
   font-variant-numeric: tabular-nums;
 }
 [data-gga] .gga-safety-scope ul { margin: 0; padding-inline-start: 1.25em; }
+[data-gga] .gga-safety-detail { margin: 4px 0 8px; color: rgb(var(--muted)); }
 [data-gga] .gga-safety label { min-height: 36px; margin: var(--space-3) 0; cursor: pointer; }
 [data-gga] .gga-safety input[type="checkbox"] {
   flex: none;

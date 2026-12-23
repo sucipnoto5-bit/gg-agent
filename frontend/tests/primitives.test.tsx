@@ -4,7 +4,9 @@ import {
   FourStepWriteTracker, FriendlyEmptyState, GameCoverCard, PrelaunchReportView, SafetyConfirmModal, SecretField,
   Skeleton, TaskStatusBadge, ToolCallLine,
 } from "../src/components";
-import type { CleanupPlan, PrelaunchReport, UninstallPlan } from "../src/types/api";
+import type { CleanupPlan, Game, Job, PrelaunchReport, UninstallPlan } from "../src/types/api";
+import { GameDetails } from "../src/shell/Collection";
+import { Tasks } from "../src/shell/Panels";
 
 const cleanup: CleanupPlan = {
   plan_id: "c1", items: [{ path: "downloads/item", size: 2048, zone: "downloads" }], total_bytes: 2048, detail: "",
@@ -71,6 +73,25 @@ describe("工作台原语", () => {
     expect(controls.onConfirm).not.toHaveBeenCalled();
   });
 
+  it("隔离区恢复与过期清理沿用同一确认框，文案写清动作和后果", () => {
+    const plan = {
+      plan_id: "q1", items: [{ path: "extracted/.quarantine/2026-12-22/a.txt", size: 1024, zone: "downloads" as const }],
+      total_bytes: 1024, detail: "恢复到原位置",
+    };
+    const restore = render(<SafetyConfirmModal kind="restore" scope={plan} onConfirm={vi.fn()} onClose={vi.fn()} />);
+    expect(restore).toContain("不会覆盖");
+    expect(restore).toContain("恢复到原位置");
+    expect(restore).toContain("确认恢复");
+    expect(restore).toContain('type="checkbox"');
+    const purge = render(<SafetyConfirmModal kind="purge" scope={plan} onConfirm={vi.fn()} onClose={vi.fn()} />);
+    expect(purge).toContain("无法恢复");
+    expect(purge).toContain("确认永久删除");
+    expect(purge).toContain("同意永久删除");
+    const empty = render(<SafetyConfirmModal kind="purge" scope={{ ...plan, items: [] }} onConfirm={vi.fn()} onClose={vi.fn()} />);
+    expect(empty).toContain("没有可处理的文件");
+    expect(empty).not.toContain('type="checkbox"');
+  });
+
   it("细节默认折叠且仅转义文本；四步演示不提供执行入口或成功标志", () => {
     const tool = render(<ToolCallLine summary="已读取计划" details={["两项", "<b>范围</b>"]} />);
     expect(tool).toContain("<details");
@@ -108,5 +129,50 @@ describe("工作台原语", () => {
     expect(html).toContain('data-state="needs_you"');
     expect(html).not.toMatch(/<button|data-state="working"/);
     expect(render(<PrelaunchReportView report={report} onClose={vi.fn()} />)).toContain("关闭体检");
+  });
+});
+
+describe("任务中心抽屉", () => {
+  const base = {
+    id: "1", kind: "extract", label: "解压任务", progress: null, message: "", result: null, error: null,
+    created_at: 1, updated_at: 1,
+  };
+  it("运行中给取消、结束的任务给重试；已请求取消只显示状态，完成的没有入口", () => {
+    const running = { ...base, status: "running" } as Job;
+    const requested = { ...running, id: "4", cancel_requested: true } as Job;
+    const failed = { ...base, id: "2", status: "failed" } as Job;
+    const cancelled = { ...base, id: "5", status: "cancelled" } as Job;
+    const done = { ...base, id: "3", status: "done" } as Job;
+    const html = render(
+      <Tasks jobs={[running, requested, failed, cancelled, done]} onChange={vi.fn()} privacy={false} total={5} />,
+    );
+    expect(html.match(/取消任务/g)).toHaveLength(1);
+    expect(html.match(/>重试</g)).toHaveLength(2); // 失败和已取消各一个
+    expect(html).toContain("正在取消");
+    expect(html).toContain("已取消");
+    expect(html).toContain("已结束");
+    expect(html).toContain("解压 · ");
+    expect(html).toContain("共 5 条任务记录");
+    expect(html).not.toContain("解压密码");
+  });
+  it("等密码的解压任务重试时才出现密码框；隐私模式看不清对象，不给取消和重试", () => {
+    const locked = {
+      ...base, status: "failed", error: { code: "password_required", message: "内部事件文本" },
+    } as Job;
+    expect(render(<Tasks jobs={[locked]} onChange={vi.fn()} privacy={false} />)).toContain("解压密码");
+    const hidden = render(<Tasks jobs={[locked, { ...base, status: "running" } as Job]} onChange={vi.fn()} privacy />);
+    expect(hidden).not.toContain("取消任务");
+    expect(hidden).not.toMatch(/>重试<\/button>/); // 提示语里的「重试」二字不算入口
+    expect(hidden).toContain("退出后再取消或重试");
+  });
+  it("游戏详情有资料编辑入口，表单默认收起，不预填进 DOM 之外的状态", () => {
+    const game = {
+      name: "demo", path: "games/demo", title: null, maker: null, release_date: null, tags: [], memo: null,
+      exists: true, size_bytes: 1, version: null, save_path: null,
+      cover: { source: "placeholder", path: null, data_url: null, format: null, width: null, height: null, aspect_ratio: null, size_bytes: null },
+    } as unknown as Game;
+    const html = render(<GameDetails game={game} onManage={vi.fn()} />);
+    expect(html).toContain("编辑资料");
+    expect(html).not.toContain("保存资料");
   });
 });

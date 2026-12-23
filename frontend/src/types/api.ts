@@ -29,6 +29,39 @@ export interface SidecarStatus {
   user_notice: string;
 }
 
+/** 工作区路径提示（issue #60）：非 ASCII 等警告由后端给，前端只展示。 */
+export interface PathWarning {
+  id: string; title: string; severity: string; message: string; suggestion: string;
+  evidence: { segments: string[] };
+}
+
+export interface RecentWorkspace {
+  path: string;
+  name: string;
+  last_opened_at: number | null;
+  exists: boolean;
+  is_current: boolean;
+  warnings: PathWarning[];
+}
+
+export interface WorkspacesInfo {
+  current: string;
+  zones: Zone[];
+  recent: RecentWorkspace[];
+  config_path: string | null;
+  persisted: boolean;
+  config_error: string | null;
+  source: string;
+  warnings: PathWarning[];
+}
+
+export interface WorkspaceOpenResult extends WorkspacesInfo {
+  previous: string;
+  switched: boolean;
+  invalidated_plans: { cleanup: number; uninstall: number };
+  detail: string;
+}
+
 export interface WorkspaceFile {
   path: string | null;
   name: string;
@@ -136,7 +169,14 @@ export interface ExtractPlan {
   archive: string | null;
   dest: string;
   dest_exists: boolean;
-  volumes: { base: string; present: number[]; missing: number[] } | null;
+  volumes: {
+    base: string;
+    present: number[];
+    missing: number[];
+    kind: string;
+    suspect_truncated: boolean;
+  } | null;
+  volume_repair?: VolumeRepair | null;
   password_supplied: boolean;
   format: string;
   backend: string | null;
@@ -149,6 +189,71 @@ export interface ExtractPlan {
   safety_error: string | null;
   diagnosis?: { code: string } | null;
 }
+
+export interface VolumeRename {
+  from: string;
+  to: string;
+  volume: number;
+  reasons: string[];
+}
+
+export interface VolumeRepair {
+  kind: string;
+  base: string;
+  renames: VolumeRename[];
+  missing: number[];
+  present: number[];
+  conflicts: { volume: number; keep: string | null; duplicates?: string[] }[];
+  incomplete: string[];
+  complete_after_repair: boolean;
+}
+
+export type VolumeVerifyRowStatus =
+  | "ok"
+  | "mismatch"
+  | "missing"
+  | "ambiguous"
+  | "symlink_refused"
+  | "not_a_file"
+  | "unreadable";
+
+export interface VolumeVerifyEntry {
+  name: string | null;
+  local_name: string | null;
+  volume: number | null;
+  algorithm: string;
+  expected: string;
+  actual: string | null;
+  status: VolumeVerifyRowStatus;
+  size: number | null;
+  note: string | null;
+  line: number;
+}
+
+export type VolumeVerifyReport = {
+  archive: string;
+  status: "no_checklist" | "ok" | "problems";
+  entries: VolumeVerifyEntry[];
+  ok: string[];
+  bad_volumes: string[];
+  missing: string[];
+  extra: { name: string; volume: number | null; size: number | null; symlink: boolean }[];
+  ambiguous: { name: string | null; algorithm: string; expected: string; line: number }[];
+  unparsed_lines: { line: number; text: string }[];
+  issues: string[];
+  diagnosis: {
+    code: string;
+    message: string;
+    suggestion: string;
+    detail: string;
+    recoverable: boolean;
+    bad_volumes: string[];
+    missing: string[];
+    extra: string[];
+  };
+};
+
+export type VolumeVerifyJob = Job<VolumeVerifyReport> & { kind: "volume-verify" };
 
 export type ExtractResult = {
   archive: string | null;
@@ -254,6 +359,61 @@ export interface UninstallPlan {
 
 export type ConfirmRequest = { plan_id: string; confirmed: true };
 export type PlanConfirmation = { plan_id: string; confirmation_token: string };
+
+/** 隔离区条目（issue #59）：id 即工作区相对路径，恢复/清理都拿它做计划输入。 */
+export interface QuarantineEntry {
+  id: string;
+  path: string;
+  name: string;
+  disk_name: string;
+  zone: string;
+  quarantine: string;
+  original: string | null;
+  original_exists: boolean;
+  conflict: boolean;
+  reason: string;
+  ts: number;
+  expires_at: number;
+  expired: boolean;
+  size: number;
+  meta_size: number;
+  is_dir: boolean;
+  is_link: boolean;
+  orphan_meta: boolean;
+  restorable: boolean;
+  restore_blocked_reason: string | null;
+}
+
+export interface QuarantineList {
+  entries: QuarantineEntry[];
+  total_bytes: number;
+  expired_count: number;
+  expired_bytes: number;
+  orphan_meta: { count: number; bytes: number };
+  retain_days: number;
+  warnings: string[];
+  detail: string;
+}
+
+export interface QuarantineRestorePlan {
+  plan_id: string;
+  entry: QuarantineEntry;
+  conflict: boolean;
+  detail: string;
+}
+
+export interface QuarantinePurgePlan {
+  plan_id: string;
+  items: QuarantineEntry[];
+  total_bytes: number;
+  retain_days: number;
+  warnings: string[];
+  detail: string;
+}
+
+export type QuarantinePlanToken = { plan_id: string; confirmation_token: string; expires_at: number; detail: string };
+export type QuarantineExecute = { plan_id: string; confirmation_token: string };
+
 export type CleanupResult = { quarantined: string[]; restorable: true };
 export type UninstallResult = {
   game: string;
@@ -305,19 +465,37 @@ export interface PrelaunchReport {
   read_only: true;
 }
 
+export type JobStatus = "queued" | "running" | "done" | "failed" | "cancelled";
+
 export type Job<Result extends Record<string, unknown> = Record<string, unknown>> = {
   id: string;
   kind: string;
   label: string;
-  status: "queued" | "running" | "done" | "failed";
+  status: JobStatus;
   progress: number | null;
   message: string;
   result: Result | null;
   error: { code: string; message: string } | null;
+  // 任务历史落库后才有：重试是新建任务，retry_of 指回原任务；运行中
+  // 取消先置 cancel_requested，等检查点停下才变成 cancelled。提交接口
+  // 顶层回执不带这两个字段，所以可选。
+  retry_of?: string | null;
+  cancel_requested?: boolean;
   created_at: number;
   updated_at: number;
   task_id?: string; // 仅直链提交响应顶层附带，不保证出现在快照中。
 };
+
+/** GET /api/jobs 的筛选：历史落库后按条件分页，默认最近 100 条。kind 只认后端登记的三种。 */
+export type JobsQuery = {
+  status?: JobStatus;
+  kind?: "extract" | "download" | "openlist";
+  since?: number;
+  until?: number;
+  limit?: number;
+  offset?: number;
+};
+export type JobsPage = { jobs: Job[]; total: number; limit: number; offset: number };
 
 export type DownloadJob = Job<DownloadResult> & { kind: "download" };
 export type ExtractJob = Job<ExtractResult> & { kind: "extract" };
@@ -382,6 +560,7 @@ export type SidecarEvent = { ts: number } & (
       data: { stage: "started"; plan_id: string } | { stage: "done"; quarantined: number };
     }
   | { kind: "uninstall"; data: { stage: "started" | "done"; game: string } }
+  | { kind: "workspace"; data: { workspace: string; previous: string; zones: string[]; warnings: PathWarning[] } }
 );
 
 type Endpoint<Request, Response> = { request: Request; response: Response };
@@ -399,6 +578,8 @@ export interface ApiEndpoints {
   health: Endpoint<void, { ok: true; version: string }>;
   version: Endpoint<void, { version: string }>;
   status: Endpoint<void, SidecarStatus>;
+  workspaces: Endpoint<void, WorkspacesInfo>;
+  openWorkspace: Endpoint<{ path: string }, WorkspaceOpenResult>;
   files: Endpoint<{ zone?: Zone }, { files: WorkspaceFile[] }>;
   games: Endpoint<void, { games: Game[] }>;
   scan: Endpoint<void, { games: ScannedGame[] }>;
@@ -410,8 +591,24 @@ export interface ApiEndpoints {
   prelaunch: Endpoint<{ game: string; target_path?: string }, PrelaunchReport>;
   extractPlan: Endpoint<ArchiveInput, ExtractPlan>;
   extractJob: Endpoint<ArchiveInput & { deploy_as?: string }, { job: ExtractJob }>;
-  jobs: Endpoint<void, { jobs: Job[] }>;
+  repairVolumes: Endpoint<
+    { archive: string; renames: { from: string; to: string }[] },
+    {
+      renamed: { from: string; to: string }[];
+      volume_repair: VolumeRepair | null;
+      plan: ExtractPlan;
+    }
+  >;
+  verifyVolumes: Endpoint<
+    { archive: string; checklist?: string | null },
+    { job: VolumeVerifyJob }
+  >;
+  jobs: Endpoint<JobsQuery | void, JobsPage>;
   job: Endpoint<{ id: string }, { job: Job }>;
+  // 取消与重试的 id 只走路径。重试按原参数新建任务：password 用于补
+  // 解压密码，text/url 用于重新贴网盘文案；不给就只带原参数。
+  cancelJob: Endpoint<void, { job: Job }>;
+  retryJob: Endpoint<{ password?: string; text?: string; url?: string }, { job: Job }>;
   detect: Endpoint<{ text: string }, DetectedLinks>;
   download: Endpoint<DownloadInput, { job: DownloadJob }>;
   downloads: Endpoint<void, DownloadInfo & { tasks: DownloadTask[] }>;
@@ -420,6 +617,15 @@ export interface ApiEndpoints {
   cleanupPlan: Endpoint<{ paths?: string[] }, CleanupPlan>;
   cleanupConfirm: Endpoint<ConfirmRequest, PlanConfirmation>;
   cleanupExecute: Endpoint<PlanConfirmation, CleanupResult>;
+  // 隔离区（issue #59）：恢复和过期清理都走 计划→确认→执行；确认发一次性
+  // token（绑计划），执行时计划内容变了就 422 safety_error，得重新走一遍。
+  quarantine: Endpoint<void, QuarantineList>;
+  quarantineRestorePlan: Endpoint<{ path: string }, QuarantineRestorePlan>;
+  quarantineRestoreConfirm: Endpoint<{ plan_id: string; confirmed: true }, QuarantinePlanToken>;
+  quarantineRestore: Endpoint<QuarantineExecute, { restored: string; entry: string; operation_id: string }>;
+  quarantinePurgePlan: Endpoint<{ paths?: string[] }, QuarantinePurgePlan>;
+  quarantinePurgeConfirm: Endpoint<{ plan_id: string; confirmed: true; acknowledge_permanent: true }, QuarantinePlanToken>;
+  quarantinePurge: Endpoint<QuarantineExecute, { purged: string[]; purged_bytes: number; skipped: { path: string; reason: string }[]; failed: { path: string; error: string }[]; operation_id: string }>;
   uninstallPlan: Endpoint<{ game: string }, UninstallPlan>;
   uninstallConfirm: Endpoint<ConfirmRequest, PlanConfirmation>;
   uninstallExecute: Endpoint<PlanConfirmation, UninstallResult>;

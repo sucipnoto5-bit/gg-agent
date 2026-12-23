@@ -1,8 +1,12 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { Activity, ArrowRight, Bot, Download, FileArchive, FolderSearch, Search, X } from "lucide-react";
-import { FriendlyEmptyState, TaskStatusBadge, ToolCallLine } from "../components";
-import type { Game, Job } from "../types/api";
-import { pages, taskDetail, taskDisplay, type Page } from "./model";
+import { Activity, ArrowRight, Bot, Download, FileArchive, FolderSearch, RotateCcw, Search, Square, X } from "lucide-react";
+import { FriendlyEmptyState, SecretField, TaskStatusBadge, ToolCallLine } from "../components";
+import type { Game, Job, WorkspacesInfo, RecentWorkspace } from "../types/api";
+import { api, errorText, SidecarError } from "../api";
+import {
+  historyNote, pages, taskActions, taskDetail, taskDisplay, taskFilterMatches, taskFilters, taskKindLabel,
+  type Page, type TaskFilter,
+} from "./model";
 
 export function Panel({ title, onClose, children, center = false }: {
   title: string; onClose: () => void; children: ReactNode; center?: boolean;
@@ -69,21 +73,159 @@ export function AddGame({ navigate, scan }: { navigate: (page: Page) => void; sc
   </div>;
 }
 
-export function Tasks({ jobs, privacy }: { jobs: Job[]; privacy: boolean }) {
-  const [filter, setFilter] = useState<"全部" | "进行中" | "需处理">("全部");
-  const filtered = jobs.filter(job => {
-    const { state } = taskDisplay(job);
-    return filter === "全部" || (filter === "进行中" ? state === "working" || state === "idle" : state === "blocked" || state === "needs_you");
-  });
+// 取消与重试的失败只给受控说明，不回显后端原文；其余沿用统一错误文本。
+function actionFailure(e: unknown): string {
+  if (e instanceof SidecarError) {
+    const known: Record<string, string> = {
+      job_not_cancellable: "任务已经结束，不需要取消。",
+      job_not_retryable: "只有失败或已取消的任务可以重试。",
+      retry_unsupported: "这个任务没有保存重试所需的参数，请到对应页面重新发起。",
+      password_required: "密码仍然不对，请确认后再试，或到解压页处理。",
+      workspace_switching: "正在切换工作区，稍后再试。",
+    };
+    if (known[e.code]) return known[e.code];
+  }
+  return errorText(e);
+}
+
+export function TaskActions({ job, onChange }: { job: Job; onChange: (job: Job) => void }) {
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState("");
+  const [password, setPassword] = useState("");
+  const { cancel, retry } = taskActions(job);
+  // 密码不落库：password_required 失败的解压任务，重试时在这里补，只进请求体。
+  const needsPassword = retry && job.kind === "extract" && job.error?.code === "password_required";
+  async function run(action: "cancel" | "retry") {
+    setBusy(true);
+    setFailure("");
+    setConfirming(false);
+    try {
+      const result = action === "cancel" ? await api.cancelJob(job.id)
+        : await api.retryJob(job.id, password ? { password } : {});
+      onChange(result.job);
+      setPassword("");
+    } catch (e) {
+      setFailure(actionFailure(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (!cancel && !retry) return null;
+  return <div className="task-actions">
+    {needsPassword && <SecretField label="解压密码" value={password} onChange={setPassword} placeholder="重试时使用的密码" disabled={busy} />}
+    {cancel && (confirming ?
+      <><button className="primary" disabled={busy} onClick={() => run("cancel")}><Square size={15} />确认取消</button>
+        <button disabled={busy} onClick={() => setConfirming(false)}>继续运行</button></> :
+      <button disabled={busy} onClick={() => setConfirming(true)}><Square size={15} />取消任务</button>)}
+    {retry && <button disabled={busy} onClick={() => run("retry")}><RotateCcw size={15} />重试</button>}
+    {failure && <p role="alert">{failure}</p>}
+  </div>;
+}
+
+export function Tasks({ jobs, total, privacy, onChange }: {
+  jobs: Job[]; total?: number; privacy: boolean; onChange: (job: Job) => void;
+}) {
+  const [filter, setFilter] = useState<TaskFilter>("全部");
+  const filtered = jobs.filter(job => taskFilterMatches(job, filter));
   return <section className="task-feed">
-    <div className="choices">{(["全部", "进行中", "需处理"] as const).map(key =>
+    <div className="choices">{taskFilters.map(key =>
       <button key={key} aria-pressed={key === filter} onClick={() => setFilter(key)}>{key}</button>)}</div>
     {filtered.length === 0 && <FriendlyEmptyState icon={<Activity />} title={filter === "全部" ? "暂无后台任务" : "没有符合条件的任务"} description="下载和解压进度会显示在这里。" />}
-    {filtered.map(job => <article key={job.id}>
-      <div className="task-row"><strong>{privacy ? "本地任务" : job.label}</strong><TaskStatusBadge {...taskDisplay(job)} /></div>
-      {job.status === "running" && job.progress !== null && <progress max={1} value={job.progress} aria-label="任务进度" />}
-      <ToolCallLine summary={taskDetail(job)} details={`${job.kind === 'extract' ? '解压' : '下载'} · ${new Date(job.created_at * 1000).toLocaleTimeString()}`} />
-    </article>)}
-    <p className="muted">仅显示本次服务运行期间最近的 100 个任务。</p>
+    {filtered.map(job => {
+      // 隐私模式下看不清是哪个任务，取消和重试要求先退出隐私模式。
+      const actionable = taskActions(job).cancel || taskActions(job).retry;
+      return <article key={job.id}>
+        <div className="task-row"><strong>{privacy ? "本地任务" : job.label}</strong><TaskStatusBadge {...taskDisplay(job)} /></div>
+        {job.status === "running" && job.progress !== null && <progress max={1} value={job.progress} aria-label="任务进度" />}
+        <ToolCallLine summary={taskDetail(job)}
+          details={`${taskKindLabel(job.kind)} · ${new Date(job.created_at * 1000).toLocaleString()}${job.retry_of ? " · 重试自早前任务" : ""}`} />
+        {actionable && (privacy ? <p className="muted">隐私模式下无法辨认任务，退出后再取消或重试。</p> : <TaskActions job={job} onChange={onChange} />)}
+      </article>;
+    })}
+    <p className="muted">{historyNote(total, jobs.length)}</p>
   </section>;
+}
+
+function workspaceError(e: unknown): string {
+  if (e instanceof SidecarError) {
+    if (e.code === "workspace_busy") {
+      const raw = (e.details as { running_jobs?: unknown }).running_jobs;
+      const jobs = Array.isArray(raw) ? raw as { label?: string }[] : [];
+      const names = jobs.map(j => j.label).filter((s): s is string => !!s).slice(0, 3).join("、");
+      return `还有任务在跑，先等它结束或在任务中心取消再切换。${names ? `进行中：${names}` : ""}`;
+    }
+    const known: Record<string, string> = {
+      workspace_not_found: "这个目录不存在。切换只打开已有目录，不会替你新建。",
+      workspace_not_directory: "这个路径不是目录。",
+      workspace_not_writable: "这个目录不可写，换一个位置或检查权限。",
+      workspace_zone_conflict: "目标目录里被文件占用了 downloads/extracted/games/backups 或 gg_agent.db。",
+      invalid_workspace_path: "请填写工作区目录的绝对路径。",
+      workspace_init_failed: "初始化新工作区失败，仍停在原工作区。",
+    };
+    if (known[e.code]) return known[e.code];
+  }
+  return errorText(e);
+}
+
+// 切换工作区（issue #60）：只列已有目录，不创建；有任务在跑时后端 409，不打断任务。
+export function WorkspacePicker({ current }: { current: string }) {
+  const [info, setInfo] = useState<WorkspacesInfo | null>(null);
+  const [path, setPath] = useState("");
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  useEffect(() => {
+    let active = true;
+    api.workspaces().then((d) => { if (active) setInfo(d); })
+      .catch((e) => { if (active) setError(errorText(e)); });
+    return () => { active = false; };
+  }, []);
+  async function open(target: string) {
+    const wanted = target.trim();
+    if (!wanted) return;
+    setBusy(wanted);
+    setError("");
+    setNotice("");
+    try {
+      const result = await api.openWorkspace(wanted);
+      if (!result.switched) {
+        setInfo(result);
+        setNotice("已经在这个工作区，未切换。");
+      } else {
+        setNotice(`已切换到 ${result.current}，正在刷新…`);
+        window.location.reload();
+      }
+    } catch (e) {
+      setError(workspaceError(e));
+    } finally {
+      setBusy("");
+    }
+  }
+  const recent: RecentWorkspace[] = info?.recent ?? [];
+  return <div className="workspace-picker">
+    <p className="muted">当前工作区：<span className="mono">{info?.current ?? current}</span></p>
+    <p className="muted">切换只打开已有目录；有任务在跑时不会切换，也不会打断任务。</p>
+    <div className="row">
+      <input aria-label="工作区路径" placeholder="工作区绝对路径" value={path} onChange={e => setPath(e.target.value)} />
+      <button disabled={!path.trim() || !!busy} onClick={() => void open(path)}>切换到此目录</button>
+    </div>
+    <h3>最近打开</h3>
+    {recent.length === 0 ? <p className="muted">还没有可切换的工作区记录。</p> :
+      <ul className="workspace-list">{recent.map(w => <li key={w.path}>
+        <div><strong>{w.name}</strong> <span className="muted mono">{w.path}</span></div>
+        <div className="muted">
+          {w.is_current ? "当前工作区" : w.exists ? "可用" : "目录不存在"}
+          {w.last_opened_at ? ` · 上次 ${new Date(w.last_opened_at * 1000).toLocaleDateString()}` : ""}
+        </div>
+        {w.warnings.map(item => <p key={item.id} className="muted">{item.message}{item.suggestion ? ` ${item.suggestion}` : ""}</p>)}
+        <button disabled={w.is_current || !w.exists || !!busy} onClick={() => void open(w.path)}>
+          {busy === w.path ? "切换中…" : w.is_current ? "当前" : "切换"}
+        </button>
+      </li>)}
+    </ul>}
+    {info?.warnings.map(item => <p key={item.id} className="muted">{item.message}{item.suggestion ? ` ${item.suggestion}` : ""}</p>)}
+    {notice && <p className="ok">{notice}</p>}
+    {error && <p role="alert">{error}</p>}
+  </div>;
 }

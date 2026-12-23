@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { ArrowRight, BookOpen, FolderSearch, LayoutGrid, List, Plus, ScanLine, Sparkles, Stethoscope } from "lucide-react";
 import { api, formatBytes } from "../api";
 import { FriendlyEmptyState, FourStepWriteTracker, GameCoverCard, PrelaunchReportView, Skeleton } from "../components";
-import type { Game, PrelaunchReport } from "../types/api";
+import type { Game, GameMetaResult, PrelaunchReport } from "../types/api";
 import type { Page } from "./model";
 
 export function Collection({ games, loading, error, grid, setGrid, changePage, add, scan, privacy,
@@ -85,11 +85,51 @@ export function Collection({ games, loading, error, grid, setGrid, changePage, a
   </>;
 }
 
-export function GameDetails({ game, onManage }: { game: Game; onManage: () => void }) {
+export function GameDetails({ game, onManage, onUpdated }: {
+  game: Game; onManage: () => void; onUpdated?: (result: GameMetaResult) => void;
+}) {
   const [engine, setEngine] = useState("");
   const [report, setReport] = useState<PrelaunchReport | null>(null);
   const [checking, setChecking] = useState(false);
   const [failure, setFailure] = useState("");
+  const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  const [saved, setSaved] = useState(false);
+  const [title, setTitle] = useState(game.title ?? "");
+  const [maker, setMaker] = useState(game.maker ?? "");
+  const [releaseDate, setReleaseDate] = useState(game.release_date ?? "");
+  const [tags, setTags] = useState((game.tags ?? []).join("、"));
+  const [memo, setMemo] = useState(game.memo ?? "");
+  function resetForm() {
+    setTitle(game.title ?? "");
+    setMaker(game.maker ?? "");
+    setReleaseDate(game.release_date ?? "");
+    setTags((game.tags ?? []).join("、"));
+    setMemo(game.memo ?? "");
+  }
+  async function saveMeta() {
+    setSaving(true);
+    setSaveError("");
+    setSaved(false);
+    try {
+      // 资料只存本机库（issue #58）：空串即清除；标签用顿号/逗号/空格分开。
+      const result = await api.updateGameMeta(game.name, {
+        title: title.trim() || null,
+        maker: maker.trim() || null,
+        release_date: releaseDate.trim() || null,
+        tags: tags.split(/[、,，\s]+/).map(tag => tag.trim()).filter(Boolean),
+        memo: memo.trim() || null,
+      });
+      onUpdated?.(result);
+      setEditing(false);
+      setSaved(true);
+    } catch {
+      setSaveError("资料没有保存成功，请检查本地服务后重试。");
+    } finally {
+      setSaving(false);
+    }
+  }
   async function detect() {
     setEngine("检测中…");
     try {
@@ -120,7 +160,23 @@ export function GameDetails({ game, onManage }: { game: Game; onManage: () => vo
     </dl>
     <div className="choices"><button className="primary" disabled={!game.exists} onClick={detect}><Sparkles size={16} />检测引擎</button>
       <button disabled={!game.exists || checking} onClick={check}><Stethoscope size={16} />{checking ? "体检中…" : "启动前体检"}</button>
+      <button onClick={() => { setSaved(false); setSaveError(""); resetForm(); setEditing(v => !v); }}>
+        {editing ? "收起资料编辑" : "编辑资料"}
+      </button>
       <button onClick={onManage}>管理存储</button></div>
+    {editing && <div className="meta-edit">
+      <label>标题<input value={title} onChange={e => setTitle(e.target.value)} placeholder={game.name} /></label>
+      <label>厂商<input value={maker} onChange={e => setMaker(e.target.value)} /></label>
+      <label>发售日<input value={releaseDate} onChange={e => setReleaseDate(e.target.value)} placeholder="如 2024-03-29" /></label>
+      <label>标签<input value={tags} onChange={e => setTags(e.target.value)} placeholder="用顿号、逗号或空格分隔" /></label>
+      <label>备注<textarea rows={2} value={memo} onChange={e => setMemo(e.target.value)} /></label>
+      <div className="choices">
+        <button className="primary" disabled={saving} onClick={() => void saveMeta()}>{saving ? "保存中…" : "保存资料"}</button>
+        <button disabled={saving} onClick={() => { setEditing(false); setSaveError(""); }}>取消</button>
+      </div>
+      {saveError && <p role="alert">{saveError}</p>}
+    </div>}
+    {saved && <p className="ok" role="status">资料已保存。</p>}
     {failure && <p role="alert">{failure}</p>}
     {report && <PrelaunchReportView report={report} />}
     <p className="muted">启动游戏与打开目录尚未接入。</p>
@@ -152,5 +208,6 @@ export function useLibrary(connected: boolean, refresh: number) {
     return () => { active = false; };
   }, [connected, refresh, version]);
   async function scan() { await api.scan(); setVersion(v => v + 1); }
-  return { games, loading, error, scan };
+  const reload = () => setVersion(v => v + 1);
+  return { games, loading, error, scan, reload };
 }
