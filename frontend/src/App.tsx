@@ -68,9 +68,9 @@ import telegramIcon from "./assets/pan/telegram.png";
 // 网盘清单（#123/#124）：官方 logo 随包，登录入口按 OpenList 驱动生成。
 // qr=扫码登录获取凭证；openlist=经中转层登录；none=免登；pending=待接明说。
 const PAN_PROVIDERS = [
-  { id: "baidu", name: "百度网盘", icon: baiduIcon, login: "qr" },
-  { id: "quark", name: "夸克网盘", icon: quarkIcon, login: "qr" },
-  { id: "pan123", name: "123云盘", icon: pan123Icon, login: "qr" },
+  { id: "baidu", name: "百度网盘", icon: baiduIcon, login: "openlist" },
+  { id: "quark", name: "夸克网盘", icon: quarkIcon, login: "openlist" },
+  { id: "pan123", name: "123云盘", icon: pan123Icon, login: "openlist" },
   { id: "aliyun", name: "阿里云盘", icon: aliyunIcon, login: "openlist" },
   { id: "uc", name: "UC网盘", icon: ucIcon, login: "openlist" },
   { id: "tianyi", name: "天翼云盘", icon: tianyiIcon, login: "openlist" },
@@ -280,44 +280,9 @@ function DownloadPage({ jobs, onJob, refreshKey, status, initialText }: {
   const [found, setFound] = useState<any>(null);
   const [tasks, setTasks] = useState<any[]>([]);
   const [error, setError] = useState("");
-  const [qr, setQr] = useState<any>(null);
   const [qrMsg, setQrMsg] = useState("");
 
   const [panSel, setPanSel] = useState("");
-  const qrTimer = useRef<number | undefined>(undefined);
-  useEffect(() => () => window.clearInterval(qrTimer.current), []);
-  const startQr = async (provider: string) => {
-    window.clearInterval(qrTimer.current);
-    setPanSel(provider);
-    setQrMsg("");
-    setQr(null);
-    try {
-      const r = await api.qrStart(provider);
-      setQr(r);
-      setQrMsg(r.hint || "请用手机扫码登录。");
-      // 扫码进度问 qrPoll 按 state 分支；qrStatus 是验证码挂起列表，
-      // 二维码 id 不在里面，旧逻辑第一次轮询就误报「已了结」清掉二维码。
-      qrTimer.current = window.setInterval(() => {
-        api
-          .qrPoll(provider, r.id)
-          .then((s) => {
-            if (s.state === "scanned") setQrMsg("已扫码，请在手机上确认登录。");
-            else if (s.state === "confirmed") {
-              window.clearInterval(qrTimer.current);
-              setQr(null);
-              setQrMsg(s.account ? `登录成功：${s.account}` : "登录成功，新登录态已生效。");
-            } else if (s.state === "expired" || s.state === "rejected") {
-              window.clearInterval(qrTimer.current);
-              setQr(null);
-              setQrMsg(s.state === "expired" ? "二维码已过期，点图标重新出码。" : "登录被拒绝，点图标重新出码。");
-            }
-          })
-          .catch(() => undefined);
-      }, 3000);
-    } catch (e) {
-      setQrMsg(errorText(e));
-    }
-  };
 
   useEffect(() => {
     api.downloads().then((d) => setTasks(d.tasks)).catch((e) => setError(errorText(e)));
@@ -373,8 +338,7 @@ function DownloadPage({ jobs, onJob, refreshKey, status, initialText }: {
               aria-pressed={panSel === p.id}
               title={p.name}
               onClick={() => {
-                if (p.login === "qr") void startQr(p.id);
-                else if (p.login === "telegram") { setPanSel(p.id); setQrMsg("Telegram 公开频道免登录，把 t.me 链接贴到上面点下载；私有频道需登录凭证，接入待接。"); }
+                if (p.login === "telegram") { setPanSel(p.id); setQrMsg("Telegram 公开频道免登录，把 t.me 链接贴到上面点下载；私有频道需登录凭证，接入待接。"); }
                 else if (p.login === "none") { setPanSel(p.id); setQrMsg("Mega 免登录，把分享链接贴到上面点下载就行。"); }
                 else if (p.login === "openlist") { setPanSel(p.id); setQrMsg(`${p.name}经 OpenList 中转登录，配置好中转层后在这里获取凭证；未配置时贴分享链接可先试。`); }
                 else { setPanSel(p.id); setQrMsg(`${p.name}登录接入待接，贴分享链接可先试。`); }
@@ -385,10 +349,8 @@ function DownloadPage({ jobs, onJob, refreshKey, status, initialText }: {
             </button>
           ))}
         </div>
-        {qr && <img src={qr.image} alt="扫码登录" width={220} />}
-        {qr?.hint && <p className="muted">{qr.hint}</p>}
         {qrMsg && <p className="muted">{qrMsg}</p>}
-        <p className="muted small">目前支持扫码登录的网盘；其他网盘会陆续加入。</p>
+        <p className="muted small">网盘登录统一经 OpenList 中转：配置好 OpenList 后点图标登录；未配置时贴分享链接可先试。</p>
       </section>
       <OpenListCard jobs={jobs} onJob={onJob} status={status} />
       <section className="card">

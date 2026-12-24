@@ -1,20 +1,25 @@
-"""网盘清单（#123/#124）：登录入口按 OpenList 驱动生成，不每家重写。
+"""网盘清单（#123/#124，2026-12-24 架构决策：全部走 OpenList 单轨）。
 
-清单以 link-downloader 的网盘范围为底（百度/夸克/123/Mega/PikPak），
-按 Sato 2026-12-23 纠正扩充国内与国外常见网盘。登录分三路：
-- qr：pan-engine 扫码出码，凭证存引擎侧（DPAPI），GG-Agent 不碰；
-- openlist：复用已有 OpenList 中转层驱动与 cookie/凭证（凭证只在
-  OpenList 内部），GG-Agent 经 HTTP 枚举/下载；
+下载架构二选一已定（Sato 拍板）：不自研逐家扫码，统一经 OpenList 中转——
+OpenList 维护 81 个存储驱动，凭证只在 OpenList 内部，GG-Agent 凭 token
+经 HTTP 枚举/下载（AGPL 边界：独立进程，见 ADR-0003 与
+docs/channel-roadmap.md）。pan-engine 扫码直连路径已下架
+（qr_start/qr_poll 不再暴露）。
+
+登录分三路：
+- openlist：复用 OpenList 中转层驱动与凭证（凭证只在 OpenList 内部），
+  GG-Agent 经 HTTP 枚举/下载；
 - none：免登录（Mega 分享直下）；
+- telegram：独立渠道（#131），公开频道免登录贴 t.me 链接直接下；
 - pending：引擎暂不支持，界面明说待接，不放假按钮（PikPak 浏览器授权）。
 """
 
 from __future__ import annotations
 
 PAN_PROVIDERS: list[dict] = [
-    {"id": "baidu", "name": "百度网盘", "login": "qr", "driver": "BaiduNetdisk"},
-    {"id": "quark", "name": "夸克网盘", "login": "qr", "driver": "Quark"},
-    {"id": "pan123", "name": "123云盘", "login": "qr", "driver": "123Pan"},
+    {"id": "baidu", "name": "百度网盘", "login": "openlist", "driver": "BaiduNetdisk"},
+    {"id": "quark", "name": "夸克网盘", "login": "openlist", "driver": "Quark"},
+    {"id": "pan123", "name": "123云盘", "login": "openlist", "driver": "123Pan"},
     {"id": "aliyun", "name": "阿里云盘", "login": "openlist", "driver": "AliyundriveOpen"},
     {"id": "uc", "name": "UC网盘", "login": "openlist", "driver": "UC"},
     {"id": "tianyi", "name": "天翼云盘", "login": "openlist", "driver": "189Cloud"},
@@ -28,16 +33,12 @@ PAN_PROVIDERS: list[dict] = [
     {"id": "telegram", "name": "Telegram", "login": "telegram", "driver": "Telegram"},
 ]
 
-QR_PROVIDERS = {p["id"] for p in PAN_PROVIDERS if p["login"] == "qr"}
 
-
-def pan_providers(openlist_configured: bool, pan_engine_configured: bool) -> list[dict]:
+def pan_providers(openlist_configured: bool) -> list[dict]:
     """给前端的清单：每家带当前可用状态，待接/未配置如实标注。"""
     out = []
     for p in PAN_PROVIDERS:
-        if p["login"] == "qr":
-            ready, note = pan_engine_configured, "" if pan_engine_configured else "网盘服务未配置"
-        elif p["login"] == "openlist":
+        if p["login"] == "openlist":
             ready = openlist_configured
             note = "" if openlist_configured else "经 OpenList 中转接入，尚未配置"
         elif p["login"] == "telegram":
