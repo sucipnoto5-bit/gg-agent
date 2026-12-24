@@ -73,7 +73,7 @@ from gg_agent.m1_downloader.fallback import (
     safe_filename,
 )
 from gg_agent.m1_downloader.openlist_client import OpenListError
-from gg_agent.m1_downloader.pan_providers import QR_PROVIDERS, pan_providers
+from gg_agent.m1_downloader.pan_providers import pan_providers
 from gg_agent.m2_extractor import diagnose as extract_diag
 from gg_agent.m2_extractor.nested import check_volumes
 from gg_agent.m2_extractor.password_harvest import harvest_passwords
@@ -2500,73 +2500,8 @@ class SidecarApp:
         return {
             "providers": pan_providers(
                 openlist_configured=self.openlist is not None,
-                pan_engine_configured=bool(self._pan_cmd),
             )
         }
-
-    def qr_start(self, provider: str) -> dict:
-        """网盘扫码登录出码（#91/#40）：image 是 dataURL，前端直接塞 <img>；
-        扫码进度拿返回的 id 问 qr_poll。首钩/换号都走这条通道，不用人去引擎 GUI。"""
-        if provider not in QR_PROVIDERS:
-            raise _bad(
-                "provider_not_qr",
-                f"{provider} 不走扫码登录：免登录的贴链接直接下，"
-                "其余经 OpenList 中转接入（见网盘清单），不放假按钮。",
-            )
-        if not self._pan_cmd:
-            raise ApiError(
-                501,
-                "pan_engine_not_configured",
-                "未配置 pan-engine（GG_AGENT_PAN_ENGINE），扫码登录不可用。",
-            )
-        from gg_agent.m1_downloader.pan_engine import PanEngineError
-
-        try:
-            return self._pan_client().start_qr(provider)
-        except PanEngineError as e:
-            raise ApiError(502, "pan_engine_error", str(e)) from e
-
-    def qr_poll(self, provider: str, qr_id: str) -> dict:
-        """查一次扫码结果：state 是 waiting/scanned/confirmed/expired/rejected，
-        confirmed 才是登录生效（引擎这时已存好账号，带回 account）。"""
-        if not self._pan_cmd:
-            raise ApiError(
-                501,
-                "pan_engine_not_configured",
-                "未配置 pan-engine（GG_AGENT_PAN_ENGINE），扫码登录不可用。",
-            )
-        if (
-            not provider
-            or not qr_id
-            or len(provider) > 64
-            or len(qr_id) > 256
-            or any(ord(c) < 32 for c in provider + qr_id)
-        ):
-            raise _bad("invalid_qr", "provider 和 qr_id 都要带")
-        from gg_agent.m1_downloader.pan_engine import PanEngineError
-
-        try:
-            return self._pan_client().poll_qr(provider, qr_id)
-        except PanEngineError as e:
-            raise ApiError(502, "pan_engine_error", str(e)) from e
-
-    def qr_status(self) -> dict:
-        """验证码挂起列表（pendingCaptchas）：下载途中网盘要验证码时用。
-        这不是扫码登录进度——二维码 id 不会出现在这里，进度问 qr_poll。"""
-        if not self._pan_cmd:
-            raise ApiError(
-                501,
-                "pan_engine_not_configured",
-                "未配置 pan-engine（GG_AGENT_PAN_ENGINE），验证码查询不可用。",
-            )
-        from gg_agent.m1_downloader.pan_engine import PanEngineError
-
-        try:
-            caps = self._pan_client().pending_captchas()
-        except PanEngineError as e:
-            raise ApiError(502, "pan_engine_error", str(e)) from e
-        entries = caps if isinstance(caps, list) else caps.get("captchas", caps.get("entries", []))
-        return {"pending": entries}
 
     def download_job(self, body: dict, retry_of: str | None = None) -> dict:
         text = body.get("text") or body.get("url") or ""
@@ -4199,18 +4134,6 @@ def make_server(
                     ),
                     ("POST", "/api/downloads"): lambda: (202, {"job": app.download_job(body)}),
                     ("GET", "/api/downloads"): lambda: (200, app.downloads()),
-                    ("POST", "/api/downloads/qr/start"): lambda: (
-                        200,
-                        app.qr_start(str(body.get("provider") or "baidu")),
-                    ),
-                    ("GET", "/api/downloads/qr/status"): lambda: (200, app.qr_status()),
-                    ("GET", "/api/downloads/qr/poll"): lambda: (
-                        200,
-                        app.qr_poll(
-                            str((query.get("provider") or [""])[0]),
-                            str((query.get("qr_id") or [""])[0]),
-                        ),
-                    ),
                     ("GET", "/api/downloads/pan-providers"): lambda: (200, app.pan_providers()),
                     ("POST", "/api/cleanup/plan"): lambda: (200, app.cleanup_plan(body)),
                     ("POST", "/api/cleanup/confirm"): lambda: (200, app.cleanup_confirm(body)),
