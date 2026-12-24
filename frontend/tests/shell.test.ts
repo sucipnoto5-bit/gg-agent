@@ -1,14 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
-  clipboardConfirmLine, clipboardErrorText, clipboardScopeLabel, combineJobs, connectionGuide,
-  glossaryLines, glossaryParse, historyNote, isUserArea, launchAttemptLine, launchResultLine,
-  launchToolName, lunaHookLabel, lunaStatusLine, openlistCrumbs, openlistJoin, openlistParent,
+  availableKernels, clipboardConfirmLine, clipboardErrorText, clipboardScopeLabel, combineJobs,
+  connectionGuide, glossaryLines, glossaryParse, historyNote, isUserArea, kernelConnectionLabel,
+  kernelSetupSteps, launchAttemptLine, launchResultLine, launchToolName, lunaHookLabel,
+  lunaStatusLine, openlistCrumbs, openlistJoin, openlistParent,
   patchAnnotationLine, patchCompatHeadline, patchSourceLabel, taskActions, taskDetail, taskDisplay,
   taskFilterMatches, taskFilters, taskKindLabel, topDirs, translateBackendName,
   translateErrorGuidance, vndbCandidateLine, vndbLanguageName,
   vndbPlatformName, vndbReleaseLine, vndbSourceNote, vndbStatusLabel, vndbStatusLine,
 } from "../src/shell/model";
-import type { Job, PatchAnnotation, VndbMatch, VndbRelease } from "../src/types/api";
+import type { AgentKernels, Job, PatchAnnotation, VndbMatch, VndbRelease } from "../src/types/api";
 
 const example: Job = {
   id: "1", kind: "download", label: "下载", status: "running", progress: null,
@@ -340,5 +341,41 @@ describe("剪贴板错误文案", () => {
   it("其余错误交回 errorText 原样显示", () => {
     expect(clipboardErrorText("something_else", "x")).toBeNull();
     expect(clipboardErrorText(null, "x")).toBeNull();
+  });
+});
+
+describe("Agent 内核状态（#141）", () => {
+  const k = (id: string, title: string, available: boolean, install_hint = "") => ({
+    id, title, command: [id], available, path: available ? `/bin/${id}` : null, install_hint,
+  });
+  const mixed: AgentKernels = {
+    kernels: [
+      k("codex", "Codex", true, "装 codex-acp"),
+      k("dsh", "DeepSeek Harness", true, "装 dsh"),
+      k("gemini", "Gemini CLI", false, "npm install -g @google/gemini-cli"),
+    ],
+    available: true,
+    fallback: null,
+  };
+  const none: AgentKernels = {
+    kernels: [k("codex", "Codex", false, "装 codex-acp"), k("dsh", "DeepSeek Harness", false, "装 dsh")],
+    available: false,
+    fallback: "未检测到 ACP Agent 内核",
+  };
+  it("连的是哪个内核：可用里选中的优先，否则第一个可用；全不可用说未接模型", () => {
+    expect(availableKernels(mixed).map(x => x.id)).toEqual(["codex", "dsh"]);
+    expect(kernelConnectionLabel(mixed, null)).toBe("当前连接：Codex（ACP 内核）");
+    expect(kernelConnectionLabel(mixed, "dsh")).toBe("当前连接：DeepSeek Harness（ACP 内核）");
+    expect(kernelConnectionLabel(mixed, "gemini")).toBe("当前连接：Codex（ACP 内核）");
+    expect(kernelConnectionLabel(none, "dsh")).toBe("本地指令 · 未接模型");
+    expect(kernelConnectionLabel(null)).toBe("正在检测 Agent 内核…");
+  });
+  it("未接模型逐内核给下一步；已装的说可用，未装的给安装命令", () => {
+    const steps = kernelSetupSteps(mixed);
+    expect(steps).toHaveLength(3);
+    expect(steps[0].line).toContain("已安装");
+    expect(steps[2].line).toContain("npm install -g");
+    expect(kernelSetupSteps(none).every(s => s.line.includes("装"))).toBe(true);
+    expect(kernelSetupSteps(null)).toEqual([]);
   });
 });

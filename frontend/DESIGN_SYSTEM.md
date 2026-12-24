@@ -27,7 +27,7 @@ GG-Agent（GGA）是本地优先的 GalGame 工作台。Agent 负责接收目标
 | M3 翻译工坊 | `parseShare` 解析现成汉化文案，`engine` 检测引擎并预览实时翻译配置，`lunaWsStatus`/`lunaWsProbe`/`lunaWsStart`/`lunaWsStop` Luna 原文消费端探测与受控启停（HOOK 判定如实显示），`translateInfo`/`translateSave`/`translateTest` 后端配置、key 只写不读、逐个测试，`translateText` 手动翻译带降级链与缓存标记，`clipboardStatus`/`clipboardStart`/`clipboardStop` 剪贴板监听（云后端开启前先确认会把内容发出去） | 在线搜索当前返回 501；完整翻译写回、术语审校未接入；OCR 未实现（界面明说待选型） |
 | M4 存档 | `games` 的 `save_path` 仅是识别到的位置；没有路径不等于没有存档 | 存档列表、修改模板、备份、写入、SHA256 校验及失败回滚均无侧车端点 |
 
-**Agent 与后台任务。** Ctrl/Cmd+K 可查找本地游戏、跳转页面或把指令交给 Agent。主窗口和独立窗口使用同一套输入、候选、计划和结果组件。`open_assistant` 打开或聚焦第二个原生窗口，浏览器开发模式用 `#assistant` 弹窗。两个窗口各自订阅侧车任务和事件；对话只保留在当前窗口内存，最多 30 轮。没有接入语言模型，界面明确显示「本地指令」。
+**Agent 与后台任务。** Ctrl/Cmd+K 可查找本地游戏、跳转页面或把指令交给 Agent。主窗口和独立窗口使用同一套输入、候选、计划和结果组件。`open_assistant` 打开或聚焦第二个原生窗口，浏览器开发模式用 `#assistant` 弹窗。两个窗口各自订阅侧车任务和事件；对话只保留在当前窗口内存，最多 30 轮。Agent 输入框下方显示内核状态：接入 ACP 内核时写「当前连接：内核名（ACP 内核）」，多个可用（codex / claude / gemini / dsh）给下拉切换；未接模型显示「本地指令 · 未接模型」，并在输入区上方逐内核列出安装命令与「装好后点新对话或刷新」的下一步，不编造模型可用。
 
 **本地入库。** 只从下载区返回的候选匹配文件，同名时请用户选择。先通过 `extractPlan` 检查压缩包，列出来源、解压目录、游戏目录和体积。确认时再次比对文件大小、修改时间和预检摘要，发生变化则停下。`extractJob` 负责后台解压和部署。当前窗口保留对话时，收到带部署路径的完成回执才调用 `prelaunch`，每份回执只自动体检一次。新对话、关闭窗口不会取消已提交的侧车任务，但不能保证后续体检继续运行。分享文案只做识别，主窗口可转交获取页，不自动下载。
 
@@ -96,7 +96,7 @@ Tailwind config 的 `important: '[data-gga]'` 只给工具类加根作用域；�
 
 ![Agent 首页](../docs/ui/agent-home.jpg)
 
-[入库计划](../docs/ui/agent-plan.jpg) · [入库与体检回执](../docs/ui/agent-receipt.jpg) · [独立对话窗口](../docs/ui/window-chat.jpg) · [侧栏设置](../docs/ui/nav-settings.jpg) · [430px 窄屏](../docs/ui/agent-mobile.jpg) · [逐卷哈希校验](../docs/ui/volume-hash-check.jpg) · [任务历史、取消与重试](../docs/ui/task-history.jpg) · [隔离区](../docs/ui/quarantine.jpg) · [切换工作区](../docs/ui/workspace-switch.jpg) · [游戏资料编辑](../docs/ui/game-meta-edit.jpg) · [启动计划](../docs/ui/launch-plan.jpg) · [启动结果](../docs/ui/launch-result.jpg) · [VNDB 匹配](../docs/ui/vndb-match.jpg) · [补丁兼容检查](../docs/ui/patch-check.jpg) · [翻译原文来源](../docs/ui/translate-sources.jpg) · [翻译测试](../docs/ui/translate-test.jpg) · [后端配置](../docs/ui/translate-backends.jpg) · [OpenList 浏览下载](../docs/ui/openlist-browser.jpg) · [OpenList 未配置](../docs/ui/openlist-unconfigured.jpg) · [连接码说明](../docs/ui/connect-unauthorized.jpg) · [断线自助与自动重连](../docs/ui/connect-unreachable.jpg)
+[入库计划](../docs/ui/agent-plan.jpg) · [入库与体检回执](../docs/ui/agent-receipt.jpg) · [独立对话窗口](../docs/ui/window-chat.jpg) · [侧栏设置](../docs/ui/nav-settings.jpg) · [430px 窄屏](../docs/ui/agent-mobile.jpg) · [逐卷哈希校验](../docs/ui/volume-hash-check.jpg) · [任务历史、取消与重试](../docs/ui/task-history.jpg) · [隔离区](../docs/ui/quarantine.jpg) · [切换工作区](../docs/ui/workspace-switch.jpg) · [游戏资料编辑](../docs/ui/game-meta-edit.jpg) · [启动计划](../docs/ui/launch-plan.jpg) · [启动结果](../docs/ui/launch-result.jpg) · [VNDB 匹配](../docs/ui/vndb-match.jpg) · [补丁兼容检查](../docs/ui/patch-check.jpg) · [翻译原文来源](../docs/ui/translate-sources.jpg) · [翻译测试](../docs/ui/translate-test.jpg) · [后端配置](../docs/ui/translate-backends.jpg) · [OpenList 浏览下载](../docs/ui/openlist-browser.jpg) · [OpenList 未配置](../docs/ui/openlist-unconfigured.jpg) · [连接码说明](../docs/ui/connect-unauthorized.jpg) · [断线自助与自动重连](../docs/ui/connect-unreachable.jpg) · [Agent 内核状态与切换](../docs/ui/agent-kernel-status.jpg) · [未接模型引导](../docs/ui/agent-kernel-guide.jpg)
 
 ### 首版工作台
 
