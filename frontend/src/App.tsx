@@ -19,7 +19,8 @@ import {
 } from "./api";
 import { AppShell } from "./shell/AppShell";
 import { TaskActions } from "./shell/Panels";
-import { combineJobs, clipboardConfirmLine, clipboardScopeLabel, glossaryLines, glossaryParse,
+import { combineJobs, clipboardConfirmLine, clipboardErrorText, clipboardScopeLabel,
+  glossaryLines, glossaryParse,
   isUserArea, lunaHookLabel, lunaStatusLine, taskDetail, taskDisplay, topDirs,
   translateBackendName, translateErrorGuidance } from "./shell/model";
 import { PrelaunchReportView, SafetyConfirmModal, SecretField, TaskStatusBadge, TranslateOverlay } from "./components";
@@ -1030,7 +1031,9 @@ function TranslatePage({ refreshKey }: { refreshKey: number }) {
   const [luna, setLuna] = useState<LunaWsStatus | null>(null);
   const [lunaPort, setLunaPort] = useState("2333");
   const [lunaNote, setLunaNote] = useState("");
+  const [lunaError, setLunaError] = useState("");
   const [clipConfirm, setClipConfirm] = useState("");
+  const [clipError, setClipError] = useState("");
   const [busy, setBusy] = useState("");
   const [srcText, setSrcText] = useState("");
   const [backend, setBackend] = useState("");
@@ -1041,6 +1044,7 @@ function TranslatePage({ refreshKey }: { refreshKey: number }) {
   const [glossaryText, setGlossaryText] = useState("");
   const [glossaryNote, setGlossaryNote] = useState("");
   const [cfgNote, setCfgNote] = useState("");
+  const [cfgError, setCfgError] = useState("");
   const [games, setGames] = useState<Game[]>([]);
   const [game, setGame] = useState("");
   const [engine, setEngine] = useState<EnginePreview | null>(null);
@@ -1074,39 +1078,59 @@ function TranslatePage({ refreshKey }: { refreshKey: number }) {
   }
   async function probeLuna() {
     await run("luna", async () => {
-      const probe = await api.lunaWsProbe(portNumber());
-      setLunaNote(probe.detail);
-      setLuna(await api.lunaWsStatus());
+      try {
+        const probe = await api.lunaWsProbe(portNumber());
+        setLunaNote(probe.detail);
+        setLuna(await api.lunaWsStatus());
+        setLunaError("");
+      } catch (e) { setLunaError(errorText(e)); }
     });
   }
   async function startLuna() {
     await run("luna", async () => {
-      setLuna(await api.lunaWsStart(portNumber()));
-      setLunaNote("");
+      try {
+        setLuna(await api.lunaWsStart(portNumber()));
+        setLunaNote("");
+        setLunaError("");
+      } catch (e) { setLunaError(errorText(e)); }
     });
   }
   async function stopLuna() {
-    await run("luna", async () => setLuna(await api.lunaWsStop()));
+    await run("luna", async () => {
+      try {
+        setLuna(await api.lunaWsStop());
+        setLunaError("");
+      } catch (e) { setLunaError(errorText(e)); }
+    });
   }
   // 剪贴板内容会被送去翻译：链里有云后端时后端拒绝静默开启（409），
-  // 这里把后端的话原样展示，用户点确认才带 confirm=true 重发。
+  // 把接口语转成人话展示，用户点确认才带 confirm=true 重发；其余错误
+  // （如一个后端都没启用）用后端的人话 message。
   async function startClip(confirm = false) {
     await run("clip", async () => {
       try {
         setClipConfirm("");
+        setClipError("");
         const status = await api.clipboardStart(confirm);
         setInfo((prev) => prev ? { ...prev, clipboard: status } : prev);
       } catch (e) {
         if (e instanceof SidecarError && e.code === "clipboard_cloud_confirm_required") {
           setClipConfirm(clipboardConfirmLine(e.message));
-        } else throw e;
+        } else {
+          setClipError(e instanceof SidecarError
+            ? (clipboardErrorText(e.code, e.message) ?? errorText(e))
+            : errorText(e));
+        }
       }
     });
   }
   async function stopClip() {
     await run("clip", async () => {
-      const status = await api.clipboardStop();
-      setInfo((prev) => prev ? { ...prev, clipboard: status } : prev);
+      try {
+        const status = await api.clipboardStop();
+        setInfo((prev) => prev ? { ...prev, clipboard: status } : prev);
+        setClipError("");
+      } catch (e) { setClipError(errorText(e)); }
     });
   }
   async function translateNow() {
@@ -1147,18 +1171,20 @@ function TranslatePage({ refreshKey }: { refreshKey: number }) {
     setCfgNote("");
     setGlossaryNote("");
     await run("cfg", async () => {
-      const items: TranslateBackendSaveItem[] = (info?.backends ?? []).map((b) => ({
-        kind: b.kind, enabled: b.enabled, base_url: b.base_url, model: b.model,
-        priority: b.priority,
-        ...(keyDraft[b.kind] ? { api_key: keyDraft[b.kind] } : {}),
-      }));
-      const glossary = glossaryParse(glossaryText);
-      if (!glossary) setGlossaryNote("术语表里有不是「原词=译词」的行，这次只保存了后端配置。");
-      const data = await api.translateSave(glossary ? { backends: items, glossary } : { backends: items });
-      setInfo(data);
-      setGlossaryText((prev) => prev || glossaryLines(data.glossary));
-      setKeyDraft({});
-      setCfgNote("已保存。");
+      try {
+        const items: TranslateBackendSaveItem[] = (info?.backends ?? []).map((b) => ({
+          kind: b.kind, enabled: b.enabled, base_url: b.base_url, model: b.model,
+          priority: b.priority,
+          ...(keyDraft[b.kind] ? { api_key: keyDraft[b.kind] } : {}),
+        }));
+        const glossary = glossaryParse(glossaryText);
+        if (!glossary) setGlossaryNote("术语表里有不是「原词=译词」的行，这次只保存了后端配置。");
+        const data = await api.translateSave(glossary ? { backends: items, glossary } : { backends: items });
+        setInfo(data);
+        setGlossaryText((prev) => prev || glossaryLines(data.glossary));
+        setKeyDraft({});
+        setCfgNote("已保存。");
+      } catch (e) { setCfgNote(""); setCfgError(errorText(e)); }
     });
   }
   async function detect() {
@@ -1193,6 +1219,7 @@ function TranslatePage({ refreshKey }: { refreshKey: number }) {
             {busy === "luna" ? "处理中…" : luna?.running ? "重启" : "启动"}</button>
           {luna?.running && <button disabled={busy === "luna"} onClick={() => void stopLuna()}>停止</button>}
         </div>
+        {lunaError && <p role="alert">{lunaError}</p>}
         {lunaNote && <p className="muted">{lunaNote}</p>}
         {luna?.running && typeof luna.received === "number" &&
           (luna.dropped_empty || luna.dropped_duplicate) ? <p className="muted">
@@ -1207,6 +1234,7 @@ function TranslatePage({ refreshKey }: { refreshKey: number }) {
             {busy === "clip" ? "处理中…" : "开启监听"}</button>
           <button disabled={busy === "clip" || !clip?.running} onClick={() => void stopClip()}>停止</button>
         </div>
+        {clipError && <p role="alert">{clipError}</p>}
         {clipConfirm && <div role="alert">
           <p>{clipConfirm}</p>
           <button className="primary" disabled={busy === "clip"} onClick={() => void startClip(true)}>
@@ -1286,6 +1314,7 @@ function TranslatePage({ refreshKey }: { refreshKey: number }) {
           {cfgNote && <span role="status" className="muted">{cfgNote}</span>}
           {glossaryNote && <span role="status" className="muted">{glossaryNote}</span>}
         </div>
+        {cfgError && <p role="alert">{cfgError}</p>}
         <label>术语表（每行「原词=译词」，翻译时优先替换）
           <textarea rows={3} value={glossaryText} onChange={(e) => setGlossaryText(e.target.value)} />
         </label>
