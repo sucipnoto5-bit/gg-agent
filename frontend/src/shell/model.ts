@@ -10,7 +10,11 @@ export type Drawer = "tasks" | "search" | "add" | "workspace" | null;
 export type Preferences = {
   theme: "ocean" | "mist" | "light" | "sakura";
   accent: "sky" | "lilac" | "sakura";
-  wallpaper: "art" | "flow" | "local";
+  wallpaper: "art" | "flow" | "starry" | "sakura" | "forest" | "neon" | "paper" | "local";
+  bgOpacity: number;
+  bgSaturation: number;
+  bgFit: "cover" | "contain";
+  bgPosition: "center" | "top" | "bottom";
   dim: number;
   blur: number;
   motion: boolean;
@@ -29,6 +33,7 @@ export function visiblePages(prefs: Preferences) {
 export const defaults: Preferences = {
   order: [...pages], hidden: [],
   theme: "ocean", accent: "sky", wallpaper: "art", dim: 56, blur: 8,
+  bgOpacity: 40, bgSaturation: 100, bgFit: "cover", bgPosition: "center",
   motion: true, power: false, privacy: false, compact: false, grid: true, home: "Agent",
 };
 export const preferenceKey = "gga.appearance.v1";
@@ -49,7 +54,11 @@ export function readPreferences(): Preferences {
     }
     if (["ocean", "mist", "light", "sakura"].includes(value.theme)) result.theme = value.theme;
     if (["sky", "lilac", "sakura"].includes(value.accent)) result.accent = value.accent;
-    if (["art", "flow", "local"].includes(value.wallpaper)) result.wallpaper = value.wallpaper;
+    if (["art", "flow", "starry", "sakura", "forest", "neon", "paper", "local"].includes(value.wallpaper)) result.wallpaper = value.wallpaper;
+    if (Number.isFinite(value.bgOpacity)) result.bgOpacity = Math.min(100, Math.max(5, value.bgOpacity));
+    if (Number.isFinite(value.bgSaturation)) result.bgSaturation = Math.min(160, Math.max(0, value.bgSaturation));
+    if (["cover", "contain"].includes(value.bgFit)) result.bgFit = value.bgFit;
+    if (["center", "top", "bottom"].includes(value.bgPosition)) result.bgPosition = value.bgPosition;
     if (Number.isFinite(value.dim)) result.dim = Math.min(90, Math.max(0, value.dim));
     if (Number.isFinite(value.blur)) result.blur = Math.min(30, Math.max(0, value.blur));
     return result;

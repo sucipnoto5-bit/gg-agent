@@ -38,3 +38,6 @@ credentials/
 src-tauri/binaries/
 gg-agent-sidecar.spec
 .atomcode/
+
+# 应用运行时工作区（下载/解压/游戏库 + gg_agent.db），由应用在安装目录自动创建，永不入库
+workspace/

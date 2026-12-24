@@ -55,7 +55,7 @@ export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob,
   const [tone, setTone] = useState<string | null>(null);
   const [selectedTone, setSelectedTone] = useState<string | null>(null);
   const [warning, setWarning] = useState("");
-  const [image, setImage] = useWallpaper();
+  const [wall, setWall] = useWallpaper();
   const standalone = useStandalone();
   const session = useAgentSession();
   const library = useLibrary(connected && !standalone, refresh);
@@ -104,8 +104,8 @@ export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob,
   return <div data-gga="" data-theme={prefs.theme} data-accent={prefs.accent}
     data-power={prefs.power ? "save" : "normal"} data-motion={prefs.motion ? "full" : "reduced"}
     data-privacy={privacy ? "on" : "off"} data-compact={prefs.compact} data-wall={prefs.wallpaper}
-    className="workbench" style={wallStyle(prefs, image)}>
-    <AmbientBackground tone={privacy ? null : tone ?? selectedTone} />
+    className="workbench" style={wallStyle(prefs, wall)}>
+    <AmbientBackground tone={privacy ? null : tone ?? selectedTone} prefs={prefs} wall={wall} />
     {standalone ? <main className="standalone" aria-label="独立助手窗口">
       {!connected ? connection : privacy ? <p>隐私模式已开启，当前对话和任务已隐藏。</p> :
         <AgentWorkspace session={session} jobs={jobs} onJob={updateJob} visible />}
@@ -138,7 +138,7 @@ export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob,
           {warning && <p role="alert">{warning}</p>}
           {page !== "游戏库" && page !== "Agent" && <h1>{page}</h1>}
           {showTools && <AgentWorkspace session={session} visible={page === "Agent"} jobs={jobs} onJob={updateJob} popOut={launchAssistant} navigate={next => navigate(next, true)} />}
-          {page === "设置" && <Appearance prefs={prefs} change={change} image={image} setImage={setImage} />}
+          {page === "设置" && <Appearance prefs={prefs} change={change} wall={wall} setWall={setWall} />}
           {!connected && connection}
           {connected && privacy && page !== "游戏库" && <section className="card"><h2>隐私模式已开启</h2>
             <p>游戏名称、路径和操作详情已隐藏。</p><button onClick={() => change({ privacy: false })}>退出隐私模式</button></section>}
