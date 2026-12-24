@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
-import {
-  clipboardErrorText, combineJobs, historyNote, isUserArea, launchAttemptLine, launchResultLine,
-  launchToolName, patchAnnotationLine, patchCompatHeadline, patchSourceLabel, taskActions, taskDetail, taskDisplay,
-  taskFilterMatches, taskFilters, taskKindLabel, topDirs, vndbCandidateLine, vndbLanguageName,
+  clipboardConfirmLine, clipboardErrorText, clipboardScopeLabel, combineJobs, glossaryLines,
+  glossaryParse, historyNote, isUserArea, launchAttemptLine, launchResultLine, launchToolName,
+  lunaHookLabel, lunaStatusLine, patchAnnotationLine, patchCompatHeadline, patchSourceLabel,
+  taskActions, taskDetail, taskDisplay, taskFilterMatches, taskFilters, taskKindLabel, topDirs,
+  translateBackendName, translateErrorGuidance, vndbCandidateLine, vndbLanguageName,
   vndbPlatformName, vndbReleaseLine, vndbSourceNote, vndbStatusLabel, vndbStatusLine,
 } from "../src/shell/model";
 import type { Job, PatchAnnotation, VndbMatch, VndbRelease } from "../src/types/api";
@@ -225,6 +226,47 @@ describe("VNDB 匹配与补丁检查", () => {
     expect(patchSourceLabel("inferred")).toBe("规则推断");
     expect(patchCompatHeadline({ ok: true, reasons: [], warnings: [] })).toContain("未发现冲突");
     expect(patchCompatHeadline({ ok: false, reasons: ["发行版不同"], warnings: [] })).toContain("大概率没用");
+  });
+});
+
+describe("翻译工坊文案", () => {
+  it("Luna 状态：未启动说引导语，启动后报连接与句数", () => {
+    expect(lunaStatusLine({
+      running: false, connected: false, url: "ws://127.0.0.1:2333/x",
+      detail: "原文消费端未启动；POST /api/translate/luna-ws/start 启动",
+    })).toContain("未启动");
+    const running = lunaStatusLine({
+      running: true, connected: true, url: "ws://127.0.0.1:2333/x", received: 12, reconnects: 2,
+    });
+    expect(running).toContain("已连接");
+    expect(running).toContain("收到 12 句");
+    expect(running).toContain("重连 2 次");
+    expect(lunaStatusLine({ running: true, connected: false, url: "ws://x" })).toContain("未连接");
+    expect(lunaHookLabel("hook_silent")).toContain("没收到原文");
+    expect(lunaHookLabel("service_off")).toContain("未连上");
+    expect(lunaHookLabel("waiting")).toContain("等待原文");
+  });
+  it("剪贴板作用域、后端名与翻译错误各给下一步", () => {
+    expect(clipboardScopeLabel("cloud")).toBe("含云端后端");
+    expect(clipboardScopeLabel("local")).toBe("只用本地后端");
+    expect(clipboardScopeLabel("none")).toBe("无启用的后端");
+    // 后端 409 的话里带 confirm=true 接口语，界面转成人话；认不出原样展示。
+    expect(clipboardConfirmLine(
+      "剪贴板翻译会把复制的文本发到云端后端（google_free）。确认要开启请带 confirm=true 重新请求；只用本地 Ollama 则不用确认。",
+    )).toBe("剪贴板翻译会把复制的内容发到云端后端（google_free）。确认后才开启；只用本地后端（如 Ollama）不用确认。");
+    expect(clipboardConfirmLine("普通错误文本")).toBe("普通错误文本");
+    expect(translateErrorGuidance("no_backend_enabled")).toContain("启用");
+    expect(translateErrorGuidance("backend_disabled")).toContain("没有启用");
+    expect(translateErrorGuidance("empty_text")).toContain("空");
+    expect(translateErrorGuidance("backend_error")).toContain("换个后端");
+    expect(translateBackendName("google_free")).toContain("谷歌");
+    expect(translateBackendName("something_new")).toBe("something_new");
+  });
+  it("术语表按行解析，认不出的行整体拒绝，不悄悄丢一半", () => {
+    expect(glossaryParse("魔物=怪物\n少女＞少女")).toEqual({ 魔物: "怪物", 少女: "少女" });
+    expect(glossaryParse("某行不是键值对")).toBeNull();
+    expect(glossaryParse("")).toEqual({});
+    expect(glossaryLines({ 原词: "译词" })).toBe("原词=译词");
   });
 });
 
