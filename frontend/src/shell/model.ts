@@ -1,6 +1,6 @@
 import type {
-  ClipboardStatus, Job, LaunchAttempt, LaunchAttemptResult, LaunchToolId, LunaHookAssessment,
-  LunaWsStatus, PatchAnnotation, PatchCompatibility, VndbMatch, VndbRelease,
+  AgentKernel, AgentKernels, ClipboardStatus, Job, LaunchAttempt, LaunchAttemptResult, LaunchToolId,
+  LunaHookAssessment, LunaWsStatus, PatchAnnotation, PatchCompatibility, VndbMatch, VndbRelease,
 } from "../types/api";
 import type { TaskState } from "../components";
 
@@ -425,4 +425,25 @@ export function connectionGuide(
     };
   }
   return { title: "未连接到本地服务", detail: "" };
+}
+
+// Agent 内核状态（#114/#141）：当前连的是哪个内核、没接模型时下一步装什么。
+export function availableKernels(kernels: AgentKernels | null): AgentKernel[] {
+  return (kernels?.kernels ?? []).filter(k => k.available);
+}
+
+export function kernelConnectionLabel(kernels: AgentKernels | null, chosen?: string | null): string {
+  if (!kernels) return "正在检测 Agent 内核…";
+  const avail = availableKernels(kernels);
+  if (!avail.length) return "本地指令 · 未接模型";
+  const active = avail.find(k => k.id === chosen) ?? avail[0];
+  return `当前连接：${active.title}（ACP 内核）`;
+}
+
+// 未接模型时的下一步：逐内核给装法（已装的标可用），不编路径。
+export function kernelSetupSteps(kernels: AgentKernels | null): { id: string; title: string; line: string }[] {
+  return (kernels?.kernels ?? []).map(k => ({
+    id: k.id, title: k.title,
+    line: k.available ? "已安装，可直接选择使用" : k.install_hint,
+  }));
 }

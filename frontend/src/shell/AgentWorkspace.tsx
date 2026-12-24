@@ -8,7 +8,7 @@ import { PrelaunchReportView, TaskStatusBadge } from "../components";
 import type {
   AgentKernels, AgentPermission, Game, Job, PrelaunchReport,
 } from "../types/api";
-import { taskDetail, taskDisplay, type Page } from "./model";
+import { availableKernels, kernelConnectionLabel, kernelSetupSteps, taskDetail, taskDisplay, type Page } from "./model";
 import { Tasks } from "./Panels";
 import { McpPanel } from "./McpPanel";
 import {
@@ -90,6 +90,7 @@ export function useAgentSession() {
   const [share, setShare] = useState("");
   const [busy, setBusy] = useState(false);
   const [kernels, setKernels] = useState<AgentKernels | null>(null);
+  const [kernelChoice, setKernelChoice] = useState<string | null>(null);
   const pending = useRef(false);
   const generation = useRef(0);
   const sessionId = useRef<string | null>(null);
@@ -137,7 +138,7 @@ export function useAgentSession() {
   // turn_done/turn_failed 收尾；SSE 断了靠轮询 session 事件补齐。
   async function runAcp(text: string): Promise<Answer> {
     if (!sessionId.current) {
-      const created = await api.agentSessionCreate();
+      const created = await api.agentSessionCreate(kernelChoice ?? undefined);
       sessionId.current = created.session.id;
       lastSeq.current = created.session.seq;
     }
@@ -221,9 +222,17 @@ export function useAgentSession() {
       return { text: `《${plan.title}》的入库任务`, job };
     });
   }
-  const kernelTitle = kernels?.kernels.find(k => k.available)?.title;
+  // 换内核：关掉当前 ACP 会话，下一条消息用新内核建会话；历史消息保留。
+  function chooseKernel(id: string) {
+    if (busy || id === (kernelChoice ?? availableKernels(kernels)[0]?.id)) return;
+    const sid = sessionId.current;
+    sessionId.current = null;
+    lastSeq.current = 0;
+    if (sid) void api.agentClose(sid).catch(() => undefined);
+    setKernelChoice(id);
+  }
   return { draft, setDraft, share, setShare, turns, busy, clear, send, confirm, cancel,
-    kernels, kernelTitle, resolvePermission,
+    kernels, kernelChoice, chooseKernel, resolvePermission,
     choosePackage: (file: PackageFile) => void run(file.name, () => preview(file)),
     chooseGame: (game: Game) => void run(`体检 · ${game.name}`, () => checkGame(game)),
   };
@@ -300,6 +309,8 @@ export function AgentWorkspace({ session, jobs, onJob, popOut, navigate, visible
   const [showMcp, setShowMcp] = useState(false);
   const empty = !turns.length;
   const active = jobs.filter(j => j.status === "queued" || j.status === "running").length;
+  const avail = availableKernels(session.kernels);
+  const activeKernel = avail.find(k => k.id === session.kernelChoice) ?? avail[0];
   useEffect(() => {
     if (!visible || showTasks || !thread.current) return;
     const messages = thread.current;
@@ -328,17 +339,26 @@ export function AgentWorkspace({ session, jobs, onJob, popOut, navigate, visible
         </article>)}
       </div>}
       <div className="agent-entry">
+        {session.kernels && !session.kernels.available && <div className="agent-kernel-help" role="note" aria-label="接入 Agent 内核">
+          <p><strong>还没接入 AI 模型</strong>：现在只能用这些固定指令——找压缩包、查看游戏库、做启动前体检、查询任务。装任意一个内核后就能自由对话：</p>
+          <ul>{kernelSetupSteps(session.kernels).map(s => (
+            <li key={s.id}><strong>{s.title}</strong>：{s.line}</li>
+          ))}</ul>
+          <p className="muted">装好后点「新对话」或刷新页面；也可用环境变量 GG_AGENT_ACP_CMD 指定其他 ACP 命令。</p>
+        </div>}
         <form className="agent-composer" onSubmit={e => { e.preventDefault(); send(draft); }}>
           <textarea ref={input} rows={2} aria-label="给 Agent 的指令" placeholder="例如：把海风来信装进游戏库" maxLength={4096}
             value={draft} onChange={event => setDraft(event.target.value)} onKeyDown={e => {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(draft); }
             }} />
           <div><span title={session.kernels?.available
-            ? `ACP 内核：${session.kernelTitle}，工具经 MCP 调用，破坏性操作需你确认`
+            ? `当前内核：${activeKernel?.title}，工具经 MCP 调用，破坏性操作需你确认`
             : session.kernels?.fallback ?? "正在检测 Agent 内核…"}>
-            <Activity size={15} />{session.kernels?.available
-              ? `${session.kernelTitle} · ACP 内核`
-              : "本地指令 · 未接模型"}</span>
+            <Activity size={15} />{kernelConnectionLabel(session.kernels, session.kernelChoice)}</span>
+            {avail.length > 1 && <select aria-label="选择 Agent 内核" disabled={busy}
+              value={activeKernel?.id ?? ""} onChange={e => session.chooseKernel(e.target.value)}>
+              {avail.map(k => <option key={k.id} value={k.id}>{k.title}</option>)}
+            </select>}
             <button className="primary" aria-label="发送指令" type="submit" disabled={!draft.trim() || busy}><ArrowUp size={19} /></button>
           </div>
         </form>
