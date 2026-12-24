@@ -149,7 +149,7 @@ export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob,
           {showTools && children(page, session.share)}
         </div>
       </main>
-      <footer className="status-line"><span><i data-online={connected} />{connected ? "本地服务已连接" : "本地服务未连接"}</span>
+      <footer className="status-line"><span><i data-online={connected} />{connected ? "已连接" : "未连接"}</span>
         {connected && <button onClick={() => setDrawer("tasks")}>{active ? `${active} 个任务进行中` : "任务中心"}</button>}
         <span>{connected && stream !== "connected" ? "事件流未连接 · 定时刷新" : ""}</span>
         <span>{status ? `${status.platform === "darwin" ? "macOS" : status.platform === "win32" ? "Windows" : status.platform} · v${status.version}` : "GG-Agent"}</span></footer>

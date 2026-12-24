@@ -112,18 +112,14 @@ uv sync --group dev
 uv run pytest tests/ -q        # 真实工具在 PATH 时，加密/分卷/CP932 真包用例都会真跑
 ```
 
-跑起工作台（开发模式，浏览器 + 本地侧车）：
+跑起工作台（开发模式，浏览器 + 本地侧车），一条命令：
 
 ```bash
-# 终端 1：Python 侧车。工作区第一次跑会自动建 downloads/extracted/games/backups 四区
-GG_AGENT_WORKSPACE=~/GG-Agent GG_AGENT_PORT=8765 GG_AGENT_TOKEN=自己定一个 \
-  uv run python -m gg_agent.server
-
-# 终端 2：前端
-cd frontend && npm ci && npm run dev
+cd frontend && npm ci && cd ..
+uv run python scripts/dev.py
 ```
 
-打开 http://127.0.0.1:1420 ，填上刚才定的 token 就能用。token 不用「编」出什么花样：随便定一串字符，启动命令和网页里填同一串即可，它只是防止本机其他网页乱连后台。桌面安装包版会自动生成并传递，玩家不用填。Windows PowerShell 里环境变量要逐条设，例如 `$env:GG_AGENT_PORT="8765"`。端点、安全形状和还没接的东西，[docs/sidecar-api.md](docs/sidecar-api.md) 写得很细。
+打开 http://127.0.0.1:1420 就能用，不用填任何密钥。本地连接 token 每次启动自动随机生成，同时传给侧车和前端代理、由代理在服务端注入，浏览器里没有、也不打印；它只是防止本机其他网页乱连后台。桌面安装包版同样自动生成传递。端点、安全形状和还没接的东西，[docs/sidecar-api.md](docs/sidecar-api.md) 写得很细。
 
 网盘下载是可选外挂：配置 `GG_AGENT_PAN_ENGINE` 指向你自己的 pan-engine 进程（见 [渠道规划](docs/channel-roadmap.md)）才会启用；或配置 `GG_AGENT_OPENLIST_URL` + `GG_AGENT_OPENLIST_TOKEN` 连你自装的 [OpenList](https://github.com/OpenListTeam/OpenList) 实例。都没配置时网盘链接会明确报错，不会假装入队。Tauri 桌面壳在 macOS 上跑通过调试包（spawn 侧车、读端口/token、退出收子进程），Windows 真机窗口启动还在收口；开发模式（浏览器 + 侧车）不需要 Rust。
 

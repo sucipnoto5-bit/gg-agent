@@ -8,20 +8,16 @@ Python 侧车（`gg_agent.server`）把后端服务层接成了 localhost HTTP A
 ## 跑起来（开发模式，纯浏览器 + 侧车）
 
 ```bash
-# 1. 侧车。工作区就是四区根目录，第一次跑会自动建 downloads/extracted/games/backups
-GG_AGENT_WORKSPACE=~/GG-Agent GG_AGENT_PORT=8765 GG_AGENT_TOKEN=<自己定一个> \
-  uv run python -m gg_agent.server
-
-# 2. 前端。Vite 把 /api、/events、/health 代理到 127.0.0.1:8765
-cd frontend && npm ci && npm run dev
+cd frontend && npm ci && cd ..
+uv run python scripts/dev.py
 ```
 
-打开 http://127.0.0.1:1420，第一次会让你填 token（就是上面定的那个）。手填的
-token 只留在当前窗口内存里，不写 localStorage，刷新页面要重填；嫌麻烦就在启动
-Vite 时给 `VITE_GG_TOKEN`。侧车不在 8765 的话用 `GG_AGENT_SIDECAR_URL` 指过去。
+打开 http://127.0.0.1:1420 即用，不用填任何密钥。token 每次启动自动随机
+生成（`secrets.token_hex(16)`），脚本同时传给侧车和 Vite 代理，代理在
+服务端注入 `X-GG-Token` 头；token 不进浏览器包、不打印、不落盘。
+手工分开起时，两边环境变量 `GG_AGENT_TOKEN` 给同一串即可，网页里照样
+不用填。侧车不在 8765 的话用 `GG_AGENT_SIDECAR_URL` 指过去。
 Tauri 桌面壳不走这条路：token 由 Rust 侧车启动时生成，前端经 `sidecar_info` 取。
-
-Windows PowerShell 里环境变量要分开设：`$env:GG_AGENT_PORT="8765"` 这样逐条来。
 
 ## 安全形状
 

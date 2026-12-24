@@ -26,12 +26,13 @@ export class SidecarUnreachable extends Error {
   }
 }
 
-// 手动输入的本地连接密钥只保留在当前窗口内存，不写入浏览器持久化存储。
+// token 每次启动自动随机生成，用户不用填：桌面版由 Rust 经 sidecar_info
+// 传进内存；浏览器开发模式由 Vite 代理在服务端注入，浏览器里根本没有。
 let base = (import.meta.env?.VITE_GG_API as string | undefined) ?? "";
 let memoryToken: string | null = null;
 
 export function getToken(): string {
-  return memoryToken ?? (import.meta.env.DEV ? import.meta.env.VITE_GG_TOKEN ?? "" : "");
+  return memoryToken ?? "";
 }
 
 export function setToken(token: string): void {
