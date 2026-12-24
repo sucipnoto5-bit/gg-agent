@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   combineJobs, historyNote, isUserArea, launchAttemptLine, launchResultLine, launchToolName,
-  taskActions, taskDetail, taskDisplay, taskFilterMatches, taskFilters, taskKindLabel, topDirs,
+  patchAnnotationLine, patchCompatHeadline, patchSourceLabel, taskActions, taskDetail, taskDisplay,
+  taskFilterMatches, taskFilters, taskKindLabel, topDirs, vndbCandidateLine, vndbLanguageName,
+  vndbPlatformName, vndbReleaseLine, vndbSourceNote, vndbStatusLabel, vndbStatusLine,
 } from "../src/shell/model";
-import type { Job } from "../src/types/api";
+import type { Job, PatchAnnotation, VndbMatch, VndbRelease } from "../src/types/api";
 
 const example: Job = {
   id: "1", kind: "download", label: "下载", status: "running", progress: null,
@@ -122,6 +124,86 @@ describe("任务中心", () => {
     expect(jobs).toHaveLength(100);
     expect(jobs[0].id).toBe("110");
     expect(jobs[99].id).toBe("11");
+  });
+});
+
+describe("VNDB 匹配与补丁检查", () => {
+  const matched: VndbMatch = {
+    status: "matched", query: "海风来信",
+    vn: { id: "v123", title: "海风来信", alttitle: "Sea Breeze Letters", confidence: 0.8, vndb_url: "https://vndb.org/v123" },
+    candidates: [], releases: [], source: "live", detail: "", retry_after: null,
+    attribution: "数据来自 VNDB (vndb.org)，发行版形态为本地推断标注",
+  };
+  it("匹配成功说条目名与匹配度；多候选不冒充已绑定", () => {
+    expect(vndbStatusLine(matched)).toContain("已匹配 VNDB 条目「海风来信 / Sea Breeze Letters」");
+    expect(vndbStatusLine(matched)).toContain("匹配度 80%");
+    const ambiguous = {
+      ...matched, status: "ambiguous", vn: null,
+      candidates: [{ id: "v1", title: "海风来信", alttitle: "", confidence: 0.75 },
+        { id: "v2", title: "海风来信 初回版", alttitle: "", confidence: 0.72 }],
+    } as VndbMatch;
+    expect(vndbStatusLine(ambiguous)).toContain("没有自动绑定");
+    expect(vndbCandidateLine(ambiguous.candidates[1])).toBe("海风来信 初回版（匹配度 72%）");
+    expect(vndbCandidateLine({ title: "A", alttitle: "A", confidence: 0.8 })).not.toContain("/");
+  });
+  it("查不到、限流、降级各有诚实说法，限流给等待秒数", () => {
+    expect(vndbStatusLine({ ...matched, status: "not_found", vn: null })).toContain("没找到标题足够接近");
+    const limited = { ...matched, status: "rate_limited", vn: null, retry_after: 42.7, detail: "本地限流自律" } as VndbMatch;
+    expect(vndbStatusLine(limited)).toContain("约 43 秒后再试");
+    const degraded = { ...matched, status: "degraded", vn: null, detail: "连接超时" } as VndbMatch;
+    expect(vndbStatusLine(degraded)).toContain("连接超时");
+    expect(vndbStatusLine(degraded)).toContain("不代表游戏不存在");
+    expect(vndbStatusLabel("matched")).toBe("已匹配");
+    expect(vndbStatusLabel("degraded")).toBe("VNDB 暂时查不了");
+    expect(vndbStatusLabel("not_found")).toBe("未找到");
+  });
+  it("缓存与过期缓存说清来源，发行版形态标本地推断，机翻语言单独说", () => {
+    expect(vndbSourceNote("live")).toContain("实时查询");
+    expect(vndbSourceNote("stale")).toContain("过期缓存");
+    expect(vndbSourceNote("")).toBe("");
+    const release: VndbRelease = {
+      id: "r1", title: "海风来信 DL版", alttitle: "", released: "2024-03-29",
+      platforms: ["win", "ps2"], languages: ["ja", "zh-Hans"], producers: [], minage: null,
+      edition_kind: "download", edition_label: "DL 下载版", edition_source: "inferred",
+      edition_confidence: 0.85, patch: false, official: true, mtl_languages: ["zh-Hans"],
+      rtype: "complete", extlinks: [], vndb_url: "https://vndb.org/r1",
+    };
+    const line = vndbReleaseLine(release);
+    expect(line).toContain("DL 下载版（本地推断）");
+    expect(line).toContain("Windows/PS2");
+    expect(line).toContain("语言：日语/简体中文");
+    expect(line).toContain("其中机翻：简体中文");
+    expect(line).toContain("无补丁");
+    expect(line).toContain("官方");
+    expect(vndbReleaseLine({ ...release, patch: null, official: null, edition_source: "unknown", edition_label: "发行版未标注" }))
+      .not.toContain("补丁");
+    expect(vndbLanguageName("ko")).toBe("韩语");
+    expect(vndbLanguageName("xx")).toBe("xx");
+    expect(vndbPlatformName("swi")).toBe("Switch");
+    expect(vndbPlatformName("win")).toBe("Windows");
+    expect(vndbPlatformName("pc88")).toBe("pc88");
+  });
+  it("补丁标注未知不冒充人工，AI 相关明标；兼容结论不含糊", () => {
+    const unknown: PatchAnnotation = {
+      patch_type: "unknown", patch_type_label: "类型未标注", is_ai: false,
+      editions: [], edition_labels: [], source: "unknown", confidence: 0, evidence: "",
+    };
+    expect(patchAnnotationLine(unknown)).toContain("类型未标注");
+    expect(patchAnnotationLine(unknown)).toContain("适用发行版：未标注");
+    expect(patchAnnotationLine(unknown)).toContain("置信度 0%");
+    const declared: PatchAnnotation = {
+      patch_type: "machine", patch_type_label: "纯机翻", is_ai: true,
+      editions: ["steam"], edition_labels: ["Steam 版"], source: "declared", confidence: 0.9,
+      evidence: "命中「机翻」",
+    };
+    const line = patchAnnotationLine(declared);
+    expect(line).toContain("纯机翻（AI 相关）");
+    expect(line).toContain("适用发行版：Steam 版");
+    expect(line).toContain("标注来源：文案/站点声明（置信度 90%）");
+    expect(patchSourceLabel("manual")).toBe("人工标注");
+    expect(patchSourceLabel("inferred")).toBe("规则推断");
+    expect(patchCompatHeadline({ ok: true, reasons: [], warnings: [] })).toContain("未发现冲突");
+    expect(patchCompatHeadline({ ok: false, reasons: ["发行版不同"], warnings: [] })).toContain("大概率没用");
   });
 });
 
