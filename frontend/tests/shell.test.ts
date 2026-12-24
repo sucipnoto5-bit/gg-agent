@@ -189,15 +189,18 @@ describe("VNDB 匹配与补丁检查", () => {
       id: "r1", title: "海风来信 DL版", alttitle: "", released: "2024-03-29",
       platforms: ["win", "ps2"], languages: ["ja", "zh-Hans"], producers: [], minage: null,
       edition_kind: "download", edition_label: "DL 下载版", edition_source: "inferred",
-      edition_confidence: 0.85, patch: false, official: true, mtl_languages: ["zh-Hans"],
+      edition_confidence: 0.85, edition_evidence: "标题:DL版", patch: false, official: true, mtl_languages: ["zh-Hans"],
       rtype: "complete", extlinks: [], vndb_url: "https://vndb.org/r1",
     };
     const line = vndbReleaseLine(release);
-    expect(line).toContain("DL 下载版（本地推断）");
+    expect(line).toContain("DL 下载版（本地推断：标题:DL版）");
+    expect(line).toContain("完整版");
     expect(line).toContain("Windows/PS2");
     expect(line).toContain("语言：日语/简体中文");
     expect(line).toContain("其中机翻：简体中文");
-    expect(line).toContain("无补丁");
+    expect(line).not.toContain("无补丁");  // patch=false 不是「本体无补丁」
+    expect(vndbReleaseLine({ ...release, patch: true, rtype: "partial" }))
+      .toContain("补丁发行（非完整本体）");
     expect(line).toContain("官方");
     expect(vndbReleaseLine({ ...release, patch: null, official: null, edition_source: "unknown", edition_label: "发行版未标注" }))
       .not.toContain("补丁");

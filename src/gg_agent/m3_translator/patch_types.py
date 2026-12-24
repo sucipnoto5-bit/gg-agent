@@ -5,11 +5,15 @@ VNDB / 资源站都没有现成的「补丁类型」字段：人工汉化、AI �
 每条标注都带来源与置信度，红线是「未知不冒充人工、AI 补丁永远明标」：
 - ``unknown`` 是合法状态，排序与展示都不能把它当人工；
 - 文案里没写就不猜，``detect_patch_type`` 只认明确字样；
-- 显式声明（站点字段/人工纠正）优先于文案推断，来源如实记录。
+- 显式声明（站点字段/人工纠正）优先于文案推断，来源如实记录；
+- 置信度封顶（D4）：declared/inferred/unknown 上限 0.8，1.0 只留给
+  manual 人工确认。调用方自报、文案声明都不能自封满分；脏值
+  （NaN/Infinity/布尔/字符串数字）一律回退 0.0，防 NaN 穿透排序。
 """
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -123,6 +127,25 @@ class EditionKind(StrEnum):
         return aliases.get(v, cls.UNKNOWN)
 
 
+AUTO_CONFIDENCE_CAP = 0.8  # 非 manual 来源的置信度上限，与 VNDB 自动匹配置信度同口径
+
+
+def sanitize_confidence(value: object, source: AnnotationSource) -> float:
+    """置信度清洗+封顶：只有真数字能进来，manual 上限 1.0，其余 0.8。
+
+    布尔是 int 子类（isinstance(True, int) 为真）必须先排除；字符串
+    数字不认（JSON 里写成字符串多半是上游 bug，认了等于替它圆谎）；
+    NaN/Infinity 回退 0.0。
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0.0
+    v = float(value)
+    if not math.isfinite(v):
+        return 0.0
+    cap = 1.0 if source is AnnotationSource.MANUAL else AUTO_CONFIDENCE_CAP
+    return min(cap, max(0.0, v))
+
+
 class AnnotationSource(StrEnum):
     """标注从哪来。declared=站点/文案明说，inferred=规则推断，
     manual=人工纠正，unknown=没标注。展示时要能区分，别把推断当事实。"""
@@ -144,13 +167,18 @@ class PatchAnnotation:
     patch_type: PatchType = PatchType.UNKNOWN
     editions: tuple[EditionKind, ...] = ()
     source: AnnotationSource = AnnotationSource.UNKNOWN
-    confidence: float = 0.0  # 0..1；declared/manual 通常 1.0，推断按规则给
+    confidence: float = 0.0  # 0..1；manual 上限 1.0，declared/inferred 封顶 0.8
     evidence: str = ""  # 命中的原文片段/字段名，方便人工复核
 
     def __post_init__(self) -> None:
         self.patch_type = PatchType.parse(self.patch_type)
+        raw_editions = self.editions
+        if isinstance(raw_editions, (str, EditionKind)):
+            raw_editions = (raw_editions,)  # 单个字符串别逐字迭代
+        elif not isinstance(raw_editions, (list, tuple)):
+            raw_editions = ()
         seen: list[EditionKind] = []
-        for e in self.editions or ():
+        for e in raw_editions:
             kind = EditionKind.parse(e)
             if kind is not EditionKind.UNKNOWN and kind not in seen:
                 seen.append(kind)
@@ -160,7 +188,10 @@ class PatchAnnotation:
                 self.source = AnnotationSource(str(self.source))
             except ValueError:
                 self.source = AnnotationSource.UNKNOWN
-        self.confidence = min(1.0, max(0.0, float(self.confidence or 0.0)))
+        # 不凭 confidence==1.0 反推人工：source 不是 manual 就封顶 0.8，
+        # 历史数据里自报的 1.0 在这里被钳住（界面可提示待人工确认）。
+        self.confidence = sanitize_confidence(self.confidence, self.source)
+        self.evidence = str(self.evidence or "")
         if self.patch_type is PatchType.UNKNOWN and not self.editions:
             # 什么都没标出来时来源只能是 unknown，不许留假出处
             self.source = AnnotationSource.UNKNOWN
@@ -193,11 +224,14 @@ class PatchAnnotation:
             return data
         if not isinstance(data, dict):
             return cls()
+        editions = data.get("editions")
         return cls(
             patch_type=PatchType.parse(data.get("patch_type")),
-            editions=tuple(EditionKind.parse(e) for e in data.get("editions") or []),
+            editions=editions if isinstance(editions, (list, tuple, str)) else (),
             source=data.get("source") or AnnotationSource.UNKNOWN,
-            confidence=data.get("confidence") or 0.0,
+            # 原样透传给 __post_init__ 清洗封顶：这里 `or 0.0` 会把
+            # False/"" 洗掉却放行 True/NaN，口径必须只有一处。
+            confidence=data.get("confidence"),
             evidence=str(data.get("evidence") or ""),
         )
 
@@ -256,7 +290,7 @@ def detect_editions(text: str) -> tuple[tuple[EditionKind, ...], str]:
 
 def annotate_from_text(text: str) -> PatchAnnotation:
     """文案 → 标注。类型/发行版任一命中即 declared（文案明说），
-    置信度 0.9（文案可能写错，留一档给人工纠正）；都没命中回 unknown。"""
+    置信度封顶 0.8（文案可能写错，满分只留人工确认）；都没命中回 unknown。"""
     patch_type, type_hit = detect_patch_type(text)
     editions, edition_hit = detect_editions(text)
     if patch_type is PatchType.UNKNOWN and not editions:
@@ -266,7 +300,7 @@ def annotate_from_text(text: str) -> PatchAnnotation:
         patch_type=patch_type,
         editions=editions,
         source=AnnotationSource.DECLARED,
-        confidence=0.9,
+        confidence=AUTO_CONFIDENCE_CAP,
         evidence=evidence,
     )
 

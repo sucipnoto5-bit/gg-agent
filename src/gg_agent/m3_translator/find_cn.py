@@ -161,8 +161,8 @@ def quality_key(
 def _annotation_from_item(item: dict, text: str) -> PatchAnnotation:
     """标注优先级：显式 annotation dict > patch_type/editions 字段 > 文案推断。
 
-    显式字段是站点声明（declared，置信度 1.0），文案抽取是 0.9；
-    manual=True 表示人工纠正，来源记 manual。
+    显式字段是站点声明（declared，置信度封顶 0.8，自报不封满分），
+    文案抽取同封顶；manual=True 表示人工纠正，来源记 manual、才给 1.0。
     """
     if isinstance(item.get("annotation"), dict):
         return PatchAnnotation.from_dict(item["annotation"])
@@ -171,7 +171,7 @@ def _annotation_from_item(item: dict, text: str) -> PatchAnnotation:
             patch_type=PatchType.parse(item.get("patch_type")),
             editions=tuple(EditionKind.parse(e) for e in item.get("editions") or []),
             source=AnnotationSource.MANUAL if item.get("manual") else AnnotationSource.DECLARED,
-            confidence=1.0,
+            confidence=1.0 if item.get("manual") else 0.8,
             evidence="patch_type/editions 字段",
         )
     return annotate_from_text(text or str(item.get("name") or ""))

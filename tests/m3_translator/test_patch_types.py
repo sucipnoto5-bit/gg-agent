@@ -35,7 +35,7 @@ def test_annotate_text_type_and_editions():
     assert a.patch_type is PatchType.HUMAN
     assert a.editions == (EditionKind.STEAM, EditionKind.DOWNLOAD)
     assert a.source is AnnotationSource.DECLARED
-    assert a.confidence == 0.9
+    assert a.confidence == 0.8  # D4 封顶：文案声明不封满分
     assert "人工汉化" in a.evidence
 
 
@@ -60,7 +60,7 @@ def test_annotation_sanitizes_garbage():
     a = PatchAnnotation(patch_type="瞎写", editions=["steam", "steam", "火星版"], confidence=9)
     assert a.patch_type is PatchType.UNKNOWN
     assert a.editions == (EditionKind.STEAM,)
-    assert a.confidence == 1.0
+    assert a.confidence == 0.8  # source 非 manual，9 也封顶 0.8，不自封满分
     b = PatchAnnotation.from_dict({"patch_type": "human", "editions": ["dl"], "source": "manual"})
     assert b.patch_type is PatchType.HUMAN
     assert b.editions == (EditionKind.DOWNLOAD,)
@@ -148,3 +148,47 @@ def test_edition_parse_recognizes_detect_vocabulary():
     assert EditionKind.parse("DMM版") is EditionKind.DOWNLOAD
     assert EditionKind.parse("通常版") is EditionKind.PACKAGE
     assert EditionKind.parse("限定版") is EditionKind.PACKAGE
+
+
+def test_confidence_cap_by_source():
+    # declared/inferred/unknown 封顶 0.8，manual 才 1.0（D4）
+    for source in ("declared", "inferred", "unknown", "瞎写", None):
+        a = PatchAnnotation.from_dict({"patch_type": "human", "source": source, "confidence": 1.0})
+        assert a.confidence == 0.8, source
+    m = PatchAnnotation.from_dict({"patch_type": "human", "source": "manual", "confidence": 1.5})
+    assert m.confidence == 1.0
+    # 历史数据自报 1.0 不反推人工：source 仍是 declared
+    old = PatchAnnotation.from_dict(
+        {"patch_type": "human", "source": "declared", "confidence": 1.0}
+    )
+    assert old.source is AnnotationSource.DECLARED and old.confidence == 0.8
+
+
+def test_confidence_dirty_values_fall_back_to_zero():
+    import math
+
+    for dirty in (math.nan, math.inf, -math.inf, True, False, "0.9", "1", None, [1], {"x": 1}):
+        a = PatchAnnotation.from_dict(
+            {"patch_type": "human", "source": "manual", "confidence": dirty}
+        )
+        assert a.confidence == 0.0, dirty
+    neg = PatchAnnotation(patch_type="human", source="manual", confidence=-3)
+    assert neg.confidence == 0.0
+
+
+def test_annotation_editions_dirty_shapes():
+    assert PatchAnnotation(patch_type="human", editions="steam").editions == (EditionKind.STEAM,)
+    assert PatchAnnotation.from_dict({"patch_type": "human", "editions": "dl"}).editions == (
+        EditionKind.DOWNLOAD,
+    )
+    assert PatchAnnotation.from_dict({"patch_type": "human", "editions": 42}).editions == ()
+    assert (
+        PatchAnnotation.from_dict({"patch_type": "human", "editions": {"steam": 1}}).editions == ()
+    )
+
+
+def test_declared_field_confidence_capped_in_search():
+    items = [{"name": "自报版", "text": "https://pan.quark.cn/s/a", "patch_type": "human"}]
+    out = search_localization("某游戏", lambda _t: items)
+    assert out[0].annotation.source is AnnotationSource.DECLARED
+    assert out[0].annotation.confidence == 0.8  # 调用方自报 human 不等于人工确认

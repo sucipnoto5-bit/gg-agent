@@ -337,3 +337,28 @@ def test_parse_release_real_kana_shape():
     # 缺字段不冒充 False
     bare = parse_release({"id": "r1", "title": "x"})
     assert bare.patch is None and bare.official is None and bare.rtype == ""
+
+
+def test_infer_edition_from_extlinks_evidence():
+    from gg_agent.m3_translator.vndb import infer_edition_kind, parse_release
+
+    kind, conf, evidence = infer_edition_kind("Game", "", [{"name": "steam"}, {"name": "steamdb"}])
+    assert kind is EditionKind.STEAM and conf == 0.95 and "steam" in evidence
+    kind, conf, _ = infer_edition_kind("Game", "", [{"name": "dlsite"}])
+    assert kind is EditionKind.DOWNLOAD and conf == 0.9
+    # 零售站证据不够硬，不错标
+    assert infer_edition_kind("Game", "", [{"name": "getchu"}])[0] is EditionKind.UNKNOWN
+    # extlinks 冲突不硬选：回退标题，证据写明冲突
+    kind, _, evidence = infer_edition_kind(
+        "Game 通常版", "", [{"name": "steam"}, {"name": "dlsite"}]
+    )
+    assert kind is EditionKind.PACKAGE and "冲突" in evidence
+    kind, conf, evidence = infer_edition_kind("Game", "", [{"name": "steam"}, {"name": "itch"}])
+    assert kind is EditionKind.UNKNOWN and conf == 0.0 and "冲突" in evidence
+    # parse_release 透出证据；minage 布尔不冒充 1
+    rel = parse_release(
+        {"id": "r9", "title": "G", "minage": True, "extlinks": [{"name": "steam", "url": "u"}]}
+    )
+    assert rel.edition_kind is EditionKind.STEAM and rel.edition_evidence
+    assert rel.minage is None
+    assert rel.to_dict()["edition_evidence"] == rel.edition_evidence

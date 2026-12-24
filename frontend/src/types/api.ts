@@ -301,6 +301,7 @@ export interface VndbRelease {
   edition_label: string;
   edition_source: "inferred" | "unknown";
   edition_confidence: number;
+  edition_evidence: string;
   patch: boolean | null;
   official: boolean | null;
   mtl_languages: string[];
