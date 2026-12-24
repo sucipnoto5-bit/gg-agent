@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  clipboardConfirmLine, clipboardErrorText, clipboardScopeLabel, combineJobs, glossaryLines,
-  glossaryParse, historyNote, isUserArea, launchAttemptLine, launchResultLine, launchToolName,
-  lunaHookLabel, lunaStatusLine, openlistCrumbs, openlistJoin, openlistParent,
+  clipboardConfirmLine, clipboardErrorText, clipboardScopeLabel, combineJobs, connectionGuide,
+  glossaryLines, glossaryParse, historyNote, isUserArea, launchAttemptLine, launchResultLine,
+  launchToolName, lunaHookLabel, lunaStatusLine, openlistCrumbs, openlistJoin, openlistParent,
   patchAnnotationLine, patchCompatHeadline, patchSourceLabel, taskActions, taskDetail, taskDisplay,
   taskFilterMatches, taskFilters, taskKindLabel, topDirs, translateBackendName,
   translateErrorGuidance, vndbCandidateLine, vndbLanguageName,
@@ -279,6 +279,38 @@ describe("翻译工坊文案", () => {
     expect(crumbs.map((c) => c.name)).toEqual(["根目录", "合集", "子目录"]);
     expect(crumbs.map((c) => c.path)).toEqual(["/", "/合集", "/合集/子目录"]);
     expect(openlistCrumbs("/")).toHaveLength(1);
+  });
+});
+
+describe("连接卡文案（#99/#108/#122）", () => {
+  it("连接码态说清它是什么、为什么、去哪找；桌面版与浏览器版不同", () => {
+    const browser = connectionGuide("unauthorized", "browser", 0);
+    expect(browser.title).toBe("需要本机连接码");
+    expect(browser.detail).toContain("不是账号密码");
+    expect(browser.detail).toContain("防止电脑上的其他程序");
+    expect(browser.hint).toContain("GG_AGENT_TOKEN=");
+    const tauri = connectionGuide("unauthorized", "tauri", 0);
+    expect(tauri.detail).toContain("自动");
+    expect(tauri.hint).toBeUndefined();
+  });
+  it("后台未起与密钥错标题分开；断线给分步自助与自动重连次数", () => {
+    expect(connectionGuide("unauthorized", "browser", 0).title)
+      .not.toBe(connectionGuide("unreachable", "browser", 0).title);
+    const down = connectionGuide("unreachable", "tauri", 2);
+    expect(down.title).toContain("后台没有启动成功");
+    expect(down.detail).toContain("重启电脑");
+    expect(down.detail).toContain("杀毒软件");
+    expect(down.detail).toContain("第 2 次");
+    const dev = connectionGuide("unreachable", "browser", 0);
+    expect(dev.detail).toContain("python -m gg_agent.server");
+    expect(dev.detail).not.toContain("第 0 次");
+  });
+  it("工作区未配置解释用途并给指引；检查中只有标题", () => {
+    const nc = connectionGuide("not_configured", "browser", 0);
+    expect(nc.title).toContain("文件夹");
+    expect(nc.detail).toContain("存放下载和解压");
+    expect(nc.hint).toContain("三步上手");
+    expect(connectionGuide("checking", "browser", 0).detail).toBe("");
   });
 });
 
