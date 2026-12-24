@@ -286,6 +286,10 @@ def scan_forbidden_files(root: Path) -> list[str]:
         for pf in root.glob(f"**/{glob_pat}"):
             if ".git" in pf.parts:
                 continue
+            # 应用运行时工作区（#146：安装在哪个盘就自动建在主程序同目录）
+            # 是应用数据不是提交物；仓库内含工作区目录时按安装目录豁免。
+            if "workspace" in pf.parts and (pf.relative_to(root).as_posix().startswith("workspace/")):
+                continue
             found.append(pf.relative_to(root).as_posix())
     return found
 
