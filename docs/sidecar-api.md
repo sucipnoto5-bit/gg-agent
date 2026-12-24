@@ -219,8 +219,7 @@ Windows DPAPI 的真存取、GNOME Keyring 的解锁提示和 `clear` 退出码�
 `src-tauri/src/main.rs` 启动时 spawn 侧车，从子进程 stdout 读
 `GG_AGENT_PORT=` / `GG_AGENT_TOKEN=` 两行（侧车只在 `GG_AGENT_EMIT_TOKEN=1`
 时报 token，这根管道归父进程独占），前端经 `sidecar_info` 命令拿地址和 token，
-只存内存。退出时 Rust 收掉子进程。`open_assistant` 命令再开一个原生窗口当助手，
-加载同一份页面的 `#assistant`，两个窗口各自订阅侧车，关掉助手不结束任务。
+只存内存。退出时 Rust 收掉子进程。
 
 侧车怎么找：`GG_AGENT_SIDECAR_EXE`（打包产物，PyInstaller/externalBin 还没做）优先，
 否则 `GG_AGENT_PYTHON` 或 PATH 里的 `python -m gg_agent.server`，

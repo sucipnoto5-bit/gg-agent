@@ -3,7 +3,7 @@ import {
   availableKernels, clipboardConfirmLine, clipboardErrorText, clipboardScopeLabel, combineJobs,
   connectionGuide, glossaryLines, glossaryParse, historyNote, isUserArea, kernelConnectionLabel,
   kernelSetupSteps, launchAttemptLine, launchResultLine, launchToolName, lunaHookLabel,
-  lunaStatusLine, openlistCrumbs, openlistJoin, openlistParent,
+  lunaStatusLine,
   patchAnnotationLine, patchCompatHeadline, patchSourceLabel, taskActions, taskDetail, taskDisplay,
   taskFilterMatches, taskFilters, taskKindLabel, topDirs, translateBackendName,
   translateErrorGuidance, vndbCandidateLine, vndbLanguageName,
@@ -87,8 +87,8 @@ describe("任务中心", () => {
     for (const job of [failed, cancelled, done]) expect(taskFilterMatches(job, "已结束")).toBe(true);
     expect(taskFilterMatches(example, "已结束")).toBe(false);
     expect(taskFilters).toContain("已结束");
-    expect([taskKindLabel("extract"), taskKindLabel("volume-verify"), taskKindLabel("openlist")])
-      .toEqual(["解压", "分卷校验", "网盘"]);
+    expect([taskKindLabel("extract"), taskKindLabel("volume-verify"), taskKindLabel("download")])
+      .toEqual(["解压", "分卷校验", "下载"]);
     expect(taskKindLabel("something-new")).toBe("任务");
   });
   it("历史条数：全量比快照多时如实说明只显示最近一段", () => {
@@ -269,17 +269,6 @@ describe("翻译工坊文案", () => {
     expect(glossaryParse("某行不是键值对")).toBeNull();
     expect(glossaryParse("")).toEqual({});
     expect(glossaryLines({ 原词: "译词" })).toBe("原词=译词");
-  });
-  it("OpenList 路径：拼接、上一级、面包屑都在根与子目录间往返一致", () => {
-    expect(openlistJoin("/", "合集")).toBe("/合集");
-    expect(openlistJoin("/合集", "游戏.zip")).toBe("/合集/游戏.zip");
-    expect(openlistParent("/")).toBe("/");
-    expect(openlistParent("/合集")).toBe("/");
-    expect(openlistParent("/合集/子目录")).toBe("/合集");
-    const crumbs = openlistCrumbs("/合集/子目录");
-    expect(crumbs.map((c) => c.name)).toEqual(["根目录", "合集", "子目录"]);
-    expect(crumbs.map((c) => c.path)).toEqual(["/", "/合集", "/合集/子目录"]);
-    expect(openlistCrumbs("/")).toHaveLength(1);
   });
 });
 

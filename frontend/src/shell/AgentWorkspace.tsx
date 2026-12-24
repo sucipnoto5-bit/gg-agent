@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Activity, ArrowUp, Check, ChevronRight, FileArchive, History, Library,
-  MessageSquarePlus, PanelTopOpen, Sparkles, Stethoscope, X,
+  MessageSquarePlus, Sparkles, Stethoscope, X,
 } from "lucide-react";
 import { api, subscribeEvents } from "../api";
 import { PrelaunchReportView, TaskStatusBadge } from "../components";
@@ -298,8 +298,8 @@ function Reply({ answer, current, session, jobs, onJob, navigate }: {
   </div>;
 }
 
-export function AgentWorkspace({ session, jobs, onJob, popOut, navigate, visible }: {
-  session: Session; jobs: Job[]; onJob: (job: Job) => void; popOut?: () => void;
+export function AgentWorkspace({ session, jobs, onJob, navigate, visible }: {
+  session: Session; jobs: Job[]; onJob: (job: Job) => void;
   navigate?: (page: Page) => void; visible: boolean;
 }) {
   const { turns, draft, setDraft, busy, send, clear } = session;
@@ -325,7 +325,6 @@ export function AgentWorkspace({ session, jobs, onJob, popOut, navigate, visible
         {showTasks ? <X size={17} /> : <History size={17} />}{active > 0 && active}
       </button>
       <button title="内置 MCP" aria-label="内置 MCP" aria-pressed={showMcp} onClick={() => setShowMcp(v => !v)}>MCP</button>
-      {popOut && <button title="打开独立助手窗口" aria-label="打开独立助手窗口" onClick={popOut}><PanelTopOpen size={17} /></button>}
     </div>
     <div className={`agent-body ${empty ? "agent-start" : ""}`} hidden={showTasks}>
       {empty ? <div className="agent-welcome">
