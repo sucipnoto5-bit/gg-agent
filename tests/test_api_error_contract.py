@@ -101,7 +101,6 @@ API_ERROR_CODES = [
     "no_link_found",
     "no_main_exe",
     "not_found",
-    "openlist_not_configured",
     "pan_engine_error",
     "pan_engine_not_configured",
     "pan_no_share",

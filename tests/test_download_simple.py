@@ -34,9 +34,9 @@ def test_pan_providers_cover_common_drives():
 
 
 def test_pan_providers_status_honest():
-    rows = {p["id"]: p for p in pan_providers(False, False)}
+    rows = {p["id"]: p for p in pan_providers(False)}
     assert rows["mega"]["ready"] is True
-    assert rows["aliyun"]["ready"] is False and "OpenList" in rows["aliyun"]["note"]
+    assert rows["aliyun"]["ready"] is False and "官方 MCP" in rows["aliyun"]["note"]
     assert rows["pikpak"]["ready"] is False
 
 
@@ -56,7 +56,7 @@ def test_qr_rejects_non_qr_provider(tmp_path):
 
 
 def test_telegram_provider_and_detect(tmp_path):
-    rows = {p["id"]: p for p in pan_providers(False, False)}
+    rows = {p["id"]: p for p in pan_providers(False)}
     assert rows["telegram"]["ready"] is True and "公开频道" in rows["telegram"]["note"]
     app = _app(tmp_path)
     found = app.detect_links("看这个 https://t.me/somegamechan/123 好东西")

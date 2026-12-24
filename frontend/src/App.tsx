@@ -19,7 +19,7 @@ import { AppShell } from "./shell/AppShell";
 import { TaskActions } from "./shell/Panels";
 import { combineJobs, clipboardConfirmLine, clipboardErrorText, clipboardScopeLabel,
   connectionGuide, glossaryLines, glossaryParse,
-  isUserArea, lunaHookLabel, lunaStatusLine, openlistCrumbs, openlistJoin, openlistParent,
+  isUserArea, lunaHookLabel, lunaStatusLine,
   taskDetail, taskDisplay, topDirs,
   translateBackendName, translateErrorGuidance } from "./shell/model";
 import { PrelaunchReportView, SafetyConfirmModal, SecretField, TaskStatusBadge, TranslateOverlay } from "./components";
@@ -28,7 +28,6 @@ import type {
   EnginePreview,
   Game,
   LunaWsStatus,
-  OpenListEntry,
   ParsedShare,
   PrelaunchReport,
   QuarantineEntry,
@@ -65,20 +64,20 @@ import megaIcon from "./assets/pan/mega.png";
 import pikpakIcon from "./assets/pan/pikpak.png";
 import telegramIcon from "./assets/pan/telegram.png";
 
-// 网盘清单（#123/#124）：官方 logo 随包，登录入口按 OpenList 驱动生成。
-// qr=扫码登录获取凭证；openlist=经中转层登录；none=免登；pending=待接明说。
+// 网盘清单（#123/#124）：官方 logo 随包，登录入口按驱动生成。
+// qr=扫码登录获取凭证；none=免登；pending=待接明说（官方 MCP 接入中）。
 const PAN_PROVIDERS = [
   { id: "baidu", name: "百度网盘", icon: baiduIcon, login: "qr" },
   { id: "quark", name: "夸克网盘", icon: quarkIcon, login: "qr" },
   { id: "pan123", name: "123云盘", icon: pan123Icon, login: "qr" },
-  { id: "aliyun", name: "阿里云盘", icon: aliyunIcon, login: "openlist" },
-  { id: "uc", name: "UC网盘", icon: ucIcon, login: "openlist" },
-  { id: "tianyi", name: "天翼云盘", icon: tianyiIcon, login: "openlist" },
-  { id: "yidong", name: "移动云盘", icon: yidongIcon, login: "openlist" },
-  { id: "115", name: "115网盘", icon: pan115Icon, login: "openlist" },
-  { id: "gdrive", name: "Google Drive", icon: gdriveIcon, login: "openlist" },
-  { id: "onedrive", name: "OneDrive", icon: onedriveIcon, login: "openlist" },
-  { id: "dropbox", name: "Dropbox", icon: dropboxIcon, login: "openlist" },
+  { id: "aliyun", name: "阿里云盘", icon: aliyunIcon, login: "pending" },
+  { id: "uc", name: "UC网盘", icon: ucIcon, login: "pending" },
+  { id: "tianyi", name: "天翼云盘", icon: tianyiIcon, login: "pending" },
+  { id: "yidong", name: "移动云盘", icon: yidongIcon, login: "pending" },
+  { id: "115", name: "115网盘", icon: pan115Icon, login: "pending" },
+  { id: "gdrive", name: "Google Drive", icon: gdriveIcon, login: "pending" },
+  { id: "onedrive", name: "OneDrive", icon: onedriveIcon, login: "pending" },
+  { id: "dropbox", name: "Dropbox", icon: dropboxIcon, login: "pending" },
   { id: "mega", name: "Mega", icon: megaIcon, login: "none" },
   { id: "pikpak", name: "PikPak", icon: pikpakIcon, login: "pending" },
   { id: "telegram", name: "Telegram", icon: telegramIcon, login: "telegram" },
@@ -376,7 +375,7 @@ function DownloadPage({ jobs, onJob, refreshKey, status, initialText }: {
                 if (p.login === "qr") void startQr(p.id);
                 else if (p.login === "telegram") { setPanSel(p.id); setQrMsg("Telegram 公开频道免登录，把 t.me 链接贴到上面点下载；私有频道需登录凭证，接入待接。"); }
                 else if (p.login === "none") { setPanSel(p.id); setQrMsg("Mega 免登录，把分享链接贴到上面点下载就行。"); }
-                else if (p.login === "openlist") { setPanSel(p.id); setQrMsg(`${p.name}经 OpenList 中转登录，配置好中转层后在这里获取凭证；未配置时贴分享链接可先试。`); }
+                
                 else { setPanSel(p.id); setQrMsg(`${p.name}登录接入待接，贴分享链接可先试。`); }
               }}
             >
@@ -390,7 +389,6 @@ function DownloadPage({ jobs, onJob, refreshKey, status, initialText }: {
         {qrMsg && <p className="muted">{qrMsg}</p>}
         <p className="muted small">目前支持扫码登录的网盘；其他网盘会陆续加入。</p>
       </section>
-      <OpenListCard jobs={jobs} onJob={onJob} status={status} />
       <section className="card">
         <h2>任务</h2>
         <JobList jobs={jobs} onJob={onJob} kind="download" />
@@ -411,86 +409,6 @@ function DownloadPage({ jobs, onJob, refreshKey, status, initialText }: {
       </section>
     </>
   );
-}
-
-/** OpenList 中转盘（issue #37）：浏览目录点下载，进度在本卡片任务列表。
- *  没配置中转（capabilities.openlist.configured=false）就诚实说明怎么配。 */
-function OpenListCard({ jobs, onJob, status }: {
-  jobs: Job[]; onJob: (job: Job) => void; status: SidecarStatus | null;
-}) {
-  const configured = status?.capabilities.openlist?.configured;
-  const [path, setPath] = useState("/");
-  const [entries, setEntries] = useState<OpenListEntry[] | null>(null);
-  const [busy, setBusy] = useState(true);
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
-
-  // load 的同步段不碰 setState（lint set-state-in-effect）：状态更新都在
-  // promise 回调里；busy 由初始 true 覆盖首载，之后由调用方开关。
-  const load = useCallback((target: string) => {
-    return api.openlistList(target).then((d) => {
-      setEntries(d.entries);
-      setPath(d.path || target);
-      setError("");
-    }).catch((e) => setError(errorText(e)));
-  }, []);
-  useEffect(() => {
-    if (!configured) return;
-    load("/").finally(() => setBusy(false));
-  }, [configured, load]);
-
-  if (!status) return null;
-  if (!configured) return <section className="card">
-    <h2>OpenList 文件</h2>
-    <p className="muted">这个渠道经 OpenList 中转下载网盘文件。当前没配置：在启动本地服务的环境里设
-      <code> GG_AGENT_OPENLIST_URL </code>和<code> GG_AGENT_OPENLIST_TOKEN </code>后重启即可；没配也不影响贴链接下载。</p>
-  </section>;
-  const shown = [...(entries ?? [])].sort((a, b) =>
-    Number(b.is_dir) - Number(a.is_dir) || a.name.localeCompare(b.name, "zh-CN"));
-  async function download(entry: OpenListEntry) {
-    setNotice("");
-    setError("");
-    setBusy(true);
-    try {
-      await api.openlistDownload(openlistJoin(path, entry.name));
-      setNotice(`已加入下载任务：${entry.name}。进度看下面，完成后文件在工作区 downloads 目录。`);
-    } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
-  }
-  function go(target: string) {
-    setNotice("");
-    setBusy(true);
-    void load(target).finally(() => setBusy(false));
-  }
-  return <section className="card">
-    <h2>OpenList 文件</h2>
-    <p className="muted">经 OpenList 中转的网盘文件：进目录、点下载。下载是后台任务，取消会保留半截文件，重试可续传。</p>
-    <div className="row" role="navigation" aria-label="目录位置">
-      {openlistCrumbs(path).map((c, i) => <span key={c.path} className="crumb">
-        {i > 0 && <span className="muted">/</span>}
-        <button className="ghost" disabled={busy} onClick={() => go(c.path)}>{c.name}</button>
-      </span>)}
-      {path !== "/" && <button disabled={busy} onClick={() => go(openlistParent(path))}>上一级</button>}
-    </div>
-    {error && <p role="alert">{error}</p>}
-    {notice && <p className="ok" role="status">{notice}</p>}
-    {busy && !entries ? <p className="muted">正在读取目录…</p>
-      : entries && entries.length === 0 ? <p className="muted">这个目录是空的。</p>
-        : entries && <table>
-          <thead><tr><th>名称</th><th>大小</th><th></th></tr></thead>
-          <tbody>
-            {shown.map((e) => <tr key={e.name}>
-              <td>{e.is_dir
-                ? <button className="ghost" disabled={busy}
-                  onClick={() => go(openlistJoin(path, e.name))}>{e.name}/</button>
-                : e.name}</td>
-              <td>{e.is_dir ? "目录" : formatBytes(e.size)}</td>
-              <td>{!e.is_dir && <button className="primary" disabled={busy}
-                onClick={() => void download(e)}>下载</button>}</td>
-            </tr>)}
-          </tbody>
-        </table>}
-    <JobList jobs={jobs} onJob={onJob} kind="openlist" />
-  </section>;
 }
 
 function ExtractPage({ jobs, onJob, refreshKey }: any) {
