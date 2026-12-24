@@ -245,6 +245,14 @@ fn open_assistant(app: tauri::AppHandle) -> Result<(), String> {
 fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            // 二次启动不并跑第二个实例（双实例各拉一个侧车会互相打架，
+            // 2026-12-24 真机"无法连接本地服务"的诱因之一），聚焦已有窗口。
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+        }))
         .setup(|app| {
             let (info, child) = spawn_sidecar();
             if let Err(e) = &info {
