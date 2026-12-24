@@ -143,6 +143,46 @@ describe("侧车契约", () => {
     });
   });
 
+  it("翻译工坊：来源状态只读 GET，启停与配置各走各的路", async () => {
+    const fetchMock = vi.fn(async (_path: string, _init: RequestInit) => Response.json({}));
+    vi.stubGlobal("fetch", fetchMock);
+    await api.lunaWsStatus();
+    await api.lunaWsProbe(2333);
+    await api.lunaWsStart();
+    await api.lunaWsStop();
+    await api.translateInfo();
+    await api.translateSave({ backends: [{ kind: "ollama", enabled: true }] });
+    await api.translateTest("google_free");
+    await api.translateText({ text: "こんにちは", backend: "ollama" });
+    await api.clipboardStatus();
+    await api.clipboardStart(true);
+    await api.clipboardStop();
+
+    const calls = fetchMock.mock.calls as unknown as [string, RequestInit][];
+    expect(calls.map(([url, init]) => [init.method, url])).toEqual([
+      ["GET", "/api/translate/luna-ws/status"],
+      ["POST", "/api/translate/luna-ws/probe"],
+      ["POST", "/api/translate/luna-ws/start"],
+      ["POST", "/api/translate/luna-ws/stop"],
+      ["GET", "/api/translate/backends"],
+      ["POST", "/api/translate/backends"],
+      ["POST", "/api/translate/backends/test"],
+      ["POST", "/api/translate"],
+      ["GET", "/api/translate/clipboard/status"],
+      ["POST", "/api/translate/clipboard/start"],
+      ["POST", "/api/translate/clipboard/stop"],
+    ]);
+    expect(calls[0][1]).not.toHaveProperty("body");
+    expect(JSON.parse(calls[1][1].body as string)).toEqual({ port: 2333 });
+    expect(JSON.parse(calls[2][1].body as string)).toEqual({});
+    expect(calls[4][1]).not.toHaveProperty("body");
+    expect(JSON.parse(calls[6][1].body as string)).toEqual({ kind: "google_free" });
+    expect(JSON.parse(calls[7][1].body as string)).toEqual({ text: "こんにちは", backend: "ollama" });
+    expect(calls[8][1]).not.toHaveProperty("body");
+    // 剪贴板内容会被送去翻译：云后端在链上必须显式 confirm=true 才开启。
+    expect(JSON.parse(calls[9][1].body as string)).toEqual({ confirm: true });
+  });
+
   it("任务历史按条件查询；取消和重试只认路径里的任务 id，补的密码只进重试请求体", async () => {
     const fetchMock = vi.fn(async (_path: string, _init: RequestInit) => Response.json({ job: {} }));
     vi.stubGlobal("fetch", fetchMock);

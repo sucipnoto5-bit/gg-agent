@@ -1,6 +1,6 @@
 import type {
-  Job, LaunchAttempt, LaunchAttemptResult, LaunchToolId, PatchAnnotation, PatchCompatibility,
-  VndbMatch, VndbRelease,
+  ClipboardStatus, Job, LaunchAttempt, LaunchAttemptResult, LaunchToolId, LunaHookAssessment,
+  LunaWsStatus, PatchAnnotation, PatchCompatibility, VndbMatch, VndbRelease,
 } from "../types/api";
 import type { TaskState } from "../components";
 
@@ -286,4 +286,68 @@ export function patchCompatHeadline(compat: PatchCompatibility): string {
 export function clipboardErrorText(code: string | null, message: string): string | null {
   if (code === "clipboard_no_backend_enabled" || code === "no_backend_enabled") return message;
   return null;
+}
+
+// 翻译工坊（issue #36）文案层：状态说事实，错误给下一步。
+export function lunaHookLabel(state: LunaHookAssessment["state"]): string {
+  return {
+    service_off: "服务未连上",
+    hook_ok: "HOOK 正常",
+    hook_silent: "连上了但没收到原文",
+    waiting: "等待原文",
+  }[state];
+}
+
+export function lunaStatusLine(status: LunaWsStatus): string {
+  // 未启动时后端的 detail 是接口调用语（POST /api/…），不透出到界面。
+  if (!status.running) return "未启动。先探测 Luna 的网络服务，再点启动。";
+  const parts = [`${status.connected ? "已连接" : "未连接"}`];
+  if (typeof status.received === "number") parts.push(`收到 ${status.received} 句`);
+  if (status.reconnects) parts.push(`重连 ${status.reconnects} 次`);
+  return parts.join(" · ");
+}
+
+export function clipboardScopeLabel(scope: ClipboardStatus["backend_scope"]): string {
+  return { none: "无启用的后端", local: "只用本地后端", cloud: "含云端后端" }[scope];
+}
+
+// 后端 409 的话里带「confirm=true」接口语，转成人话；认不出结构就原样展示。
+export function clipboardConfirmLine(message: string): string {
+  const m = message.match(/发到云端后端（([^）]+)）/) ;
+  if (!m) return message;
+  return `剪贴板翻译会把复制的内容发到云端后端（${m[1]}）。确认后才开启；只用本地后端（如 Ollama）不用确认。`;
+}
+
+// 翻译失败按错误码给下一步，不贴原始异常。
+export function translateErrorGuidance(code: string): string {
+  if (code === "no_backend_enabled") return "还没有启用的翻译后端：在下方配置里启用一个（本地 Ollama 或云端 API）。";
+  if (code === "backend_disabled") return "这个后端没有启用：先在配置里勾选启用，或把后端换成自动。";
+  if (code === "empty_text") return "要翻译的文本是空的。";
+  return "翻译后端暂时不可用：检查网络或后端配置，稍后重试，或换个后端。";
+}
+
+export function translateBackendName(kind: string): string {
+  return {
+    ollama: "Ollama 本地模型",
+    openai_compatible: "OpenAI 兼容 API（自备 key）",
+    microsoft_free: "微软免费端点（非官方）",
+    google_free: "谷歌免费端点（非官方）",
+  }[kind] ?? kind;
+}
+
+// 术语表每行「原词=译词」（也认 ＞→），有解析不了的行返回 null 让用户改。
+export function glossaryParse(text: string): Record<string, string> | null {
+  const out: Record<string, string> = {};
+  for (const line of text.split("\n")) {
+    const t = line.trim();
+    if (!t) continue;
+    const m = t.match(/^(.+?)\s*[=＝>＞→]\s*(.+)$/);
+    if (!m) return null;
+    out[m[1].trim()] = m[2].trim();
+  }
+  return out;
+}
+
+export function glossaryLines(glossary: Record<string, string>): string {
+  return Object.entries(glossary).map(([src, tgt]) => `${src}=${tgt}`).join("\n");
 }
