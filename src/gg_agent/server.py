@@ -331,7 +331,11 @@ class SidecarApp:
         self._agent = AgentSessionManager(workspace.root, publish=publish_event, env=agent_env)
         self._watch_stop = threading.Event()
         self._watch_thread: threading.Thread | None = None
-        self._reconcile_interrupted()
+        try:
+            self._reconcile_interrupted()
+        except sqlite3.OperationalError as e:
+            # 对账失败（如老库缺表）不拦启动：服务照常起，任务对账下次再补。
+            print(f"gg-agent: 启动对账跳过（{e}）", file=sys.stderr, flush=True)
 
     # -- 监控目录 ----------------------------------------------------------
     def poll_watch(self, now: float | None = None) -> list[dict]:
