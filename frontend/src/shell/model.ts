@@ -372,3 +372,48 @@ export function openlistCrumbs(path: string): { name: string; path: string }[] {
   }
   return crumbs;
 }
+
+export type ConnState = "checking" | "connected" | "unauthorized" | "unreachable" | "not_configured";
+
+// 连接卡文案（issue #99/#108/#122）：每个状态给标题 + 人话下一步。
+// 密钥态要说清它是什么、为什么需要、去哪找；断线态给分步自助与自动重连。
+export function connectionGuide(
+  conn: ConnState,
+  runtime: string,
+  retryCount: number,
+): { title: string; detail: string; hint?: string } {
+  if (conn === "checking") return { title: "正在连接本地服务…", detail: "" };
+  if (conn === "unauthorized") {
+    if (runtime === "tauri") {
+      return {
+        title: "需要本机连接码",
+        detail: "桌面版会自动带上连接码，出现这页说明自动传递没成功：完全关闭本程序后重新打开一次即可。",
+      };
+    }
+    return {
+      title: "需要本机连接码",
+      detail: "这不是账号密码，也不用注册——它是本机自己的访问口令，用来防止电脑上的其他程序或网页乱动你的文件。用浏览器打开时需要手填一次。",
+      hint: "去哪找：启动后台时窗口里会打印一行 GG_AGENT_TOKEN=××××（自己没定的话程序会随机生成并打印）。复制等号后面的部分填到下面即可；填错了会一直停在这一页。",
+    };
+  }
+  if (conn === "not_configured") {
+    return {
+      title: "还差一步：选一个放游戏的文件夹",
+      detail: "这个文件夹用来存放下载和解压出来的游戏，建议选空间大的磁盘。设置好之后就能开始下载和解压。",
+      hint: "设置方法见 README「三步上手」。",
+    };
+  }
+  if (conn === "unreachable") {
+    const retry = retryCount > 0
+      ? ` 正在自动重连（第 ${retryCount} 次，每 5 秒一次），成功会自动恢复，不用一直点。`
+      : "";
+    return {
+      title: "后台没有启动成功",
+      detail: (runtime === "browser"
+        ? "本程序分两层：眼前的界面和背后的本地服务。现在后台没响应。可以按顺序试：1) 先把后台启动起来（开发模式：python -m gg_agent.server）；2) 完全关闭本程序后重新打开；3) 重启电脑；4) 看是否被杀毒软件拦截。"
+        : "程序的后台部分没有启动成功。可以按顺序试：1) 完全关闭本程序后重新打开；2) 重启电脑；3) 看是否被杀毒软件拦截。")
+      + ` 还不行就点「复制诊断信息」发给维护者求助。${retry}`,
+    };
+  }
+  return { title: "未连接到本地服务", detail: "" };
+}

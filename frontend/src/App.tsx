@@ -20,7 +20,7 @@ import {
 import { AppShell } from "./shell/AppShell";
 import { TaskActions } from "./shell/Panels";
 import { combineJobs, clipboardConfirmLine, clipboardErrorText, clipboardScopeLabel,
-  glossaryLines, glossaryParse,
+  connectionGuide, glossaryLines, glossaryParse,
   isUserArea, lunaHookLabel, lunaStatusLine, openlistCrumbs, openlistJoin, openlistParent,
   taskDetail, taskDisplay, topDirs,
   translateBackendName, translateErrorGuidance } from "./shell/model";
@@ -134,6 +134,7 @@ export default function App() {
   const [stream, setStream] = useState<StreamState | "off">("off");
   const [runtime, setRuntime] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
+  const [retryCount, setRetryCount] = useState(0);
   const stopStream = useRef<(() => void) | null>(null);
 
   const generation = useRef(0);
@@ -149,6 +150,7 @@ export default function App() {
       setJobTotal(snapshot.total);
       setConn("connected");
       setConnDetail("");
+      setRetryCount(0);
     } catch (e) {
       if (current !== generation.current) return;
       setStatus(null);
@@ -198,7 +200,7 @@ export default function App() {
       if (active) {
         setRuntime("tauri");
         setConn("unreachable");
-        setConnDetail("程序的后台部分没有启动成功。可以试试：1) 完全关闭本程序后重新打开；2) 重启电脑；3) 看是否被杀毒软件拦截。还不行就点「复制诊断信息」发给维护者求助。");
+        setConnDetail("初始化桌面壳失败");
       }
     });
     return () => { active = false; disconnect(); };
@@ -214,7 +216,7 @@ export default function App() {
         setJobs(old => combineJobs(old, snapshot.jobs));
         if (stream !== "connected") setRefreshKey(v => v + 1);
       } catch {
-        if (active) { stopStream.current?.(); setConn("unreachable"); setConnDetail("和后台部分的连接断开了，你的文件不会丢。可以试试：完全关闭本程序后重新打开；还不行就点「复制诊断信息」求助。"); }
+        if (active) { stopStream.current?.(); setConn("unreachable"); setConnDetail("事件流断开"); }
       }
     };
     void sync();
@@ -222,19 +224,34 @@ export default function App() {
     return () => { active = false; window.clearInterval(timer); };
   }, [conn, stream]);
 
+  // 后台没起来时别让用户反复点按钮：每 5 秒自动重连一次，第几次都亮出来
+  //（issue #108）。密钥不对/工作区没配不会自己好，不进这个自动循环。
+  useEffect(() => {
+    if (conn !== "unreachable") return;
+    const timer = window.setInterval(() => {
+      setRetryCount((n) => n + 1);
+      void connect();
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [conn, connect]);
+
+  // 连接卡文案统一走 connectionGuide（issue #99/#108/#122）：标题与下一步
+  // 说人话；原始报错只进诊断信息，不直接怼在用户脸上。
+  const guide = connectionGuide(conn, runtime, retryCount);
   const connection = <section className="card connect-card">
-    <h2>{conn === "checking" ? "正在连接本地服务…" : conn === "unauthorized" ? "需要本地连接密钥" :
-      conn === "not_configured" ? "尚未设置工作区" : "未连接到本地服务"}</h2>
+    <h2>{guide.title}</h2>
     {conn !== "checking" && <>
-      <p>{connDetail}</p>
-      {runtime === "browser" && <TokenForm onSaved={connect} />}
+      <p>{guide.detail}</p>
+      {guide.hint && <p className="muted">{guide.hint}</p>}
+      {conn === "unauthorized" && runtime === "browser" && <TokenForm onSaved={connect} />}
       <button onClick={connect}>重试连接</button>
+      {conn === "unauthorized" && runtime === "browser" && <p className="muted">
+        「保存并重连」是填好连接码保存后再试；「重试连接」是不改连接码直接再试一次。</p>}
       <button onClick={() => void navigator.clipboard?.writeText(
         `GG-Agent 诊断信息\n状态: ${conn}\n运行方式: ${runtime || "未知"}\n详情: ${connDetail}\n时间: ${new Date().toISOString()}`)}>
         复制诊断信息
       </button>
-      {conn === "not_configured" && <p className="muted">工作区就是存放下载和解压游戏的文件夹，建议选空间大的磁盘。设置方法见 README「三步上手」。</p>}
-    </>}
+      </>}
   </section>;
   return <><AppShell connected={conn === "connected"} status={status} stream={stream} jobs={jobs}
     jobTotal={jobTotal} updateJob={updateJob}
@@ -253,7 +270,7 @@ function TokenForm({ onSaved }: { onSaved: () => void }) {
   const [value, setValue] = useState(getToken());
   return (
     <div className="row">
-      <SecretField label="本地连接密钥" value={value} onChange={setValue} />
+      <SecretField label="本机连接码" value={value} onChange={setValue} />
       <button
         onClick={() => {
           setToken(value.trim());
