@@ -102,6 +102,9 @@ export const api = {
   workspaces: () => request<ApiResponse<"workspaces">>("GET", "/api/workspaces"),
   // 切换工作区：只打开已有目录；有任务在跑会 409 workspace_busy，不打断任务。
   openWorkspace: (path: string) => post<"openWorkspace">("/api/workspaces/open", { path }),
+  // 更改位置前预检：目标盘余量够不够、已有文件不会自动移动（#148）。
+  checkWorkspace: (path: string) => post<"checkWorkspace">("/api/workspaces/check", { path }),
+  openLocation: (zone: ApiRequest<"openLocation">["zone"]) => post<"openLocation">("/api/library/open-location", { zone }),
   files: (zone: Zone = "downloads") => request<ApiResponse<"files">>("GET", `/api/files?zone=${zone}`),
   games: () => request<ApiResponse<"games">>("GET", "/api/library/games"),
   scan: () => request<ApiResponse<"scan">>("POST", "/api/library/scan"),

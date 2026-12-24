@@ -1488,6 +1488,111 @@ function QuarantineCard({ refreshKey, onChanged }: { refreshKey: number; onChang
   </section>;
 }
 
+// 存储位置卡（issue #148 后端+位置那半）：文件存在哪、怎么挪。
+// 排版分区/中文名那半已有人认领，这里只加位置可见与更改入口。
+const ZONE_LABELS: Record<string, string> = {
+  downloads: "下载包",
+  extracted: "解压中间文件",
+  games: "游戏库",
+  backups: "备份",
+  ".quarantine": "隔离区",
+};
+
+function StorageLocationCard({ storage, run }: { storage: StorageReport; run: any }) {
+  const [target, setTarget] = useState("");
+  const [check, setCheck] = useState<any>(null);
+  const [copied, setCopied] = useState("");
+  const copy = async (path: string) => {
+    try {
+      await navigator.clipboard.writeText(path);
+      setCopied(path);
+    } catch {
+      setCopied("");
+    }
+  };
+  return (
+    <section className="card">
+      <h2>文件存在哪</h2>
+      <p className="muted">
+        当前工作区：<span className="mono">{storage.workspace}</span>
+        （默认在应用目录下，可以更改到别的盘）
+      </p>
+      {storage.disk && (
+        <p className="muted">
+          所在盘共 {formatBytes(storage.disk.total_bytes)}，还剩{" "}
+          {formatBytes(storage.disk.free_bytes)}；工作区占 {formatBytes(storage.total_bytes)}。
+        </p>
+      )}
+      <div className="zones">
+        {Object.entries(storage.zone_paths).map(([name, path]) => (
+          <div key={name} className="zone-path-row">
+            <span>{ZONE_LABELS[name] ?? name}</span>
+            <span className="mono zone-path">{path}</span>
+            <span>{formatBytes(storage.zones[name as keyof typeof storage.zones] ?? 0)}</span>
+            <button onClick={() => void copy(path)}>{copied === path ? "已复制" : "复制路径"}</button>
+            <button onClick={() => run(async () => { await api.openLocation(name as any); })}>
+              打开所在位置
+            </button>
+          </div>
+        ))}
+      </div>
+      <h3>更改位置</h3>
+      <p className="muted">
+        填一个已经建好的目录（比如 D:\Games\gg-agent）。切换只是打开新位置，
+        已有文件不会自动移动；想把游戏搬过去，先自己在文件管理器里挪，
+        或继续用旧位置。先预检看那块盘够不够装。
+      </p>
+      <div className="row">
+        <input
+          aria-label="新工作区路径"
+          placeholder="新位置的绝对路径"
+          value={target}
+          onChange={(e) => { setTarget(e.target.value); setCheck(null); }}
+        />
+        <button
+          disabled={!target.trim()}
+          onClick={() => run(async () => setCheck(await api.checkWorkspace(target.trim())))}
+        >
+          预检
+        </button>
+        <button
+          disabled={!check?.exists || !check?.is_dir || check?.is_current}
+          onClick={() => run(async () => {
+            const r = await api.openWorkspace(target.trim());
+            if (r.switched) window.location.reload();
+          })}
+        >
+          切换到此位置
+        </button>
+      </div>
+      {check && (
+        <div>
+          <p className={check.exists && check.is_dir ? "ok" : "error"}>
+            {check.is_current
+              ? "这就是当前工作区。"
+              : !check.exists
+                ? "这个目录还不存在，先在文件管理器里建好（这里不自动创建，免得打错字建出空工作区）。"
+                : !check.is_dir
+                  ? "这不是目录。"
+                  : "目录可用。"}
+          </p>
+          {check.disk && (
+            <p className="muted">
+              那块盘还剩 {formatBytes(check.disk.free_bytes)}，当前工作区占{" "}
+              {formatBytes(check.current_workspace_bytes)}，
+              {check.enough_for_current ? "装得下。" : "装不下，换个盘或先清理。"}
+            </p>
+          )}
+          <p className="muted">{check.detail}</p>
+          {check.warnings?.map((w: any) => (
+            <p key={w.id} className="muted">{w.message} {w.suggestion}</p>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
 function LibraryPage({ refreshKey }: any) {
   const [games, setGames] = useState<any[]>([]);
   const [storage, setStorage] = useState<StorageReport | null>(null);
@@ -1527,6 +1632,7 @@ function LibraryPage({ refreshKey }: any) {
 
   return (
     <>
+      {storage && <StorageLocationCard storage={storage} run={run} />}
       <section className="card">
         <h2>空间占用</h2>
         <div className="row">
