@@ -270,23 +270,32 @@ function DownloadPage({ jobs, onJob, refreshKey, status, initialText }: {
   const [qrMsg, setQrMsg] = useState("");
 
   const [panSel, setPanSel] = useState("");
+  const qrTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearInterval(qrTimer.current), []);
   const startQr = async (provider: string) => {
+    window.clearInterval(qrTimer.current);
     setPanSel(provider);
     setQrMsg("");
     setQr(null);
     try {
       const r = await api.qrStart(provider);
       setQr(r);
-      // 轮询扫码状态：该码从 pending 消失即登录流程了结（自动或手机确认）
-      const timer = setInterval(() => {
+      setQrMsg(r.hint || "请用手机扫码登录。");
+      // 扫码进度问 qrPoll 按 state 分支；qrStatus 是验证码挂起列表，
+      // 二维码 id 不在里面，旧逻辑第一次轮询就误报「已了结」清掉二维码。
+      qrTimer.current = window.setInterval(() => {
         api
-          .qrStatus()
+          .qrPoll(provider, r.id)
           .then((s) => {
-            const ids = (s.pending as Array<Record<string, unknown>>).map((c) => c.id);
-            if (!ids.includes(r.id)) {
-              clearInterval(timer);
+            if (s.state === "scanned") setQrMsg("已扫码，请在手机上确认登录。");
+            else if (s.state === "confirmed") {
+              window.clearInterval(qrTimer.current);
               setQr(null);
-              setQrMsg("登录流程已了结（新登录态已生效）。");
+              setQrMsg(s.account ? `登录成功：${s.account}` : "登录成功，新登录态已生效。");
+            } else if (s.state === "expired" || s.state === "rejected") {
+              window.clearInterval(qrTimer.current);
+              setQr(null);
+              setQrMsg(s.state === "expired" ? "二维码已过期，点图标重新出码。" : "登录被拒绝，点图标重新出码。");
             }
           })
           .catch(() => undefined);

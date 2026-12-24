@@ -127,6 +127,9 @@ def test_list_and_switch_between_two_workspaces(api, tmp_path):
         assert (ws2 / "gg_agent.db").is_file()
         code, status = c.get("/api/status")
         assert status["workspace"] == str(ws2.resolve())
+        # 切工作区后 ToolRegistry 必须仍用 server 同一个 scheduler，
+        # 否则解压/密码与 inspect 计划两套后端分叉
+        assert srv.app.reg.scheduler is srv.app.scheduler
         # 最近列表倒序、配置落盘 last=ws2
         assert [r["path"] for r in data["recent"]] == [str(ws2.resolve()), str(ws1.resolve())]
         saved = json.loads(config.read_text(encoding="utf-8"))

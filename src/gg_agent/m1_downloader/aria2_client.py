@@ -21,6 +21,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import json
+import os
 import secrets
 import shutil
 import socket
@@ -202,6 +203,7 @@ def _spawn(dest_dir: Path, extra_conf: list[str]):
     port = _free_port()
     secret = secrets.token_hex(16)
     fd, name = tempfile.mkstemp(prefix="gg-aria2-", suffix=".conf")
+    os.close(fd)  # 只用路径写 conf，fd 不关长驻侧车会累积
     conf = Path(name)
     conf.write_text(f"rpc-secret={secret}\n", encoding="utf-8")
     with contextlib.suppress(Exception):
