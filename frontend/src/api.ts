@@ -151,7 +151,10 @@ export const api = {
   download: (text: string, expected_sha256?: string) =>
     post<"download">("/api/downloads", { text, expected_sha256 }),
   downloads: () => request<ApiResponse<"downloads">>("GET", "/api/downloads"),
-
+  qrStart: (provider: string) => post<"qrStart">("/api/downloads/qr/start", { provider }),
+  qrStatus: () => request<ApiResponse<"qrStatus">>("GET", "/api/downloads/qr/status"),
+  qrPoll: (provider: string, qrId: string) =>
+    request<ApiResponse<"qrPoll">>("GET", `/api/downloads/qr/poll?provider=${encodeURIComponent(provider)}&qr_id=${encodeURIComponent(qrId)}`),
   cleanupPlan: (paths?: string[]) => post<"cleanupPlan">("/api/cleanup/plan", { paths }),
   cleanupConfirm: (plan_id: string) =>
     post<"cleanupConfirm">("/api/cleanup/confirm", { plan_id, confirmed: true }),
