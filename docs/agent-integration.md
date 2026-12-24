@@ -1,0 +1,102 @@
+# Agent 接入体系与 DeepSeek Harness 集成（issue #114）
+
+原则：**GGA 不自研 LLM loop**。Agent 窗口是「客户端」，模型能力由用户本机
+的 Agent 内核提供；GGA 通过 ACP 调内核、通过 MCP 把自家工具交给内核。
+
+## 现状（一条链路）
+
+```
+Agent 窗口（AppShell / AgentWorkspace）
+  → 侧车 /api/agent/sessions（AgentSessionManager）
+    → AcpClient（JSON-RPC over stdio）
+      → 内核：codex-acp | claude-agent-acp | gemini --acp | dsh --profile acp
+        → 模型（各内核自己的账号 / 路由 / 本地模型）
+```
+
+- **内核发现**：`GET /api/agent/kernels` 只报 PATH 上真实存在的二进制，
+  不拿 npx 现拉；没装就明说并降级本地指令。`GG_AGENT_ACP_KERNEL` 指定优先，
+  `GG_AGENT_ACP_CMD` 自定义命令。
+- **工具**：`session/new` 的 `mcpServers` 自动挂上
+  `python -m gg_agent mcp <workspace>`（stdio）——内核因此能调 GGA 的
+  下载/解压/入库/体检/清理计划等工具，不需要每个内核各写一份集成。
+- **权限**：`session/request_permission` 转前端权限卡片，用户点批准/拒绝，
+  Agent 不能自批；`fs` 读写限工作区根内，不开放 terminal。
+- **安全**：cleanup 仍是「计划 + 已确认计划」，确认 token 不进 Agent 手里。
+
+## DSH 的思想（借鉴什么，不搬代码）
+
+DeepSeek Harness（MIT）与 GGA 是同一路数：**ACP 做自动化面、MCP 做工具面**，
+但它把「一切皆插件」做到更细（Cordis）：
+
+- **profile = 插件 bundle 组合**（base + app + plugin），app 只是其中一层；
+  这解释了为什么它同时有 Web 前台和 `dsh --profile acp` 自动化前台。
+- **MCP 客户端与工具注册表**：每个 MCP server 是一个连接插件，工具进统一
+  注册表，权限检查/取消/结果记录共用一套。
+- **ACP 服务端**（`dsh-acp`）暴露标准 ACP v1：session/new（可带 cwd 与
+  MCP declarations）、prompt、cancel、close、权限请求、模型选择。
+- 对 GGA 的启发：内核就是「一个 ACP profile」；后续继续把能力拆成
+  m1/m2/m3/m5 模块 + 统一工具注册表即可，不必引入 Cordis 本身。
+
+许可证核对结论见 [docs/license-audit.md](license-audit.md)：
+DSH/Hermes Agent/hermes-webui 为 MIT，AionUi 为 Apache-2.0，
+**Hermes-CN-Desktop 为 PolyForm Noncommercial（禁止代码复用）**。
+
+## 两条接入路线
+
+### A. GGA 调 DSH（已接入：`dsh` 内核）
+
+GGA 的 ACP 客户端直接拉起 `dsh --profile acp`，与 codex-acp 同一套流程：
+
+1. 安装：`npm install -g @deepseek-ai/dsh`（Node.js ≥ 22）。
+2. 模型：DSH 默认路由是 `deepseek-official / deepseek-v4-flash`，在 DSH 自己
+   的 profile（`$DSH_HOME/profiles`）里配 provider/key；GGA 只透传环境变量。
+3. GGA 侧：`GET /api/agent/kernels` 里 `dsh` 显示 `available: true`；
+   `GG_AGENT_ACP_KERNEL=dsh` 或在 Agent 页选 DeepSeek Harness。
+4. 建会话时 GGA 自动带上 `gg-agent` MCP 声明——DSH 拿到 GGA 工具。
+
+### B. DSH 调 GGA（DSH 当外部前台）
+
+在 DSH 的 MCP client 配置里挂 GGA 的 MCP server（stdio）：
+
+```yaml
+- name: '@deepseek-ai/dsh-mcp-client'
+  config:
+    serverName: gg-agent
+    transport: stdio
+    command: python
+    args: ['-m', 'gg_agent', 'mcp', '/path/to/workspace']
+    env:
+      PYTHONPATH: /path/to/gg-agent/src
+```
+
+然后 `npx @deepseek-ai/dsh web`（默认 http://127.0.0.1:3080）即可在 DSH 的
+Web UI 里用 GGA 的下载/解压/入库工具。注意：GGA 侧车不必启动，MCP 子命令
+自带工作区参数；写操作仍走 GGA 工具自己的计划/确认形状。
+
+两条路线不冲突：A 用 GGA 的界面，B 用 DSH 的界面，工具与协议是同一套。
+
+## 测试就绪清单（有模型即可验）
+
+1. 本机装 DSH：`npm install -g @deepseek-ai/dsh`；`dsh --profile acp --help`
+   能打帮助并退出 0（该 profile 正常启动后 stdout 只走 ACP 帧）。
+2. 配模型：DSH 默认路由 `deepseek-official`，在启动环境里导出
+   `DEEPSEEK_API_KEY`（或按 DSH 文档在它自己的 credentials/Models 页存），
+   或换成自定义 provider。GGA 只透传环境变量。
+3. 起侧车，确认内核：`GET /api/agent/kernels` → `dsh.available == true`。
+4. 建会话并冒烟：`POST /api/agent/sessions {"kernel_id":"dsh"}` →
+   `POST .../prompt {"text":"只回复两个字：正常"}` → 轮询
+   `GET /api/agent/sessions/{id}`，events 里应出现 `agent_message_chunk`
+   「正常」；权限卡若弹出，点拒绝即可，不触发任何写操作。
+5. 失败排查：会话 `error` 字段会带 ACP 失败原因；`kernels` 的
+   `install_hint` 给安装命令。
+
+**2026-12-24 无 key 实测（macOS）**：`AgentSessionManager.create("dsh")`
+成功（ready 事件 `agent: deepseek-harness-acp 0.0.1`）；`prompt` 走到模型层
+报 `llm-deepseek: no API key for provider route "deepseek-official"`——
+协议链路全通，只差一个 key。导出 `DEEPSEEK_API_KEY` 后按上面第 4 步复测。
+
+## 参考
+
+- issue #114（Agent 内核与界面建议）、#117（许可证核对）、#141（内核状态显示）
+- DSH 公开文档：`docs/subsystems/mcp.md`、`packages/acp/acp/README.md`、
+  `docs/cli-help.md`（`dsh --profile acp`）
