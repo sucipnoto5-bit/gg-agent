@@ -26,6 +26,10 @@
 .agent-composer > div { justify-content: space-between; margin-top: 7px; }
 .agent-composer span { color: rgb(var(--muted)); font-size: 12px; padding-left: 6px; }
 .agent-composer button { width: 38px; padding: 0; height: 38px; border-radius: 13px; }
+.agent-composer > div > select { margin-left: auto; font-size: 12px; min-height: 36px; }
+.agent-kernel-help { margin-bottom: 10px; padding: 10px 12px; font-size: 12px; line-height: 1.7; background: rgb(var(--panel) / .92); border: var(--hairline); border-radius: 14px; overflow-wrap: anywhere; }
+.agent-kernel-help p { margin: 0; }
+.agent-kernel-help ul { margin: 4px 0 6px; padding-left: 18px; }
 .agent-suggestions { flex-wrap: wrap; margin-top: 16px; }
 .agent-suggestions button { font-size: 13px; background: rgb(var(--panel) / .94); border-radius: 18px; }
 .agent-foot { text-align: center; font-size: 12px; color: rgb(var(--muted)); margin: 14px 0 0; }
