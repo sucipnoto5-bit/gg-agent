@@ -346,6 +346,88 @@ export interface PatchCheckResponse {
   compatibility: PatchCompatibility;
 }
 
+/** 翻译工坊（issue #36）：Luna 原文消费端、内置翻译层与剪贴板来源。 */
+export interface LunaHookAssessment {
+  state: "service_off" | "hook_ok" | "hook_silent" | "waiting";
+  fallback: string | null;
+  detail: string;
+}
+export interface LunaWsStatus {
+  running: boolean;
+  connected: boolean;
+  url: string;
+  port?: number;
+  reconnects?: number;
+  received?: number;
+  dropped_empty?: number;
+  dropped_duplicate?: number;
+  last_error?: string | null;
+  recent?: string[];
+  hook?: LunaHookAssessment;
+  detail?: string;
+}
+export interface LunaWsProbe {
+  reachable: boolean;
+  ws_ok: boolean;
+  port: number;
+  path: string;
+  detail: string;
+}
+export type TranslateBackendKind = "openai_compatible" | "ollama" | "microsoft_free" | "google_free";
+export interface TranslateBackend {
+  kind: TranslateBackendKind;
+  enabled: boolean;
+  base_url: string;
+  model: string;
+  priority: number;
+  has_key: boolean;
+  unofficial: boolean;
+}
+export interface ClipboardStatus {
+  available: boolean;
+  running: boolean;
+  queued: number;
+  dropped_total: number;
+  skipped_total: number;
+  last_skip_reason: string | null;
+  backend_scope: "none" | "local" | "cloud";
+  detail: string;
+}
+export interface TranslateBackendsInfo {
+  backends: TranslateBackend[];
+  glossary: Record<string, string>;
+  clipboard: ClipboardStatus;
+  ocr: { available: false; running: false; detail: string };
+  note: string;
+}
+export interface TranslateResult {
+  text: string;
+  translation: string;
+  backend: string;
+  cached: boolean;
+  /** 降级链逐环：每环试了哪个后端、成没成、是否缓存。 */
+  attempts: { backend: string; ok: boolean; cached: boolean }[];
+  source: string;
+}
+export interface TranslateTextRequest {
+  text: string;
+  source_lang?: string;
+  target_lang?: string;
+  backend?: TranslateBackendKind;
+}
+export interface TranslateBackendSaveItem {
+  kind: TranslateBackendKind;
+  enabled: boolean;
+  base_url?: string;
+  model?: string;
+  priority?: number;
+  api_key?: string;
+}
+export interface TranslateSaveRequest {
+  backends: TranslateBackendSaveItem[];
+  glossary?: Record<string, string>;
+}
+
 export interface ParsedShare {
   urls: string[];
   pwd: string;
@@ -820,6 +902,18 @@ export interface ApiEndpoints {
   // VNDB 匹配（issue #38）：查不到/限流/断网都回 200 + status，不抛错。
   vndbMatch: Endpoint<{ title: string }, VndbMatch>;
   patchCheck: Endpoint<PatchCheckRequest, PatchCheckResponse>;
+  // 翻译工坊（issue #36）：来源启停受控，云后端剪贴板要显式 confirm。
+  lunaWsStatus: Endpoint<void, LunaWsStatus>;
+  lunaWsProbe: Endpoint<{ port?: number }, LunaWsProbe>;
+  lunaWsStart: Endpoint<{ port?: number }, LunaWsStatus>;
+  lunaWsStop: Endpoint<void, LunaWsStatus>;
+  translateInfo: Endpoint<void, TranslateBackendsInfo>;
+  translateSave: Endpoint<TranslateSaveRequest, TranslateBackendsInfo>;
+  translateTest: Endpoint<{ kind: TranslateBackendKind }, TranslateResult>;
+  translateText: Endpoint<TranslateTextRequest, TranslateResult>;
+  clipboardStatus: Endpoint<void, ClipboardStatus>;
+  clipboardStart: Endpoint<{ confirm?: boolean }, ClipboardStatus>;
+  clipboardStop: Endpoint<void, ClipboardStatus>;
   search: Endpoint<Record<string, unknown>, never>; // POST /api/translate/search 固定返回 501。
   // 密码库：列表不解密，明文只从 reveal 出，且只走 POST 请求体。
   passwords: Endpoint<void, VaultState>;

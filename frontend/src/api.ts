@@ -186,6 +186,25 @@ export const api = {
   vndbMatch: (title: string) => post<"vndbMatch">("/api/vndb/match", { title }),
   patchCheck: (req: ApiRequest<"patchCheck">) =>
     post<"patchCheck">("/api/translate/patch-check", req),
+  // 翻译工坊（issue #36）：来源只受控启停；剪贴板带云后端时后端要 confirm。
+  lunaWsStatus: () => request<ApiResponse<"lunaWsStatus">>("GET", "/api/translate/luna-ws/status"),
+  lunaWsProbe: (port?: number) =>
+    post<"lunaWsProbe">("/api/translate/luna-ws/probe", port ? { port } : {}),
+  lunaWsStart: (port?: number) =>
+    post<"lunaWsStart">("/api/translate/luna-ws/start", port ? { port } : {}),
+  lunaWsStop: () => request<ApiResponse<"lunaWsStop">>("POST", "/api/translate/luna-ws/stop"),
+  translateInfo: () => request<ApiResponse<"translateInfo">>("GET", "/api/translate/backends"),
+  translateSave: (req: ApiRequest<"translateSave">) =>
+    post<"translateSave">("/api/translate/backends", req),
+  translateTest: (kind: ApiRequest<"translateTest">["kind"]) =>
+    post<"translateTest">("/api/translate/backends/test", { kind }),
+  translateText: (req: ApiRequest<"translateText">) => post<"translateText">("/api/translate", req),
+  clipboardStatus: () =>
+    request<ApiResponse<"clipboardStatus">>("GET", "/api/translate/clipboard/status"),
+  clipboardStart: (confirm?: boolean) =>
+    post<"clipboardStart">("/api/translate/clipboard/start", confirm ? { confirm: true } : {}),
+  clipboardStop: () =>
+    request<ApiResponse<"clipboardStop">>("POST", "/api/translate/clipboard/stop"),
   // 密码库：列表后端就不解密，所以这里也拿不到明文；明文只有 reveal
   // 一条路，密码只出现在 POST 请求体里，绝不拼进 URL（URL 会进各种日志）。
   passwords: () => request<ApiResponse<"passwords">>("GET", "/api/passwords"),

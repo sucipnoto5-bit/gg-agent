@@ -19,10 +19,16 @@ import {
 } from "./api";
 import { AppShell } from "./shell/AppShell";
 import { TaskActions } from "./shell/Panels";
-import { combineJobs, isUserArea, taskDetail, taskDisplay, topDirs } from "./shell/model";
+import { combineJobs, clipboardConfirmLine, clipboardScopeLabel, glossaryLines, glossaryParse,
+  isUserArea, lunaHookLabel, lunaStatusLine, taskDetail, taskDisplay, topDirs,
+  translateBackendName, translateErrorGuidance } from "./shell/model";
 import { PrelaunchReportView, SafetyConfirmModal, SecretField, TaskStatusBadge, TranslateOverlay } from "./components";
 import type {
   CleanupPlan,
+  EnginePreview,
+  Game,
+  LunaWsStatus,
+  ParsedShare,
   PrelaunchReport,
   QuarantineEntry,
   QuarantineList,
@@ -30,6 +36,10 @@ import type {
   QuarantinePurgePlan,
   SidecarStatus,
   StorageReport,
+  TranslateBackendKind,
+  TranslateBackendSaveItem,
+  TranslateBackendsInfo,
+  TranslateResult,
   UninstallPlan,
   VolumeRename,
   VolumeRepair,
@@ -1012,40 +1022,276 @@ function PasswordVaultCard({ refreshKey, forArchive, onAdded }: any) {
   );
 }
 
-function TranslatePage({ refreshKey }: any) {
-  const [games, setGames] = useState<any[]>([]);
+/** 翻译工坊（issue #36 接线）：原文来源受控启停、翻译测试、后端配置。
+ *  游戏内的实时显示在悬浮窗（TranslateOverlay），这里管配置与来源。 */
+function TranslatePage({ refreshKey }: { refreshKey: number }) {
+  const [info, setInfo] = useState<TranslateBackendsInfo | null>(null);
+  const [infoError, setInfoError] = useState("");
+  const [luna, setLuna] = useState<LunaWsStatus | null>(null);
+  const [lunaPort, setLunaPort] = useState("2333");
+  const [lunaNote, setLunaNote] = useState("");
+  const [clipConfirm, setClipConfirm] = useState("");
+  const [busy, setBusy] = useState("");
+  const [srcText, setSrcText] = useState("");
+  const [backend, setBackend] = useState("");
+  const [result, setResult] = useState<TranslateResult | null>(null);
+  const [trError, setTrError] = useState("");
+  const [keyDraft, setKeyDraft] = useState<Partial<Record<TranslateBackendKind, string>>>({});
+  const [testNote, setTestNote] = useState<Partial<Record<TranslateBackendKind, string>>>({});
+  const [glossaryText, setGlossaryText] = useState("");
+  const [glossaryNote, setGlossaryNote] = useState("");
+  const [cfgNote, setCfgNote] = useState("");
+  const [games, setGames] = useState<Game[]>([]);
   const [game, setGame] = useState("");
-  const [engine, setEngine] = useState<any>(null);
+  const [engine, setEngine] = useState<EnginePreview | null>(null);
+  const [engineError, setEngineError] = useState("");
   const [text, setText] = useState("");
   const [version, setVersion] = useState("");
-  const [parsed, setParsed] = useState<any>(null);
-  const [error, setError] = useState("");
+  const [parsed, setParsed] = useState<ParsedShare | null>(null);
+  const [shareError, setShareError] = useState("");
 
   useEffect(() => {
-    api.games().then((d) => setGames(d.games.filter((g: any) => g.exists))).catch((e) => setError(errorText(e)));
+    let active = true;
+    api.translateInfo().then((d) => {
+      if (!active) return;
+      setInfo(d);
+      setGlossaryText((prev) => prev || glossaryLines(d.glossary));
+      setInfoError("");
+    }).catch((e) => { if (active) setInfoError(errorText(e)); });
+    api.lunaWsStatus().then((d) => { if (active) setLuna(d); }).catch(() => { /* 状态位留空 */ });
+    api.games().then((d) => { if (active) setGames(d.games.filter((g) => g.exists)); })
+      .catch((e) => { if (active) setEngineError(errorText(e)); });
+    return () => { active = false; };
   }, [refreshKey]);
 
+  async function run(name: string, fn: () => Promise<void>) {
+    setBusy(name);
+    try { await fn(); } finally { setBusy(""); }
+  }
+  function portNumber(): number | undefined {
+    const port = Number(lunaPort);
+    return Number.isInteger(port) && port > 0 && port < 65536 ? port : undefined;
+  }
+  async function probeLuna() {
+    await run("luna", async () => {
+      const probe = await api.lunaWsProbe(portNumber());
+      setLunaNote(probe.detail);
+      setLuna(await api.lunaWsStatus());
+    });
+  }
+  async function startLuna() {
+    await run("luna", async () => {
+      setLuna(await api.lunaWsStart(portNumber()));
+      setLunaNote("");
+    });
+  }
+  async function stopLuna() {
+    await run("luna", async () => setLuna(await api.lunaWsStop()));
+  }
+  // 剪贴板内容会被送去翻译：链里有云后端时后端拒绝静默开启（409），
+  // 这里把后端的话原样展示，用户点确认才带 confirm=true 重发。
+  async function startClip(confirm = false) {
+    await run("clip", async () => {
+      try {
+        setClipConfirm("");
+        const status = await api.clipboardStart(confirm);
+        setInfo((prev) => prev ? { ...prev, clipboard: status } : prev);
+      } catch (e) {
+        if (e instanceof SidecarError && e.code === "clipboard_cloud_confirm_required") {
+          setClipConfirm(clipboardConfirmLine(e.message));
+        } else throw e;
+      }
+    });
+  }
+  async function stopClip() {
+    await run("clip", async () => {
+      const status = await api.clipboardStop();
+      setInfo((prev) => prev ? { ...prev, clipboard: status } : prev);
+    });
+  }
+  async function translateNow() {
+    setTrError("");
+    setResult(null);
+    await run("tr", async () => {
+      try {
+        setResult(await api.translateText({
+          text: srcText,
+          backend: backend ? (backend as TranslateBackendKind) : undefined,
+        }));
+      } catch (e) {
+        setTrError(e instanceof SidecarError ? translateErrorGuidance(e.code) : errorText(e));
+      }
+    });
+  }
+  function editBackend(kind: TranslateBackendKind, patch: Partial<TranslateBackendSaveItem>) {
+    setInfo((prev) => prev
+      ? { ...prev, backends: prev.backends.map((b) => b.kind === kind ? { ...b, ...patch } : b) }
+      : prev);
+  }
+  async function testBackend(kind: TranslateBackendKind) {
+    await run(`test-${kind}`, async () => {
+      try {
+        const r = await api.translateTest(kind);
+        setTestNote((prev) => ({
+          ...prev, [kind]: `测试通过：译出「${r.translation}」${r.cached ? "（缓存）" : ""}`,
+        }));
+      } catch (e) {
+        setTestNote((prev) => ({
+          ...prev,
+          [kind]: `测试失败：${e instanceof SidecarError ? translateErrorGuidance(e.code) : errorText(e)}`,
+        }));
+      }
+    });
+  }
+  async function saveBackends() {
+    setCfgNote("");
+    setGlossaryNote("");
+    await run("cfg", async () => {
+      const items: TranslateBackendSaveItem[] = (info?.backends ?? []).map((b) => ({
+        kind: b.kind, enabled: b.enabled, base_url: b.base_url, model: b.model,
+        priority: b.priority,
+        ...(keyDraft[b.kind] ? { api_key: keyDraft[b.kind] } : {}),
+      }));
+      const glossary = glossaryParse(glossaryText);
+      if (!glossary) setGlossaryNote("术语表里有不是「原词=译词」的行，这次只保存了后端配置。");
+      const data = await api.translateSave(glossary ? { backends: items, glossary } : { backends: items });
+      setInfo(data);
+      setGlossaryText((prev) => prev || glossaryLines(data.glossary));
+      setKeyDraft({});
+      setCfgNote("已保存。");
+    });
+  }
+  async function detect() {
+    setEngineError("");
+    await run("engine", async () => {
+      try { setEngine(await api.engine(game)); }
+      catch { setEngineError("无法读取游戏目录"); }
+    });
+  }
+  const clip = info?.clipboard;
+  const enabledBackends = info?.backends.filter((b) => b.enabled) ?? [];
+  // 未监听时不透出后端的常驻 detail（它写的是「监听中」，会自相矛盾）。
+  const clipLine = clip
+    ? clip.running
+      ? `监听中 · ${clipboardScopeLabel(clip.backend_scope)} · ${clip.detail}`
+      : `未在监听 · ${clipboardScopeLabel(clip.backend_scope)}`
+    : "正在读取状态…";
   return (
     <>
       <section className="card">
-        <h2>解析汉化补丁</h2>
-        <p className="muted">粘贴分享文案，提取补丁链接。在线搜索暂不可用。</p>
-        <textarea rows={4} placeholder="粘贴补丁分享文案" value={text} onChange={(e) => { setText(e.target.value); setParsed(null); }} />
+        <h2>原文来源</h2>
+        <p className="muted">把游戏里的日文送进内置翻译层：Luna 走它的网络服务，剪贴板走复制动作。都在本机跑。</p>
+        <h3>LunaTranslator 原文（HOOK）</h3>
+        <p role="status">{luna ? lunaStatusLine(luna) : "正在读取状态…"}</p>
+        {luna?.hook && <p className="muted">{lunaHookLabel(luna.hook.state)} · {luna.hook.detail}</p>}
+        {luna?.last_error && <p role="alert">{luna.last_error}</p>}
         <div className="row">
-          <input placeholder="本体版本（可选，如 v1.0）" value={version} onChange={(e) => setVersion(e.target.value)} />
-          <button onClick={() => api.parseShare(text, version || undefined).then(setParsed).catch((e) => setError(errorText(e)))}>
-            解析
-          </button>
+          <input aria-label="Luna 端口" inputMode="numeric" value={lunaPort}
+            onChange={(e) => setLunaPort(e.target.value)} />
+          <button disabled={busy === "luna"} onClick={() => void probeLuna()}>探测</button>
+          <button className="primary" disabled={busy === "luna"} onClick={() => void startLuna()}>
+            {busy === "luna" ? "处理中…" : luna?.running ? "重启" : "启动"}</button>
+          {luna?.running && <button disabled={busy === "luna"} onClick={() => void stopLuna()}>停止</button>}
         </div>
-        {parsed && (
-          <div className="mono">
-            {parsed.urls.length ? parsed.urls.map((u: string) => <div key={u}>{sourceName(u)}</div>) : <div>未找到网盘链接。</div>}
-            {parsed.pwd && <SecretField label="提取码" value={parsed.pwd} allowCopy onChange={pwd => setParsed({ ...parsed, pwd })} />}
-          </div>
-        )}
+        {lunaNote && <p className="muted">{lunaNote}</p>}
+        {luna?.running && typeof luna.received === "number" &&
+          (luna.dropped_empty || luna.dropped_duplicate) ? <p className="muted">
+          收到 {luna.received} 句 · 空句丢 {luna.dropped_empty ?? 0} · 重复丢 {luna.dropped_duplicate ?? 0}
+        </p> : null}
+
+        <h3>剪贴板</h3>
+        <p role="status">{clipLine}</p>
+        <div className="row">
+          <button className="primary" disabled={busy === "clip" || !!clip?.running}
+            onClick={() => void startClip(false)}>
+            {busy === "clip" ? "处理中…" : "开启监听"}</button>
+          <button disabled={busy === "clip" || !clip?.running} onClick={() => void stopClip()}>停止</button>
+        </div>
+        {clipConfirm && <div role="alert">
+          <p>{clipConfirm}</p>
+          <button className="primary" disabled={busy === "clip"} onClick={() => void startClip(true)}>
+            确认，把复制内容发到云端</button>
+          <button disabled={busy === "clip"} onClick={() => setClipConfirm("")}>先不开</button>
+        </div>}
+
+        <h3>OCR</h3>
+        <p className="muted">{info?.ocr.detail ?? "OCR 来源未实现。"}</p>
       </section>
       <section className="card">
-        <h2>实时翻译 · 引擎检测</h2>
+        <h2>翻译测试</h2>
+        <p className="muted">手动翻一句验证后端配置。游戏内的实时译文显示在悬浮窗（右下角「译」）。</p>
+        <textarea rows={3} placeholder="输入原文，比如一句日语" value={srcText}
+          onChange={(e) => { setSrcText(e.target.value); setResult(null); }} />
+        <div className="row">
+          <select aria-label="翻译后端" value={backend} onChange={(e) => setBackend(e.target.value)}>
+            <option value="">自动（按优先级降级）</option>
+            {enabledBackends.map((b) => (
+              <option key={b.kind} value={b.kind}>{translateBackendName(b.kind)}</option>
+            ))}
+          </select>
+          <button className="primary" disabled={!srcText.trim() || busy === "tr"}
+            onClick={() => void translateNow()}>
+            {busy === "tr" ? "翻译中…" : "翻译"}</button>
+        </div>
+        {trError && <p role="alert">{trError}</p>}
+        {result && <div>
+          <p>{result.translation}</p>
+          <p className="muted">
+            {translateBackendName(result.backend)}{result.cached ? " · 命中缓存" : ""} · 降级链尝试 {result.attempts.length} 次
+          </p>
+        </div>}
+      </section>
+      <section className="card">
+        <h2>后端配置</h2>
+        <p className="muted">{info?.note}</p>
+        {infoError && <p role="alert">{infoError}</p>}
+        {info && <table>
+          <thead><tr><th>启用</th><th>后端</th><th>端点 / 模型</th><th>key</th><th>优先级</th><th>测试</th></tr></thead>
+          <tbody>
+            {info.backends.map((b) => <tr key={b.kind}>
+              <td><input type="checkbox" checked={b.enabled}
+                aria-label={`启用${translateBackendName(b.kind)}`}
+                onChange={(e) => editBackend(b.kind, { enabled: e.target.checked })} /></td>
+              <td>{translateBackendName(b.kind)}</td>
+              <td>
+                {b.kind === "ollama" || b.kind === "openai_compatible" ? <>
+                  <input aria-label={`${translateBackendName(b.kind)} 端点`} value={b.base_url}
+                    onChange={(e) => editBackend(b.kind, { base_url: e.target.value })} />
+                  <input aria-label={`${translateBackendName(b.kind)} 模型`} value={b.model}
+                    placeholder="模型名" onChange={(e) => editBackend(b.kind, { model: e.target.value })} />
+                </> : <span className="muted">无需配置</span>}
+              </td>
+              <td>
+                {b.kind === "openai_compatible" ?
+                  <input type="password" aria-label="OpenAI 兼容 API key"
+                    value={keyDraft[b.kind] ?? ""}
+                    onChange={(e) => setKeyDraft({ ...keyDraft, [b.kind]: e.target.value })}
+                    placeholder={b.has_key ? "已存，输入即覆盖" : "粘贴 key（只写不读）"} /> :
+                  <span className="muted">—</span>}
+              </td>
+              <td><input aria-label={`${translateBackendName(b.kind)} 优先级`} className="mono"
+                inputMode="numeric" value={String(b.priority)}
+                onChange={(e) => editBackend(b.kind, { priority: Number(e.target.value) || 0 })} /></td>
+              <td>
+                <button disabled={busy === `test-${b.kind}`} onClick={() => void testBackend(b.kind)}>
+                  {busy === `test-${b.kind}` ? "测试中…" : "测试"}</button>
+                {testNote[b.kind] && <p className="muted">{testNote[b.kind]}</p>}
+              </td>
+            </tr>)}
+          </tbody>
+        </table>}
+        <div className="row">
+          <button className="primary" disabled={!info || busy === "cfg"} onClick={() => void saveBackends()}>
+            {busy === "cfg" ? "保存中…" : "保存配置"}</button>
+          {cfgNote && <span role="status" className="muted">{cfgNote}</span>}
+          {glossaryNote && <span role="status" className="muted">{glossaryNote}</span>}
+        </div>
+        <label>术语表（每行「原词=译词」，翻译时优先替换）
+          <textarea rows={3} value={glossaryText} onChange={(e) => setGlossaryText(e.target.value)} />
+        </label>
+      </section>
+      <section className="card">
+        <h2>引擎检测</h2>
         <div className="row">
           <select aria-label="选择游戏" value={game} onChange={(e) => setGame(e.target.value)}>
             <option value="">选游戏库里的游戏…</option>
@@ -1053,8 +1299,8 @@ function TranslatePage({ refreshKey }: any) {
               <option key={g.path} value={g.path}>{g.name}</option>
             ))}
           </select>
-          <button disabled={!game} onClick={() => api.engine(game).then(setEngine).catch((e) => setError(errorText(e)))}>
-            检测引擎
+          <button disabled={!game || busy === "engine"} onClick={() => void detect()}>
+            {busy === "engine" ? "检测中…" : "检测引擎"}
           </button>
         </div>
         {!games.length && <p className="muted">游戏库是空的。先解压并部署一个游戏，或去游戏库页扫描。</p>}
@@ -1071,7 +1317,25 @@ function TranslatePage({ refreshKey }: any) {
             </details>
           </div>
         )}
-        <ErrorBox error={error} />
+        {engineError && <p role="alert">{engineError}</p>}
+      </section>
+      <section className="card">
+        <h2>解析汉化补丁</h2>
+        <p className="muted">粘贴分享文案，提取补丁链接。在线搜索暂不可用。</p>
+        <textarea rows={4} placeholder="粘贴补丁分享文案" value={text} onChange={(e) => { setText(e.target.value); setParsed(null); }} />
+        <div className="row">
+          <input placeholder="本体版本（可选，如 v1.0）" value={version} onChange={(e) => setVersion(e.target.value)} />
+          <button onClick={() => api.parseShare(text, version || undefined).then(setParsed).catch((e) => setShareError(errorText(e)))}>
+            解析
+          </button>
+        </div>
+        {parsed && (
+          <div className="mono">
+            {parsed.urls.length ? parsed.urls.map((u: string) => <div key={u}>{sourceName(u)}</div>) : <div>未找到网盘链接。</div>}
+            {parsed.pwd && <SecretField label="提取码" value={parsed.pwd} allowCopy onChange={pwd => setParsed({ ...parsed, pwd })} />}
+          </div>
+        )}
+        {shareError && <p role="alert">{shareError}</p>}
       </section>
     </>
   );
