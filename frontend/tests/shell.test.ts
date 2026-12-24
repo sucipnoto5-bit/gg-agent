@@ -65,6 +65,13 @@ describe("任务中心", () => {
     expect(taskActions({ ...example, status: "done" } as Job)).toEqual({ cancel: false, retry: false });
     expect(taskActions(example)).toEqual({ cancel: true, retry: false });
   });
+  it("磁力任务（链接不落库）不给重试按钮，回下载页重贴", () => {
+    const magnet = { ...example, route: "magnet", status: "failed" } as Job;
+    expect(taskActions(magnet)).toEqual({ cancel: false, retry: false });
+    expect(taskDetail({ ...magnet, status: "cancelled" } as Job)).toContain("对应页面");
+    expect(taskActions({ ...example, route: "direct", status: "failed" } as Job).retry).toBe(true);
+    expect(taskActions({ ...example, route: null, status: "cancelled" } as Job).retry).toBe(true);
+  });
   it("筛选：已取消不算进行中但算已结束；任务类型有可读名字", () => {
     const cancelled = { ...example, status: "cancelled" } as Job;
     const failed = { ...example, status: "failed" } as Job;
@@ -124,6 +131,19 @@ describe("任务中心", () => {
     expect(jobs).toHaveLength(100);
     expect(jobs[0].id).toBe("110");
     expect(jobs[99].id).toBe("11");
+  });
+  it("网盘 submitted 是独立终态：归进行中、不算已结束、无取消/重试；旧库 done+submitted 同样不算结束", () => {
+    const handed = { ...example, status: "submitted", result: { route: "pan-engine", state: "submitted" } } as Job;
+    expect(taskDisplay(handed)).toEqual({ state: "idle", label: "已提交网盘" });
+    expect(taskDetail(handed)).toContain("暂未确认");
+    expect(taskActions(handed)).toEqual({ cancel: false, retry: false });
+    expect(taskFilterMatches(handed, "进行中")).toBe(true);
+    expect(taskFilterMatches(handed, "已结束")).toBe(false);
+    expect(taskFilterMatches(handed, "需处理")).toBe(false);
+    const legacy = { ...example, status: "done", result: { route: "pan-engine", state: "submitted" } } as Job;
+    expect(taskFilterMatches(legacy, "已结束")).toBe(false);
+    expect(taskFilterMatches(legacy, "进行中")).toBe(true);
+    expect(taskFilterMatches({ ...example, status: "done", result: null } as Job, "已结束")).toBe(true);
   });
 });
 

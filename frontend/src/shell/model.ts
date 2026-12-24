@@ -70,6 +70,8 @@ export function taskDisplay(job: Job): { state: TaskState; label?: string } {
   if (job.status === "running") {
     return job.cancel_requested ? { state: "working", label: "正在取消" } : { state: "working" };
   }
+  // 已交棒网盘引擎：是终态但不是「完成」，等对方，归闲置态靠文案说清。
+  if (job.status === "submitted") return { state: "idle", label: "已提交网盘" };
   if (job.kind === "volume-verify") {
     if (job.result?.status === "no_checklist") return { state: "needs_you", label: "需要校验列表" };
     if (job.result?.status === "problems") return { state: "blocked", label: "发现分卷问题" };
@@ -124,7 +126,11 @@ export const taskFilters = ["全部", "进行中", "需处理", "已结束"] as 
 export type TaskFilter = typeof taskFilters[number];
 export function taskFilterMatches(job: Job, filter: TaskFilter): boolean {
   if (filter === "全部") return true;
-  if (filter === "已结束") return job.status === "done" || job.status === "failed" || job.status === "cancelled";
+  if (filter === "已结束") {
+    // 已提交网盘不算结束；旧库里 status=done 但 result.state=submitted 的行同样排除。
+    return (job.status === "done" && job.result?.state !== "submitted")
+      || job.status === "failed" || job.status === "cancelled";
+  }
   const { state } = taskDisplay(job);
   if (filter === "进行中") return (state === "working" || state === "idle") && job.status !== "cancelled";
   return state === "blocked" || state === "needs_you";
@@ -134,9 +140,11 @@ export function taskFilterMatches(job: Job, filter: TaskFilter): boolean {
 const retryableKinds = ["extract", "download", "openlist"];
 // 已请求取消的运行中任务不再给取消入口，等它落地；重试只对结束的任务开放。
 export function taskActions(job: Job): { cancel: boolean; retry: boolean } {
+  // 磁力链不落库也不暂存：失败/取消后重试拿不到链接，不给重试按钮，回下载页重贴。
+  const magnet = job.kind === "download" && job.route === "magnet";
   return {
     cancel: (job.status === "queued" || job.status === "running") && !job.cancel_requested,
-    retry: (job.status === "failed" || job.status === "cancelled") && retryableKinds.includes(job.kind),
+    retry: (job.status === "failed" || job.status === "cancelled") && retryableKinds.includes(job.kind) && !magnet,
   };
 }
 

@@ -152,7 +152,7 @@ export default function App() {
         if (evt.kind === "job") {
           const job = evt.data;
           setJobs((prev) => combineJobs(prev, [job]));
-          if (job.status === "done" || job.status === "failed" || job.status === "cancelled") {
+          if (job.status === "done" || job.status === "failed" || job.status === "cancelled" || job.status === "submitted") {
             setRefreshKey((k) => k + 1); // 任务落地后各页列表重新拉
           }
         }
