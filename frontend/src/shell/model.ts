@@ -146,7 +146,7 @@ export function taskFilterMatches(job: Job, filter: TaskFilter): boolean {
 }
 
 // 后端只给这三种任务存了重试参数，其余类型重试会回 retry_unsupported。
-const retryableKinds = ["extract", "download", "openlist"];
+const retryableKinds = ["extract", "download"];
 // 已请求取消的运行中任务不再给取消入口，等它落地；重试只对结束的任务开放。
 export function taskActions(job: Job): { cancel: boolean; retry: boolean } {
   // 磁力链不落库也不暂存：失败/取消后重试拿不到链接，不给重试按钮，回下载页重贴。
@@ -158,7 +158,7 @@ export function taskActions(job: Job): { cancel: boolean; retry: boolean } {
 }
 
 export function taskKindLabel(kind: string): string {
-  const labels: Record<string, string> = { extract: "解压", download: "下载", openlist: "网盘", "volume-verify": "分卷校验" };
+  const labels: Record<string, string> = { extract: "解压", download: "下载", "volume-verify": "分卷校验" };
   return labels[kind] ?? "任务";
 }
 
@@ -359,27 +359,6 @@ export function glossaryParse(text: string): Record<string, string> | null {
 
 export function glossaryLines(glossary: Record<string, string>): string {
   return Object.entries(glossary).map(([src, tgt]) => `${src}=${tgt}`).join("\n");
-}
-
-// OpenList（issue #37）：路径拼面包屑。根是 "/"，子路径不带尾斜杠。
-export function openlistJoin(path: string, name: string): string {
-  return path === "/" ? `/${name}` : `${path}/${name}`;
-}
-
-export function openlistParent(path: string): string {
-  if (path === "/") return "/";
-  const parent = path.replace(/\/[^/]+$/, "");
-  return parent === "" ? "/" : parent;
-}
-
-export function openlistCrumbs(path: string): { name: string; path: string }[] {
-  const crumbs = [{ name: "根目录", path: "/" }];
-  let acc = "";
-  for (const seg of path.split("/").filter(Boolean)) {
-    acc += `/${seg}`;
-    crumbs.push({ name: seg, path: acc });
-  }
-  return crumbs;
 }
 
 export type ConnState = "checking" | "connected" | "unauthorized" | "unreachable" | "not_configured";

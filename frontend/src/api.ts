@@ -151,7 +151,10 @@ export const api = {
   download: (text: string, expected_sha256?: string) =>
     post<"download">("/api/downloads", { text, expected_sha256 }),
   downloads: () => request<ApiResponse<"downloads">>("GET", "/api/downloads"),
-
+  qrStart: (provider: string) => post<"qrStart">("/api/downloads/qr/start", { provider }),
+  qrStatus: () => request<ApiResponse<"qrStatus">>("GET", "/api/downloads/qr/status"),
+  qrPoll: (provider: string, qrId: string) =>
+    request<ApiResponse<"qrPoll">>("GET", `/api/downloads/qr/poll?provider=${encodeURIComponent(provider)}&qr_id=${encodeURIComponent(qrId)}`),
   cleanupPlan: (paths?: string[]) => post<"cleanupPlan">("/api/cleanup/plan", { paths }),
   cleanupConfirm: (plan_id: string) =>
     post<"cleanupConfirm">("/api/cleanup/confirm", { plan_id, confirmed: true }),
@@ -205,12 +208,6 @@ export const api = {
     post<"clipboardStart">("/api/translate/clipboard/start", confirm ? { confirm: true } : {}),
   clipboardStop: () =>
     request<ApiResponse<"clipboardStop">>("POST", "/api/translate/clipboard/stop"),
-  // OpenList 中转盘（issue #37）：list 只读浏览，download 提交后台任务。
-  openlistList: (path?: string) =>
-    request<ApiResponse<"openlistList">>(
-      "GET", `/api/openlist/list${path && path !== "/" ? `?path=${encodeURIComponent(path)}` : ""}`),
-  openlistDownload: (path: string) =>
-    post<"openlistDownload">("/api/openlist/download", { path }),
   // 密码库：列表后端就不解密，所以这里也拿不到明文；明文只有 reveal
   // 一条路，密码只出现在 POST 请求体里，绝不拼进 URL（URL 会进各种日志）。
   passwords: () => request<ApiResponse<"passwords">>("GET", "/api/passwords"),
