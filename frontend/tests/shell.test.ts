@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  combineJobs, historyNote, isUserArea, launchAttemptLine, launchResultLine, launchToolName,
-  patchAnnotationLine, patchCompatHeadline, patchSourceLabel, taskActions, taskDetail, taskDisplay,
+import {
+  clipboardErrorText, combineJobs, historyNote, isUserArea, launchAttemptLine, launchResultLine,
+  launchToolName, patchAnnotationLine, patchCompatHeadline, patchSourceLabel, taskActions, taskDetail, taskDisplay,
   taskFilterMatches, taskFilters, taskKindLabel, topDirs, vndbCandidateLine, vndbLanguageName,
   vndbPlatformName, vndbReleaseLine, vndbSourceNote, vndbStatusLabel, vndbStatusLine,
 } from "../src/shell/model";
@@ -240,5 +241,18 @@ describe("文件列表", () => {
       "extracted/海风来信/data.xp3",
       "extracted/.quarantine/2026-12-21/.staging-43287725.f9703164.meta",
     ])).toEqual(["extracted/海风来信"]);
+  });
+});
+
+describe("剪贴板错误文案", () => {
+  it("没启用后端时直接用后端的人话，不带 [code]", () => {
+    expect(clipboardErrorText("clipboard_no_backend_enabled", "还没启用任何翻译后端"))
+      .toBe("还没启用任何翻译后端");
+    expect(clipboardErrorText("no_backend_enabled", "还没启用任何翻译后端"))
+      .toBe("还没启用任何翻译后端");
+  });
+  it("其余错误交回 errorText 原样显示", () => {
+    expect(clipboardErrorText("something_else", "x")).toBeNull();
+    expect(clipboardErrorText(null, "x")).toBeNull();
   });
 });

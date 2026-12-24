@@ -549,6 +549,13 @@ class ClipboardWatcher:
     def stop(self):
         self._stop.set()
         self._last = ""  # 清记忆：重开后同一句复制仍能触发
+        # 暂停即清队列：还没开始翻的旧句不再补翻（已交给回调的那一条无法召回）
+        while True:
+            try:
+                self._queue.get_nowait()
+            except queue.Empty:
+                break
+            self._queue.task_done()
         return self.status()
 
     def status(self):

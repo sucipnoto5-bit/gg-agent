@@ -5,6 +5,8 @@
 """
 
 import re
+import threading
+import time
 
 import pytest
 
@@ -159,3 +161,25 @@ def test_clipboard_stop_clears_memory_same_text_triggers_again():
     assert w.poll_once() is True
     w.stop()
     assert w.poll_once() is True
+
+
+def test_clipboard_stop_drains_queue_so_paused_texts_are_not_translated():
+    # 小助 19:01 裁决：常驻指示点暂停 = stop 清 _last/队列，暂停前的旧句不再补翻
+    w, got = _watcher(["第一句台词です", "第二句台词です", "第三句台词です"])
+    for _ in range(3):
+        assert w.poll_once() is True
+    assert w.status()["queued"] == 3
+    st = w.stop()
+    assert st["queued"] == 0
+    assert st["running"] is False
+    assert w._queue.unfinished_tasks == 0
+    # 暂停后工作线程哪怕再看队列，也没有旧句可翻
+    w._stop.clear()
+    t = threading.Thread(target=w._work, daemon=True)
+    t.start()
+    try:
+        time.sleep(0.3)
+        assert got == []
+    finally:
+        w.stop()
+        t.join(timeout=2)

@@ -280,3 +280,10 @@ export function patchAnnotationLine(annotation: PatchAnnotation): string {
 export function patchCompatHeadline(compat: PatchCompatibility): string {
   return compat.ok ? "版本与发行版未发现冲突。" : "不兼容，装上去大概率没用。";
 }
+
+// 剪贴板错误（含 G5「一个后端都没启用」）：后端 message 已是人话，直接给用户看，
+// 不叠 [code]。返回 null 表示交回 errorText(e) 原样显示。
+export function clipboardErrorText(code: string | null, message: string): string | null {
+  if (code === "clipboard_no_backend_enabled" || code === "no_backend_enabled") return message;
+  return null;
+}
