@@ -2,8 +2,8 @@
 
 Sato 定版：内置 Agent 要像 Claude Code / Codex 那样工作，但不自研
 LLM loop——gg-agent 做 ACP 客户端，插拔用户本机已装的内核：
-codex-acp / claude-agent-acp / gemini --acp。没装任何内核时明说并
-降级确定性流水线（前端本地指令），不假装有模型。
+codex-acp / claude-agent-acp / gemini --acp / dsh --profile acp。
+没装任何内核时明说并降级确定性流水线（前端本地指令），不假装有模型。
 
 安全形状：
 - session/request_permission 一律转交用户确认（前端权限卡片），
@@ -68,6 +68,16 @@ KNOWN_KERNELS: tuple[KernelSpec, ...] = (
         "gemini",
         ("--acp",),
         install_hint="npm install -g @google/gemini-cli（并登录 Gemini）",
+    ),
+    # DeepSeek Harness（MIT，issue #114）：自带标准 ACP v1 服务端
+    # （`dsh --profile acp`，JSON-RPC over stdio），会话里声明 MCP servers
+    # 即挂上 gg-agent 工具；默认模型路由在它自己的 profile 里配。
+    KernelSpec(
+        "dsh",
+        "DeepSeek Harness",
+        "dsh",
+        ("--profile", "acp"),
+        install_hint="npm install -g @deepseek-ai/dsh（并在 dsh 配置里配好模型 provider/key）",
     ),
 )
 
@@ -385,7 +395,7 @@ class AgentSessionManager:
             "available": bool(available),
             "fallback": None
             if available
-            else "未检测到 ACP Agent 内核（codex-acp / claude-agent-acp / gemini），"
+            else "未检测到 ACP Agent 内核（codex-acp / claude-agent-acp / gemini / dsh），"
             "当前使用本地指令（确定性流水线），不能自由对话。",
         }
 
@@ -412,7 +422,7 @@ class AgentSessionManager:
         if chosen is None:
             raise AcpError(
                 "未检测到可用的 ACP Agent 内核。安装 codex-acp / claude-agent-acp / "
-                "gemini 任一并登录，或设置 GG_AGENT_ACP_CMD；在此之前使用本地指令。"
+                "gemini / dsh 任一并登录，或设置 GG_AGENT_ACP_CMD；在此之前使用本地指令。"
             )
         session = AgentSession(
             id=uuid.uuid4().hex[:12], kernel_id=chosen["id"], kernel_title=chosen["title"]
