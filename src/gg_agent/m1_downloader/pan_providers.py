@@ -7,8 +7,10 @@ link-downloader 的网盘范围为底（百度/夸克/123/Mega/PikPak），
 扩充国内与国外常见网盘。登录分四路（每家独立维护，
 见 docs/pan-login-upstreams.md）：
 - qr：pan-engine 扫码出码，凭证存引擎侧（DPAPI），GG-Agent 不碰；
-- web：独立网页登录模块待接（阿里/UC/天翼/移动/115/GDrive/
+- web：独立网页登录模块待接（阿里/UC/天翼/移动/115/迅雷/GDrive/
   OneDrive/Dropbox），明说待接、贴分享链接可先试，不放假按钮；
+  迅雷云盘网页版支持手机验证码/账号密码/微信扫码，分享为
+  pan.xunlei.com/s/，独立模块接入前贴分享链接可先试；
 - none：免登录（Mega 分享直下）；
 - telegram：独立渠道，公开频道免登录；
 - pending：引擎暂不支持，界面明说待接（PikPak 浏览器授权）。
@@ -28,6 +30,7 @@ PAN_PROVIDERS: list[dict] = [
     {"id": "tianyi", "name": "天翼云盘", "login": "web", "driver": "189Cloud"},
     {"id": "yidong", "name": "移动云盘", "login": "web", "driver": "139Yun"},
     {"id": "115", "name": "115网盘", "login": "web", "driver": "115 Cloud"},
+    {"id": "xunlei", "name": "迅雷云盘", "login": "web", "driver": "Xunlei"},
     {"id": "gdrive", "name": "Google Drive", "login": "web", "driver": "GoogleDrive"},
     {"id": "onedrive", "name": "OneDrive", "login": "web", "driver": "OneDrive"},
     {"id": "dropbox", "name": "Dropbox", "login": "web", "driver": "Dropbox"},

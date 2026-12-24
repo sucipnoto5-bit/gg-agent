@@ -29,6 +29,7 @@ def test_pan_providers_cover_common_drives():
         "dropbox",
         "mega",
         "pikpak",
+        "xunlei",
     ]:
         assert want in ids
 
@@ -41,6 +42,8 @@ def test_pan_providers_status_honest():
     assert rows["baidu"]["login"] == "qr" and rows["baidu"]["ready"] is False
     assert all(p["login"] != "openlist" for p in rows.values())
     assert rows["pikpak"]["ready"] is False
+    assert rows["xunlei"]["login"] == "web" and rows["xunlei"]["ready"] is False
+    assert "独立登录" in rows["xunlei"]["note"]
 
 
 def test_detect_magnet_and_pan(tmp_path):
@@ -48,6 +51,8 @@ def test_detect_magnet_and_pan(tmp_path):
     found = app.detect_links("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567")
     assert found["magnet"]
     found = app.detect_links("https://www.alipan.com/s/abc 提取码: 1234")
+    assert found["pan"] and not found["direct"]
+    found = app.detect_links("https://pan.xunlei.com/s/VOabcA1?pwd=ab12 提取码: ab12")
     assert found["pan"] and not found["direct"]
 
 
@@ -102,5 +107,5 @@ def test_share_link_core_path_no_openlist(tmp_path):
     status = app.status()
     assert "openlist" not in status["capabilities"]
     providers = app.pan_providers()["providers"]
-    assert len(providers) == 14
+    assert len(providers) == 15
     assert all(p["login"] != "openlist" for p in providers)
