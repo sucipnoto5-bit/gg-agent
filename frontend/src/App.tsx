@@ -4,10 +4,8 @@ import {
   errorText,
   formatBytes,
   getBase,
-  getToken,
   initSidecar,
   passwordGuidance,
-  setToken,
   SidecarError,
   SidecarUnreachable,
   subscribeEvents,
@@ -158,7 +156,13 @@ export default function App() {
       else if (e instanceof SidecarError && e.status === 401) setConn("unauthorized");
       else if (e instanceof SidecarError && e.status === 503) setConn("not_configured");
       else setConn("unreachable");
-      setConnDetail(errorText(e));
+      setConnDetail(
+        e instanceof SidecarError && e.status === 401
+          ? "后台拒绝了连接，通常是程序还没完全启动。可以试试：1) 完全关闭本程序后重新打开；2) 重启电脑；3) 看是否被杀毒软件拦截。还不行就点「复制诊断信息」求助。"
+          : e instanceof SidecarError && e.status === 503
+            ? "还没设置工作区，设置好就能用。"
+            : "和后台部分的连接断开了，你的文件不会丢。可以试试：1) 完全关闭本程序后重新打开；2) 重启电脑；3) 看是否被杀毒软件拦截。还不行就点「复制诊断信息」求助。",
+      );
       return;
     }
     stopStream.current = subscribeEvents(
@@ -224,10 +228,10 @@ export default function App() {
     return () => { active = false; window.clearInterval(timer); };
   }, [conn, stream]);
 
-  // 后台没起来时别让用户反复点按钮：每 5 秒自动重连一次，第几次都亮出来
-  //（issue #108）。密钥不对/工作区没配不会自己好，不进这个自动循环。
+  // 连接失败自动重连并计数（密钥已自动注入，unauthorized 也能自愈）；
+  // 连上后计数清零，不让用户守着点。
   useEffect(() => {
-    if (conn !== "unreachable") return;
+    if (conn !== "unreachable" && conn !== "unauthorized") return;
     const timer = window.setInterval(() => {
       setRetryCount((n) => n + 1);
       void connect();
@@ -243,10 +247,7 @@ export default function App() {
     {conn !== "checking" && <>
       <p>{guide.detail}</p>
       {guide.hint && <p className="muted">{guide.hint}</p>}
-      {conn === "unauthorized" && runtime === "browser" && <TokenForm onSaved={connect} />}
       <button onClick={connect}>重试连接</button>
-      {conn === "unauthorized" && runtime === "browser" && <p className="muted">
-        「保存并重连」是填好连接码保存后再试；「重试连接」是不改连接码直接再试一次。</p>}
       <button onClick={() => void navigator.clipboard?.writeText(
         `GG-Agent 诊断信息\n状态: ${conn}\n运行方式: ${runtime || "未知"}\n详情: ${connDetail}\n时间: ${new Date().toISOString()}`)}>
         复制诊断信息
@@ -261,26 +262,9 @@ export default function App() {
       {page === "解压" && <ExtractPage jobs={jobs} onJob={updateJob} refreshKey={refreshKey} />}
       {page === "翻译工坊" && <TranslatePage refreshKey={refreshKey} />}
       {page === "存储与清理" && <LibraryPage refreshKey={refreshKey} />}
-      {page === "设置" && <SettingsPage status={status} events={events} runtime={runtime} stream={stream} onReconnect={connect} />}
+      {page === "设置" && <SettingsPage status={status} events={events} runtime={runtime} stream={stream} />}
     </>}
   </AppShell><TranslateOverlay /></>;
-}
-
-function TokenForm({ onSaved }: { onSaved: () => void }) {
-  const [value, setValue] = useState(getToken());
-  return (
-    <div className="row">
-      <SecretField label="本机连接码" value={value} onChange={setValue} />
-      <button
-        onClick={() => {
-          setToken(value.trim());
-          onSaved();
-        }}
-      >
-        保存并重连
-      </button>
-    </div>
-  );
 }
 
 function sourceName(value: string) {
@@ -1767,14 +1751,14 @@ function LibraryPage({ refreshKey }: any) {
   );
 }
 
-function SettingsPage({ status, events, runtime, stream, onReconnect }: {
+function SettingsPage({ status, events, runtime, stream }: {
   status: SidecarStatus | null; events: Pick<SidecarEvent, "kind" | "ts">[];
-  runtime: string; stream: StreamState | "off"; onReconnect: () => void;
+  runtime: string; stream: StreamState | "off";
 }) {
   return (
     <>
-      <section className="card">
-        <h2>本地服务</h2>
+      <details className="card">
+        <summary>开发者诊断（一般不用看）</summary>
         {status ? (
           <>
             <p>
@@ -1782,7 +1766,6 @@ function SettingsPage({ status, events, runtime, stream, onReconnect }: {
               <code>{runtime || "?"}</code> · 事件流 <code>{stream}</code>
             </p>
             <p className="mono">工作区：{status.workspace}{getBase() && ` · 地址：${getBase()}`}</p>
-            <h3>能力</h3>
             <ul>
               <li>
                 解压后端：
@@ -1793,14 +1776,12 @@ function SettingsPage({ status, events, runtime, stream, onReconnect }: {
               <li>网盘引擎：{status.capabilities.pan_engine.configured ? "已配置" : "未配置"} — {status.capabilities.pan_engine.detail}</li>
               <li>LunaTranslator：{status.capabilities.luna_translator.detail}</li>
               <li>在线搜汉化：{status.capabilities.localization_search.detail}</li>
-              <li>M4 数据修改：后端还没有实现，这一轮没接，也没放假页面。</li>
             </ul>
           </>
         ) : (
-          <p className="muted">本地服务未连接。</p>
+          <p className="muted">后台未连接。</p>
         )}
-        {runtime === "browser" && <TokenForm onSaved={onReconnect} />}
-      </section>
+      </details>
       <section className="card">
         <h2>最近事件</h2>
         {events.length ? (

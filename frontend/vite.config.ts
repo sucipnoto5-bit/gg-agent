@@ -1,12 +1,26 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
-// 开发模式：纯浏览器 + Python 侧车。先起侧车：
-//   GG_AGENT_WORKSPACE=~/GG-Agent GG_AGENT_PORT=8765 GG_AGENT_TOKEN=<自己定> python -m gg_agent.server
-// 再 npm run dev。下面的代理把 /api、/events 转到侧车，页面里不用管跨源；
-// token 在页面顶部/设置页填，或启动 Vite 时给 VITE_GG_TOKEN。
+// 开发模式：纯浏览器 + Python 侧车，一条命令起齐（自动随机 token）：
+//   uv run python scripts/dev.py
+// 脚本每次启动随机生成 token，同时传给侧车和本代理；代理在服务端注入
+// X-GG-Token 头。token 不进浏览器包、不让用户填、不打印。
+// 手工分开起时，两边环境变量 GG_AGENT_TOKEN 给同一串即可（仍不用在网页填）。
 // 侧车不在 8765 的话，用 GG_AGENT_SIDECAR_URL 指过去。
 const sidecar = process.env.GG_AGENT_SIDECAR_URL || "http://127.0.0.1:8765";
+const sidecarToken = process.env.GG_AGENT_TOKEN || "";
+
+function proxyEntry() {
+  return {
+    target: sidecar,
+    changeOrigin: false,
+    configure: (proxy: { on: (ev: string, cb: (req: { setHeader: (k: string, v: string) => void }) => void) => void }) => {
+      proxy.on("proxyReq", (proxyReq) => {
+        if (sidecarToken) proxyReq.setHeader("X-GG-Token", sidecarToken);
+      });
+    },
+  };
+}
 
 export default defineConfig({
   plugins: [react()],
@@ -16,10 +30,10 @@ export default defineConfig({
     port: 1420,
     strictPort: true,
     proxy: {
-      "/api": { target: sidecar, changeOrigin: false },
-      "/events": { target: sidecar, changeOrigin: false },
-      "/health": { target: sidecar, changeOrigin: false },
-      "/version": { target: sidecar, changeOrigin: false },
+      "/api": proxyEntry(),
+      "/events": proxyEntry(),
+      "/health": proxyEntry(),
+      "/version": proxyEntry(),
     },
   },
   envPrefix: ["VITE_", "TAURI_"],
