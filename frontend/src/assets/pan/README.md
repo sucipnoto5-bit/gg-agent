@@ -1,6 +1,6 @@
 # 网盘图标素材库（统一 SVG）
 
-14 家网盘 + Telegram 登录图标，全部统一规格，避免各站 favicon
+15 家网盘 + Telegram 登录图标，全部统一规格，避免各站 favicon
 大小、形状、背景、留白不一致：
 
 - 画布统一 `viewBox="0 0 64 64"`，圆角统一 `rx=14` 裁切；
@@ -22,7 +22,7 @@
 | telegram.svg | Telegram | Simple Icons `telegram`（CC0），品牌色 #26a5e4 |
 | onedrive.svg | OneDrive | SVG Logos `microsoft-onedrive`（CC0，彩色云形） |
 
-其余 9 家在统一矢量源中没有收录（或只有错版：Simple Icons `baidu` 是百度搜索熊掌、不是百度网盘标志，不用），用各服务官方站点图标
+其余 10 家在统一矢量源中没有收录（或只有错版：Simple Icons `baidu` 是百度搜索熊掌、不是百度网盘标志，不用），用各服务官方站点图标
 （2026-12-23 取自官方域名）按上面的统一规格规范化嵌入 SVG：
 裁掉原图多余留白、缩放到统一光学尺寸、统一圆角裁切。
 商标归各权利方所有，仅作登录入口的品牌识别用途。
@@ -38,6 +38,7 @@
 | yidong.svg | 移动云盘 | yun.139.com 官方站图标 |
 | 115.svg | 115网盘 | 115.com/favicon.ico |
 | pikpak.svg | PikPak | mypikpak.com/favicon.ico |
+| xunlei.svg | 迅雷云盘 | pan.xunlei.com/icon.png（官方站图标，蓝底白鸟） |
 
 上游版本：Simple Icons 16.41.0、SVG Logos（@iconify-json/logos），
 2026-12-24 取用。哪家以后被统一矢量源收录，优先换成纯矢量。
