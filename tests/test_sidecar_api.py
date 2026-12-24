@@ -204,6 +204,7 @@ def test_zip_extract_deploy_scan_engine_cleanup_chain(api):
 
     code, eng = c.post("/api/translate/engine", {"game": "games/测试游戏"})
     assert eng["engine"] == "kirikiri" and eng["launch_available"] is False
+    assert eng["unity_xunity"] is None  # 非 Unity 不给 XUnity 计划
 
     # 清理两步：没确认拿不到 token，错 token 执行不了，对的只能用一次
     code, plan = c.post("/api/cleanup/plan", {"paths": ["downloads/game.zip"]})

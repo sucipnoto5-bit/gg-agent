@@ -108,6 +108,7 @@ from gg_agent.m3_translator.luna_ws import probe as luna_probe
 from gg_agent.m3_translator.patch_types import EditionKind, PatchAnnotation, annotate_from_text
 from gg_agent.m3_translator.realtime import build_luna_config, detect_engine
 from gg_agent.m3_translator.vndb import DEFAULT_BASE_URL, KanaClient
+from gg_agent.m3_translator.xunity import plan_xunity_install
 from gg_agent.m5_library import meta as library_meta
 from gg_agent.m5_library import save_backup
 from gg_agent.m5_library.library import junk_candidates, scan_library, storage_report
@@ -3366,6 +3367,9 @@ class SidecarApp:
             "game": self.rel(game),
             "engine": engine,
             "luna_config_preview": build_luna_config(engine),
+            # Unity 游戏附带 XUnity 安装判定/选包计划（只读，不写游戏目录）；
+            # 下载安装与真出中文待 Windows 真机，计划里如实标注。
+            "unity_xunity": plan_xunity_install(game) if engine == "unity" else None,
             "launch_available": False,
             "detail": "LunaTranslator 真配置与一键启动待 Windows 真机；这里只给检测结果和配置预览",
         }

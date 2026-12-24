@@ -1,6 +1,6 @@
 import type {
   AgentKernel, AgentKernels, ClipboardStatus, Job, LaunchAttempt, LaunchAttemptResult, LaunchToolId,
-  LunaHookAssessment, LunaWsStatus, PatchAnnotation, PatchCompatibility, VndbMatch, VndbRelease,
+  LunaHookAssessment, LunaWsStatus, PatchAnnotation, PatchCompatibility, UnityXunityPlan, VndbMatch, VndbRelease,
 } from "../types/api";
 import type { TaskState } from "../components";
 
@@ -425,4 +425,18 @@ export function kernelSetupSteps(kernels: AgentKernels | null): { id: string; ti
     id: k.id, title: k.title,
     line: k.available ? "已安装，可直接选择使用" : k.install_hint,
   }));
+}
+
+// Unity/XUnity 判定行（issue #36）：后端与位数是判定事实，选包只报形态；
+// blocked 时把第一条原因给全，不让用户对着「不能装」猜。
+export function unityXunityLine(plan: UnityXunityPlan): string {
+  const backend = { mono: "Mono", il2cpp: "IL2CPP", conflict: "Mono/IL2CPP 特征冲突", unknown: "后端未判定" }[plan.inspection.backend];
+  const head = `Unity ${backend}${plan.inspection.bits ? ` · ${plan.inspection.bits} 位` : ""}`;
+  if (plan.status === "already_installed") return `${head} · 已装 XUnity.AutoTranslator`;
+  if (plan.status === "blocked") return `${head} · 暂不能自动装：${plan.blockers[0] ?? "见详情"}`;
+  if (plan.status === "ready") {
+    const pkgs = plan.packages.map((p) => p.asset_pattern).join(" + ");
+    return `${head} · 可装 XUnity（需官方包 ${pkgs}；下载与真机出中文待验证）`;
+  }
+  return head;
 }
