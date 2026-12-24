@@ -26,6 +26,7 @@ from gg_agent.agent.tools import Workspace
 from gg_agent.core.cancel import JobCancelled
 from gg_agent.m2_extractor.scheduler import Scheduler, ZipBackend
 from gg_agent.server import SidecarApp, make_server
+from tests.test_api_error_contract import assert_error, assert_job_error
 
 TOK = "t" * 24
 PWD = "correct-horse-57"
@@ -216,7 +217,7 @@ def test_failed_download_retry_after_source_appears(api, tmp_path):
     try:
         url = f"http://127.0.0.1:{srv.server_address[1]}/pack.zip"
         job = c.wait_job(c.post("/api/downloads", {"text": url})[1]["job"]["id"])
-        assert job["status"] == "failed" and job["error"]["code"] == "download_unreachable"
+        assert_job_error(job, "download_unreachable")
         (src / "pack.zip").write_bytes(b"real-bytes" * 100)
         code, data = c.post(f"/api/jobs/{job['id']}/retry")
         assert code == 202 and data["job"]["retry_of"] == job["id"]
@@ -308,14 +309,14 @@ def test_password_required_retry_with_password(api):
     code, data = c.post("/api/extract/jobs", {"archive": rel, "password": "wrong-one"})
     assert code == 202, data
     job = c.wait_job(data["job"]["id"])
-    assert job["status"] == "failed" and job["error"]["code"] == "password_required", job
+    assert_job_error(job, "password_required")
     # 密码不落库：任务快照和数据库文件里都没有明文
     assert PWD not in json.dumps(job)
     assert PWD.encode() not in (ws / "gg_agent.db").read_bytes()
 
     # 不带密码重试：同步 422，不造注定失败的任务行
     code, data = c.post(f"/api/jobs/{job['id']}/retry", {})
-    assert code == 422 and data["error"]["code"] == "password_required"
+    assert_error(code, data, "password_required")
     # 带对密码重试：新任务带 retry_of，真解出来
     code, data = c.post(f"/api/jobs/{job['id']}/retry", {"password": PWD})
     assert code == 202, data
@@ -372,8 +373,7 @@ def test_history_survives_restart_filters_pagination_interrupted(tmp_path):
         assert by_id[done1["id"]]["status"] == "done"  # 历史还在
         # 中断对账：running/queued 标 failed/interrupted，不假装还在跑
         for jid in ("aaaa00000001", "aaaa00000002"):
-            assert by_id[jid]["status"] == "failed"
-            assert by_id[jid]["error"]["code"] == "interrupted"
+            assert_job_error(by_id[jid], "interrupted")
         # 筛选
         assert c.get("/api/jobs?status=done")[1]["total"] == 2
         assert c.get("/api/jobs?kind=download")[1]["total"] == 3
@@ -389,7 +389,7 @@ def test_history_survives_restart_filters_pagination_interrupted(tmp_path):
         # 非法筛选 422，不静默忽略
         for bad in ("status=bogus", "kind=bogus", "limit=0", "limit=9999", "offset=-1", "since=x"):
             code, data = c.get(f"/api/jobs?{bad}")
-            assert code == 422 and data["error"]["code"] == "invalid_filter", bad
+            assert_error(code, data, "invalid_filter")
         # 中断的解压任务可重试：残 dest 先隔离，再真解
         code, data = c.post("/api/jobs/aaaa00000001/retry")
         assert code == 202 and data["job"]["retry_of"] == "aaaa00000001"
@@ -399,7 +399,7 @@ def test_history_survives_restart_filters_pagination_interrupted(tmp_path):
         assert (ws / "extracted" / "a" / "game.exe").exists()
         # 网盘任务提取码不落库：不重新贴文案就如实拒绝
         code, data = c.post("/api/jobs/aaaa00000003/retry", {})
-        assert code == 422 and data["error"]["code"] == "retry_unsupported"
+        assert_error(code, data, "retry_unsupported")
     finally:
         srv.shutdown()
 
@@ -410,9 +410,9 @@ def test_cancel_retry_state_guards(api):
     job = c.wait_job(c.post("/api/extract/jobs", {"archive": "downloads/g.zip"})[1]["job"]["id"])
     assert job["status"] == "done"
     code, data = c.post(f"/api/jobs/{job['id']}/cancel")
-    assert code == 409 and data["error"]["code"] == "job_not_cancellable"
+    assert_error(code, data, "job_not_cancellable")
     code, data = c.post(f"/api/jobs/{job['id']}/retry")
-    assert code == 409 and data["error"]["code"] == "job_not_retryable"
+    assert_error(code, data, "job_not_retryable")
     assert c.post("/api/jobs/deadbeef00/cancel")[0] == 404
     assert c.post("/api/jobs/deadbeef00/retry")[0] == 404
     assert c.get(f"/api/jobs/{job['id']}/cancel")[0] == 405

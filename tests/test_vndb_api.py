@@ -14,6 +14,7 @@ import pytest
 
 from gg_agent.m3_translator.vndb import KanaClient
 from gg_agent.server import make_server
+from tests.test_api_error_contract import assert_error
 
 TOK = "t" * 24
 
@@ -127,8 +128,7 @@ def test_vndb_match_rate_limited_degrades_200(api):
 def test_vndb_match_bad_input_422(api):
     port, _mock = api
     code, data = post(port, "/api/vndb/match", {"title": "  "})
-    assert code == 422
-    assert data["error"]["code"] == "invalid_title"
+    assert_error(code, data, "invalid_title")
 
 
 def test_patch_check_wrong_edition_blocked(api):

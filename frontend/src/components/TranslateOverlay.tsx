@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { errorText, request, subscribeEvents } from "../api";
+import { SidecarError, errorText, request, subscribeEvents } from "../api";
+import { clipboardErrorText } from "../shell/model";
 import "./TranslateOverlay.css";
 
 interface Backend {
@@ -18,6 +19,18 @@ interface TranslateOut {
   backend: string;
   cached: boolean;
   source?: string;
+}
+
+/** 侧车 clipboard_status()/start()/stop() 的返回形状（server.py clipboard_status）。 */
+interface ClipStatus {
+  running: boolean;
+  available: boolean;
+  queued: number;
+  skipped_total: number;
+  dropped_total: number;
+  last_skip_reason: string;
+  backend_scope: string;
+  detail: string;
 }
 
 const KIND_LABEL: Record<string, string> = {
@@ -40,14 +53,28 @@ export function TranslateOverlay() {
   const [fontSize, setFontSize] = useState(18);
   const [opacity, setOpacity] = useState(0.92);
   const [clipboardOn, setClipboardOn] = useState(false);
+  const [clipScope, setClipScope] = useState("");
+  const [pendingCloud, setPendingCloud] = useState<string[] | null>(null);
   const [apiKey, setApiKey] = useState("");
+
+  // 剪贴板错误：后端已是人话的直接显示（不叠 [code]），其余走 errorText。
+  function clipboardError(e: unknown): string {
+    if (e instanceof SidecarError) return clipboardErrorText(e.code, e.message) ?? errorText(e);
+    return errorText(e);
+  }
 
   async function loadBackends() {
     try {
-      const data = await request<{ backends: Backend[]; note: string }>(
-        "GET", "/api/translate/backends");
+      const data = await request<{
+        backends: Backend[]; note: string; clipboard?: ClipStatus;
+      }>("GET", "/api/translate/backends");
       setBackends(data.backends);
       setNote(data.note);
+      if (data.clipboard) {
+        // 监听本来就在跑时，重开悬浮窗要显示成「关」的真实状态
+        setClipboardOn(data.clipboard.running);
+        setClipScope(data.clipboard.backend_scope);
+      }
     } catch (e) {
       setError(errorText(e));
     }
@@ -60,14 +87,21 @@ export function TranslateOverlay() {
 
   async function save(next: Backend[], withKey = false) {
     try {
-      const data = await request<{ backends: Backend[] }>("POST", "/api/translate/backends", {
-        backends: next.map((b) => ({
-          ...b,
-          ...(withKey && b.kind === "openai_compatible" && apiKey ? { api_key: apiKey } : {}),
-        })),
-      });
+      const data = await request<{ backends: Backend[]; clipboard?: ClipStatus }>(
+        "POST", "/api/translate/backends", {
+          backends: next.map((b) => ({
+            ...b,
+            ...(withKey && b.kind === "openai_compatible" && apiKey ? { api_key: apiKey } : {}),
+          })),
+        });
       setBackends(data.backends);
       if (withKey) setApiKey("");
+      // 后端组合变了：按钮状态对齐真实监听，旧确认条作废（要开就重新确认）
+      setPendingCloud(null);
+      if (data.clipboard) {
+        setClipboardOn(data.clipboard.running);
+        setClipScope(data.clipboard.backend_scope);
+      }
       setError("");
     } catch (e) {
       setError(errorText(e));
@@ -80,18 +114,43 @@ export function TranslateOverlay() {
       setCurrent(out);
       setError("");
     } catch (e) {
-      setError(errorText(e));
+      setError(clipboardError(e));
     }
   }
 
-  async function toggleClipboard() {
+  // 开剪贴板：链里有云后端时后端回 409 clipboard_cloud_confirm_required，
+  // 这时亮出确认条（列出会外发的后端），只有点「确认并开启」才带 confirm=true 重发。
+  // 不记住确认：每次从关到开都要重新确认。
+  async function startClipboard(confirm = false) {
     try {
-      const st = await request<{ running: boolean; detail: string }>(
-        "POST", `/api/translate/clipboard/${clipboardOn ? "stop" : "start"}`);
+      const st = await request<ClipStatus>(
+        "POST", "/api/translate/clipboard/start", confirm ? { confirm: true } : {});
       setClipboardOn(st.running);
-      if (!st.running && !clipboardOn) setError(st.detail);
+      setClipScope(st.backend_scope || "");
+      setPendingCloud(null);
+      setError("");
+      if (!st.running) setError(st.detail || "剪贴板监听没起来");
     } catch (e) {
-      setError(errorText(e));
+      if (e instanceof SidecarError && e.code === "clipboard_cloud_confirm_required") {
+        const kinds = e.details?.kinds;
+        setError("");
+        setPendingCloud(Array.isArray(kinds) ? kinds.map(String) : []);
+        return;
+      }
+      setError(clipboardError(e));
+    }
+  }
+
+  // 暂停 = stop：后端同时清掉去重记忆 _last 与还没翻的队列（在途的一条无法召回）。
+  async function stopClipboard() {
+    try {
+      const st = await request<ClipStatus>("POST", "/api/translate/clipboard/stop");
+      setClipboardOn(st.running);
+      setClipScope(st.backend_scope || "");
+      setPendingCloud(null);
+      setError("");
+    } catch (e) {
+      setError(clipboardError(e));
     }
   }
 
@@ -108,8 +167,16 @@ export function TranslateOverlay() {
       <header>
         <strong>内置翻译</strong>
         <span className="muted">不依赖 Luna</span>
-        <button type="button" onClick={() => setOpen(false)}>收起</button>
+        <button type="button" onClick={() => { setOpen(false); setPendingCloud(null); }}>
+          收起
+        </button>
       </header>
+      {clipboardOn && clipScope === "cloud" ? (
+        <div className="gga-translate-listening" role="status">
+          <span>云端剪贴板监听中：复制的内容会发往云端翻译</span>
+          <button type="button" onClick={() => void stopClipboard()}>暂停</button>
+        </div>
+      ) : null}
       {current ? (
         <div style={{ fontSize }}>
           <p className="gga-translate-src">{current.text}</p>
@@ -127,10 +194,28 @@ export function TranslateOverlay() {
         <input value={manual} onChange={(e) => setManual(e.target.value)}
           placeholder="手动输入原文" aria-label="手动输入原文" />
         <button type="button" onClick={() => void translateManual()}>翻译</button>
-        <button type="button" onClick={() => void toggleClipboard()}>
+        <button type="button" disabled={pendingCloud !== null}
+          onClick={() => void (clipboardOn ? stopClipboard() : startClipboard())}>
           剪贴板{clipboardOn ? "关" : "开"}
         </button>
       </div>
+      {pendingCloud ? (
+        <div className="gga-translate-confirm" role="alertdialog" aria-label="开启云端剪贴板翻译？">
+          <p>
+            <strong>开启云端剪贴板翻译？</strong>
+            开启后，你复制的文本会发送到当前配置的云端翻译服务
+            {pendingCloud.length
+              ? `（${pendingCloud.map((k) => KIND_LABEL[k] ?? k).join("、")}）` : ""}
+            ，这些文字会离开这台电脑。默认不发送，点「确认并开启」后才开始监听，
+            每次重新开启都需要再次确认。程序会自动跳过密码、验证码、密钥等常见敏感内容，
+            但无法保证 100% 识别；开启期间请勿复制私密内容。只想本地翻译可取消，改用本地 Ollama。
+          </p>
+          <div className="gga-translate-row">
+            <button type="button" autoFocus onClick={() => setPendingCloud(null)}>取消</button>
+            <button type="button" onClick={() => void startClipboard(true)}>确认并开启</button>
+          </div>
+        </div>
+      ) : null}
       <fieldset>
         <legend>翻译后端（按优先级降级）</legend>
         {backends.map((b) => (

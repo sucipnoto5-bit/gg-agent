@@ -9,6 +9,7 @@ from gg_agent.agent.tools import Workspace
 from gg_agent.core.crypto import FakeCrypto
 from gg_agent.server import make_server
 from tests.m3_translator.test_builtin_translate import MockLLM
+from tests.test_api_error_contract import assert_error
 
 
 def call(port, token, method, path, body=None):
@@ -38,7 +39,7 @@ def test_translate_endpoints(tmp_path):
         assert all(not b["enabled"] for b in data["backends"])
         # 没启用后端翻译 -> 409 人话，不假装
         code, err = call(port, token, "POST", "/api/translate", {"text": "こんにちは"})
-        assert code == 409 and err["error"]["code"] == "no_backend_enabled"
+        assert_error(code, err, "no_backend_enabled")
         # 配置 openai_compatible 指向 mock + 存 key
         code, data = call(
             port,

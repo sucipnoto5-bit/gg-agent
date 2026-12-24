@@ -95,6 +95,7 @@ from gg_agent.m3_translator.builtin import (
     OcrSource,
     TranslateError,
     TranslatorService,
+    backend_scope,
     chain_scope,
     default_configs,
 )
@@ -3671,6 +3672,13 @@ class SidecarApp:
                             (str(src).strip(), str(tgt).strip()),
                         )
             conn.commit()
+        # G5-b2：后端全关时自动停剪贴板监听，避免空转且每条复制静默失败。
+        if (
+            chain_scope(self._translate_configs()) == "none"
+            and self._clipboard is not None
+            and self._clipboard.status()["running"]
+        ):
+            self._clipboard.stop()
         return self.translate_backends()
 
     def _translate_service(self) -> TranslatorService:
@@ -3788,13 +3796,30 @@ class SidecarApp:
         # 必须用户显式确认过（confirm=true）才启动，不静默外发。
         configs = self._translate_configs()
         scope = chain_scope(configs)
+        if scope == "none":
+            # G5：默认全关时点了剪贴板开，以前监听照起、每条复制都静默失败。
+            # 这里明说并指路，不替用户启用任何后端。
+            raise ApiError(
+                409,
+                "clipboard_no_backend_enabled",
+                "还没启用任何翻译后端，剪贴板监听开了也翻不出来。"
+                "先在下面勾一个后端；只勾 Ollama（地址是 127.0.0.1 / localhost）时，"
+                "原文只在本机翻、不会外发。",
+                {"scope": "none"},
+            )
         if scope == "cloud" and not (body or {}).get("confirm"):
-            kinds = "、".join(c.kind for c in configs if c.enabled)
+            enabled = [c for c in configs if c.enabled]
+            kinds = "、".join(c.kind for c in enabled)
             raise ApiError(
                 409,
                 "clipboard_cloud_confirm_required",
                 f"剪贴板翻译会把复制的文本发到云端后端（{kinds}）。"
                 "确认要开启请带 confirm=true 重新请求；只用本地 Ollama 则不用确认。",
+                {
+                    "scope": "cloud",
+                    # 只列真正会外发的后端：混合链里的本机 Ollama 不进去
+                    "kinds": [c.kind for c in enabled if backend_scope(c) == "cloud"],
+                },
             )
         if self._clipboard is None:
             self._clipboard = ClipboardWatcher(
