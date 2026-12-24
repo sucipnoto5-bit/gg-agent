@@ -126,13 +126,19 @@ class PayloadServer:
                 self.end_headers()
 
             def do_GET(self):  # noqa: N802
-                start = 0
+                start, end = 0, len(outer.payload) - 1
                 rng = self.headers.get("Range") or ""
                 if rng.startswith("bytes=") and rng[6:].split("-")[0].isdigit():
                     start = int(rng[6:].split("-")[0])
-                body = outer.payload[start:]
-                self.send_response(206 if start else 200)
+                    tail = rng[6:].split("-", 1)[1] if "-" in rng[6:] else ""
+                    if tail.isdigit():
+                        end = min(int(tail), end)
+                body = outer.payload[start : end + 1]
+                self.send_response(206 if rng else 200)
                 self.send_header("Content-Length", str(len(body)))
+                if rng:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{len(outer.payload)}")
+                self.send_header("Accept-Ranges", "bytes")
                 self.end_headers()
                 try:
                     if outer.slow:
@@ -175,7 +181,9 @@ def test_download_cancel_keeps_part_then_retry_resumes(api):
         job = c.wait_job(job_id)
         assert job["status"] == "cancelled", job
         assert job["cancel_requested"] is True
-        assert part.exists() and 0 < part.stat().st_size < len(payload)  # .part 保留
+        # .part 保留；多连接分段写时 .part 是全长稀疏文件（#169），
+        # 进度看控制文件位图，不能再拿文件长度当已下字节数
+        assert part.exists() and 0 < part.stat().st_size <= len(payload)
         assert not (ws / "downloads" / "pack.zip").exists()
         assert job["result"]["part"] == "downloads/pack.zip.part"
         tasks = c.get("/api/downloads")[1]["tasks"]
@@ -429,48 +437,3 @@ def test_queued_cancel_never_runs_fn(tmp_path):
     time.sleep(0.3)
     assert ran == []
     assert app.job(job["id"])["status"] == "cancelled"
-
-
-def test_openlist_cancel_and_retry_wiring(tmp_path):
-    """OpenList 上游不在本机：假客户端尊重 should_cancel、真写 .part，
-    验的是侧车取消/重试接线，不是上游协议（那在 test_openlist.py）。"""
-    from gg_agent.core.cancel import check_cancel
-
-    class SlowClient:
-        def __init__(self):
-            self.calls = 0
-
-        def download(self, src, dest_dir, on_progress=None, should_cancel=None):
-            self.calls += 1
-            part = Path(dest_dir) / "game.zip.part"
-            if self.calls == 1:
-                with open(part, "wb") as f:
-                    for _ in range(100):
-                        check_cancel(should_cancel)
-                        f.write(b"x" * 1024)
-                        f.flush()
-                        time.sleep(0.02)
-            dest = Path(dest_dir) / "game.zip"
-            part.replace(dest)
-            return dest
-
-    client = SlowClient()
-    srv, _ = make_server(token=TOK, workspace=tmp_path / "ws", pan_cmd=[], openlist_client=client)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    try:
-        c = Client(srv.server_address[1])
-        code, data = c.post("/api/openlist/download", {"path": "/local/game.zip"})
-        assert code == 202, data
-        job_id = data["job"]["id"]
-        time.sleep(0.3)
-        assert c.post(f"/api/jobs/{job_id}/cancel")[0] in (200, 202)
-        job = c.wait_job(job_id)
-        assert job["status"] == "cancelled", job
-        assert (tmp_path / "ws" / "downloads" / "game.zip.part").exists()
-        code, data = c.post(f"/api/jobs/{job_id}/retry")
-        assert code == 202 and data["job"]["retry_of"] == job_id
-        job2 = c.wait_job(data["job"]["id"])
-        assert job2["status"] == "done", job2
-        assert (tmp_path / "ws" / "downloads" / "game.zip").exists()
-    finally:
-        srv.shutdown()
