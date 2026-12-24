@@ -1,4 +1,7 @@
-import type { Job, LaunchAttempt, LaunchAttemptResult, LaunchToolId } from "../types/api";
+import type {
+  Job, LaunchAttempt, LaunchAttemptResult, LaunchToolId, PatchAnnotation, PatchCompatibility,
+  VndbMatch, VndbRelease,
+} from "../types/api";
 import type { TaskState } from "../components";
 
 export const pages = ["Agent", "游戏库", "获取游戏", "解压", "翻译工坊", "存档", "存储与清理", "设置"] as const;
@@ -171,4 +174,101 @@ export function launchResultLine(tried: LaunchAttemptResult): string {
       return `${launchToolName(tried.tool)} 异常退出（退出码 ${tried.exit_code ?? "未知"}）`
         + (tried.classification ? `：${tried.classification.message} ${tried.classification.suggestion}` : "");
   }
+}
+
+// VNDB 匹配（issue #38）：五种状态各有下一步；限流/降级不冒充查无此作。
+export function vndbStatusLabel(status: VndbMatch["status"]): string {
+  return {
+    matched: "已匹配",
+    ambiguous: "有多个候选",
+    not_found: "未找到",
+    degraded: "VNDB 暂时查不了",
+    rate_limited: "VNDB 限流中",
+  }[status];
+}
+
+export function vndbStatusLine(match: VndbMatch): string {
+  if (match.status === "matched") {
+    if (!match.vn) return "VNDB 返回了已匹配状态，但没有条目信息。";
+    const alt = match.vn.alttitle && match.vn.alttitle !== match.vn.title ? ` / ${match.vn.alttitle}` : "";
+    return `已匹配 VNDB 条目「${match.vn.title}${alt}」（标题匹配度 ${Math.round(match.vn.confidence * 100)}%）`;
+  }
+  if (match.status === "ambiguous") {
+    return `有 ${match.candidates.length} 个标题接近的候选，没有自动绑定；核对 VNDB 页面后把资料标题改成准确标题再匹配。`;
+  }
+  if (match.status === "not_found") {
+    return "VNDB 没找到标题足够接近的条目；可以把资料标题改成官方标题再试。";
+  }
+  if (match.status === "rate_limited") {
+    const wait = match.retry_after ? `约 ${Math.ceil(match.retry_after)} 秒后` : "稍后";
+    return `VNDB 查询被限流，${wait}再试${match.detail ? `（${match.detail}）` : ""}。`;
+  }
+  return `VNDB 暂时查不了：${match.detail || "网络或服务异常"}。稍后重试；这不代表游戏不存在。`;
+}
+
+// 缓存/过期缓存必须说清，别让过期数据冒充实时结果。
+export function vndbSourceNote(source: string): string {
+  if (source === "live") return "来源：VNDB 实时查询";
+  if (source === "cache") return "来源：VNDB 本地缓存";
+  if (source === "stale") return "来源：VNDB 过期缓存（暂时连不上 VNDB，数据可能不是最新）";
+  return "";
+}
+
+export function vndbCandidateLine(candidate: { title: string; alttitle: string; confidence: number }): string {
+  const alt = candidate.alttitle && candidate.alttitle !== candidate.title ? ` / ${candidate.alttitle}` : "";
+  return `${candidate.title}${alt}（匹配度 ${Math.round(candidate.confidence * 100)}%）`;
+}
+
+export function vndbLanguageName(code: string): string {
+  const names: Record<string, string> = {
+    ja: "日语", en: "英语", zh: "中文", "zh-Hans": "简体中文", "zh-Hant": "繁体中文", ko: "韩语",
+    ru: "俄语", es: "西班牙语", fr: "法语", de: "德语", it: "意大利语", vi: "越南语",
+    "pt-br": "葡语（巴西）", pl: "波兰语", tr: "土耳其语",
+  };
+  return names[code] ?? code;
+}
+
+// VNDB 平台码 → 人话；认不出的原样显示，不猜。
+export function vndbPlatformName(code: string): string {
+  const names: Record<string, string> = {
+    win: "Windows", ps2: "PS2", ps3: "PS3", ps4: "PS4", psp: "PSP", psv: "PS Vita",
+    swi: "Switch", and: "Android", ios: "iOS", mob: "手机", vnd: "网页", xb3: "Xbox 360",
+  };
+  return names[code] ?? code;
+}
+
+// 发行版形态是本地推断的，必须标「本地推断」；patch/official 未知就不说。
+export function vndbReleaseLine(release: VndbRelease): string {
+  const parts = [release.title || release.alttitle || release.id];
+  if (release.alttitle && release.alttitle !== release.title) parts.push(release.alttitle);
+  parts.push(release.edition_source === "inferred"
+    ? `${release.edition_label}（本地推断）` : release.edition_label);
+  if (release.released) parts.push(release.released);
+  if (release.platforms.length) parts.push(release.platforms.map(vndbPlatformName).join("/"));
+  if (release.languages.length) parts.push(`语言：${release.languages.map(vndbLanguageName).join("/")}`);
+  if (release.mtl_languages.length) {
+    parts.push(`其中机翻：${release.mtl_languages.map(vndbLanguageName).join("/")}`);
+  }
+  if (release.patch === true) parts.push("有补丁");
+  else if (release.patch === false) parts.push("无补丁");
+  if (release.official === true) parts.push("官方");
+  else if (release.official === false) parts.push("非官方");
+  return parts.join(" · ");
+}
+
+export function patchSourceLabel(source: PatchAnnotation["source"]): string {
+  return { declared: "文案/站点声明", inferred: "规则推断", manual: "人工标注", unknown: "未标注" }[source];
+}
+
+// 标注行：类型带来源与置信度，未知不冒充人工；AI 相关明标。
+export function patchAnnotationLine(annotation: PatchAnnotation): string {
+  const editions = annotation.edition_labels.length ? annotation.edition_labels.join("、") : "未标注";
+  return `补丁类型：${annotation.patch_type_label}${annotation.is_ai ? "（AI 相关）" : ""}`
+    + ` · 适用发行版：${editions}`
+    + ` · 标注来源：${patchSourceLabel(annotation.source)}（置信度 ${Math.round(annotation.confidence * 100)}%）`;
+}
+
+// 兼容结论：ok 只说未发现冲突，不替用户保证装了就有用。
+export function patchCompatHeadline(compat: PatchCompatibility): string {
+  return compat.ok ? "版本与发行版未发现冲突。" : "不兼容，装上去大概率没用。";
 }
