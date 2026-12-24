@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
-  availableKernels, clipboardConfirmLine, clipboardErrorText, clipboardScopeLabel, combineJobs,
-  connectionGuide, glossaryLines, glossaryParse, historyNote, isUserArea, kernelConnectionLabel,
-  kernelSetupSteps, launchAttemptLine, launchResultLine, launchToolName, lunaHookLabel,
-  lunaStatusLine,
+  agentToolName, agentToolStatusLabel, agentUsageLine, applyAgentUpdate, availableKernels,
+  clipboardConfirmLine, clipboardErrorText, clipboardScopeLabel, combineJobs,
+  connectionGuide, emptyAgentStream, glossaryLines, glossaryParse, historyNote, isUserArea,
+  kernelConnectionLabel, kernelSetupSteps, launchAttemptLine, launchResultLine, launchToolName,
+  lunaHookLabel, lunaStatusLine,
   patchAnnotationLine, patchCompatHeadline, patchSourceLabel, taskActions, taskDetail, taskDisplay,
   taskFilterMatches, taskFilters, taskKindLabel, topDirs, translateBackendName,
   translateErrorGuidance, vndbCandidateLine, vndbLanguageName,
@@ -366,5 +367,38 @@ describe("Agent 内核状态（#141）", () => {
     expect(steps[2].line).toContain("npm install -g");
     expect(kernelSetupSteps(none).every(s => s.line.includes("装"))).toBe(true);
     expect(kernelSetupSteps(null)).toEqual([]);
+  });
+});
+
+describe("Agent 流事件显示（思考/工具调用/用量）", () => {
+  it("累积思考、工具状态、用量与正文；未知更新不打断", () => {
+    let s = emptyAgentStream();
+    s = applyAgentUpdate(s, { sessionUpdate: "agent_thought_chunk", content: { text: "先查" } });
+    s = applyAgentUpdate(s, { sessionUpdate: "agent_thought_chunk", content: { text: "游戏库" } });
+    s = applyAgentUpdate(s, {
+      sessionUpdate: "tool_call", toolCallId: "c1",
+      title: "mcp__gg-agent__library_games", status: "in_progress",
+    });
+    s = applyAgentUpdate(s, { sessionUpdate: "usage_update", used: 9659, size: 1048576 });
+    s = applyAgentUpdate(s, { sessionUpdate: "something_new", x: 1 });
+    expect(s.thought).toBe("先查游戏库");
+    expect(s.tools).toEqual([{ id: "c1", title: "mcp__gg-agent__library_games", status: "in_progress" }]);
+    expect(s.usage).toEqual({ used: 9659, size: 1048576 });
+    s = applyAgentUpdate(s, { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed" });
+    s = applyAgentUpdate(s, { sessionUpdate: "tool_call_update", toolCallId: "missing", status: "failed" });
+    s = applyAgentUpdate(s, { sessionUpdate: "agent_message_chunk", content: { text: "正常" } });
+    expect(s.tools).toEqual([{ id: "c1", title: "mcp__gg-agent__library_games", status: "completed" }]);
+    expect(s.text).toBe("正常");
+  });
+  it("工具名去掉 mcp 前缀、状态与用量转人话", () => {
+    expect(agentToolName("mcp__gg-agent__library_games")).toBe("gg-agent · library_games");
+    expect(agentToolName("mcp__plain")).toBe("plain");
+    expect(agentToolName("")).toBe("工具");
+    expect(agentToolStatusLabel("in_progress")).toBe("进行中");
+    expect(agentToolStatusLabel("completed")).toBe("已完成");
+    expect(agentToolStatusLabel("failed")).toBe("失败");
+    expect(agentToolStatusLabel("weird")).toBe("weird");
+    expect(agentUsageLine({ used: 9659, size: 1048576 })).toBe("上下文用量 9.7K / 1.0M");
+    expect(agentUsageLine(null)).toBe("");
   });
 });
