@@ -133,6 +133,13 @@ fn sidecar_command() -> Command {
     if std::env::var_os("GG_AGENT_WORKSPACE").is_none() {
         if let Some(ws) = last_workspace() {
             cmd.env("GG_AGENT_WORKSPACE", ws);
+        } else if let Ok(exe) = std::env::current_exe() {
+            // 默认工作区随应用装：主程序同目录下的 workspace/。应用装在哪个
+            // 盘，下载/解压/游戏库就落哪个盘，不默认塞 C 盘用户目录（Sato：
+            // 用户想改位置可在设置里换，路径壳这边自动创建）。
+            let ws = exe.parent().unwrap_or(&exe).join("workspace");
+            let _ = std::fs::create_dir_all(&ws);
+            cmd.env("GG_AGENT_WORKSPACE", ws);
         }
     }
     cmd.env("GG_AGENT_EMIT_TOKEN", "1")
