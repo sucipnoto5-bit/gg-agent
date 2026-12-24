@@ -142,10 +142,10 @@ class PayloadServer:
                 self.end_headers()
                 try:
                     if outer.slow:
-                        for i in range(0, len(body), 32768):
-                            self.wfile.write(body[i : i + 32768])
+                        for i in range(0, len(body), 8192):
+                            self.wfile.write(body[i : i + 8192])
                             self.wfile.flush()
-                            time.sleep(0.1)
+                            time.sleep(0.05)
                     else:
                         self.wfile.write(body)
                 except (BrokenPipeError, ConnectionError):
@@ -161,7 +161,7 @@ class PayloadServer:
 
 def test_download_cancel_keeps_part_then_retry_resumes(api):
     c, ws, _ = api
-    payload = bytes(range(256)) * 8192  # 2MB
+    payload = bytes(range(256)) * 32768  # 8MB：多连接提速后也要留取消窗口
     server = PayloadServer(payload)
     events, stop = subscribe(c)
     try:
