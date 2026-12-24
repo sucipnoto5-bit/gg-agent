@@ -46,3 +46,28 @@ def test_watcher_stable_files(tmp_path):
     assert w.poll(now=200.0) == []  # 不重复入队
     r = download_with_fallbacks("没有链接", tmp_path, watcher=w)
     assert r["route"] == "watch"
+
+
+def test_encode_non_ascii_url_keeps_ascii_structure():
+    from gg_agent.m1_downloader.fallback import encode_non_ascii_url
+
+    ascii_url = "http://127.0.0.1:5966/d/g.zip?a=1&b=%E5"
+    assert encode_non_ascii_url(ascii_url) == ascii_url
+    encoded = encode_non_ascii_url("http://127.0.0.1:5966/raw/说明.txt?a=1&b=%E5")
+    assert encoded.endswith("/%E8%AF%B4%E6%98%8E.txt?a=1&b=%E5")
+
+
+def test_direct_download_and_health_with_raw_cn_url(tmp_path):
+    """真实中转可能返回未编码的中文直链：下载与探活都不能崩（#37 联调实录）。"""
+    src = tmp_path / "srv"
+    src.mkdir()
+    payload = b"raw url with cn name"
+    (src / "说明.txt").write_bytes(payload)
+    srv, port = _serve(src)
+    try:
+        raw = f"http://127.0.0.1:{port}/说明.txt"
+        assert health_check(raw)["ok"]
+        out = direct_download(raw, tmp_path / "dl" / "说明.txt")
+        assert out.read_bytes() == payload
+    finally:
+        srv.shutdown()
