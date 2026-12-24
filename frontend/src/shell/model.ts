@@ -1,4 +1,4 @@
-import type { Job } from "../types/api";
+import type { Job, LaunchAttempt, LaunchAttemptResult, LaunchToolId } from "../types/api";
 import type { TaskState } from "../components";
 
 export const pages = ["Agent", "游戏库", "获取游戏", "解压", "翻译工坊", "存档", "存储与清理", "设置"] as const;
@@ -147,4 +147,28 @@ export function historyNote(total: number | undefined, shown: number): string {
   const count = Math.max(total ?? 0, shown);
   return count > shown ? `共 ${count} 条任务记录，当前显示最近 ${shown} 条。`
     : `共 ${count} 条任务记录，重启本地服务后仍会保留。`;
+}
+
+// 一键启动（issue #35 二期）：工具 id 的人话名，计划环与结果环共用。
+export function launchToolName(tool: LaunchToolId): string {
+  return { le: "Locale Emulator", lr: "Locale Remulator", ntleas: "Ntleas", direct: "直接启动" }[tool];
+}
+
+// 计划里一环怎么说：可尝试 / 跳过原因（后端 message 已是人话，直接用）。
+export function launchAttemptLine(attempt: LaunchAttempt): string {
+  const profile = attempt.profile?.name ? `（配置：${attempt.profile.name}）` : "";
+  return `${launchToolName(attempt.tool)} · ${attempt.status === "ready" ? "可尝试" : "跳过"} · ${attempt.message}${profile}`;
+}
+
+// 执行结果里一环怎么说：launched_* 是事实陈述，failed 给退出码与分类建议。
+export function launchResultLine(tried: LaunchAttemptResult): string {
+  switch (tried.status) {
+    case "launched_admin": return `${launchToolName(tried.tool)} 已按管理员启动`;
+    case "launched_running": return `${launchToolName(tried.tool)} 运行中（进程 ${tried.pid ?? "?"}）`;
+    case "launched_exited_zero": return `${launchToolName(tried.tool)} 工具正常退出（游戏可能已关）`;
+    case "spawn_failed": return `${launchToolName(tried.tool)} 进程没拉起来`;
+    default:
+      return `${launchToolName(tried.tool)} 异常退出（退出码 ${tried.exit_code ?? "未知"}）`
+        + (tried.classification ? `：${tried.classification.message} ${tried.classification.suggestion}` : "");
+  }
 }

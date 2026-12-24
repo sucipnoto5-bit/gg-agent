@@ -443,6 +443,153 @@ export interface VaultState {
 }
 
 export type Severity = "ok" | "info" | "warning" | "error";
+
+/** 一键启动（issue #35 二期）：转区启动 LE/LR/Ntleas 降级链。 */
+export type LaunchToolId = "le" | "lr" | "ntleas" | "direct";
+export type LaunchMode = "auto" | "direct" | "locale";
+export type LaunchVariant = "raw" | "patched_cht" | "patched_chs" | "patched" | "unknown";
+export type LaunchRegion = "ja-JP" | "zh-TW" | "zh-CN" | "ko-KR";
+
+export interface LaunchAttempt {
+  tool: LaunchToolId;
+  status: "ready" | "skipped";
+  reason_code: string;
+  message: string;
+  command: string[] | null;
+  profile: {
+    guid: string;
+    name: string;
+    location: string;
+    timezone: string;
+    parameter: string;
+    run_as_admin: boolean;
+    codepage: string;
+    lcid: string;
+  } | null;
+  warnings: string[];
+}
+
+export interface LaunchProfile {
+  game_key?: string;
+  mode: LaunchMode | null;
+  variant: LaunchVariant | null;
+  region: LaunchRegion | null;
+  timezone: string | null;
+  tool: Exclude<LaunchToolId, "direct"> | null;
+  profile_guid: string | null;
+  args: string[] | null;
+  run_as_admin: boolean | null;
+  exe: string | null;
+  last_tool: string | null;
+  last_outcome: "success" | "failure" | null;
+  updated_at: string | null;
+}
+
+export type LaunchProfileFields = Partial<
+  Pick<
+    LaunchProfile,
+    "mode" | "variant" | "region" | "timezone" | "tool" | "profile_guid" | "args" | "run_as_admin" | "exe"
+  >
+>;
+
+export interface LaunchPlanRequest {
+  game: string;
+  exe?: string;
+  variant?: LaunchVariant;
+  args?: string[];
+  exclude_tools?: string[];
+  tool?: LaunchToolId;
+  run_as_admin?: boolean;
+  mode?: LaunchMode;
+  region?: LaunchRegion;
+  timezone?: string;
+  profile_guid?: string;
+}
+
+export interface LaunchPrelaunchSummary {
+  overall: Severity;
+  blockers: string[];
+  warnings: string[];
+}
+
+export interface LaunchPlan {
+  mode: LaunchMode;
+  mode_reason: string;
+  variant: LaunchVariant;
+  region: LaunchRegion;
+  region_label: string;
+  timezone: string;
+  bits: number | null;
+  exe: string;
+  args: string[];
+  run_as_admin: boolean;
+  attempts: LaunchAttempt[];
+  selected_tool: LaunchToolId | null;
+  command: string[] | null;
+  warnings: string[];
+  system_locale_hint: string | null;
+  garbled_hints: string[];
+  game: string;
+  main_exe: string;
+  mixed_chain: boolean;
+  saved_profile: LaunchProfile | null;
+  prelaunch: LaunchPrelaunchSummary;
+}
+
+export interface LaunchAttemptResult {
+  tool: LaunchToolId;
+  status: "launched_admin" | "launched_running" | "launched_exited_zero" | "spawn_failed" | "failed";
+  exit_code: number | null;
+  pid: number | null;
+  classification?: LaunchFailureClassification;
+}
+
+export interface LaunchExecutionResult {
+  launched: boolean;
+  tool: LaunchToolId | null;
+  pid: number | null;
+  command: string[] | null;
+  tried: LaunchAttemptResult[];
+}
+
+export type LaunchResult = LaunchPlan & { result: LaunchExecutionResult };
+
+export interface LaunchProfileResponse {
+  game: string;
+  profile: LaunchProfile | null;
+}
+
+export type LaunchFailureKind =
+  | "profile_parse_error"
+  | "runtime_missing"
+  | "timezone_invalid"
+  | "antivirus_blocked"
+  | "bits_mismatch"
+  | "permission_denied"
+  | "unknown";
+
+export interface LaunchFailureClassification {
+  kind: LaunchFailureKind;
+  message: string;
+  suggestion: string;
+}
+
+export type LaunchFeedbackRequest = {
+  game: string;
+  outcome: "success" | "failure";
+  tool?: LaunchToolId | null;
+  error_text?: string;
+  exit_code?: number | null;
+};
+
+export type LaunchFeedbackResponse = {
+  game: string;
+  profile: LaunchProfile | null;
+  outcome: "success" | "failure";
+  classification?: LaunchFailureClassification;
+  next_plan?: LaunchPlan;
+};
+
 /** 启动前体检，只读。`verified=false` 的条目这台机器上查不了，只能提示。 */
 export interface PrelaunchReport {
   game: string;
@@ -594,6 +741,11 @@ export interface ApiEndpoints {
   junk: Endpoint<void, { junk: JunkCandidate[] }>;
   deploy: Endpoint<{ extracted: string; game_name: string }, DeployResult>;
   prelaunch: Endpoint<{ game: string; target_path?: string }, PrelaunchReport>;
+  launchPlan: Endpoint<LaunchPlanRequest, LaunchPlan>;
+  launch: Endpoint<LaunchPlanRequest & { wait_seconds?: number }, LaunchResult>;
+  launchProfileGet: Endpoint<{ game: string }, LaunchProfileResponse>;
+  launchProfileSave: Endpoint<LaunchPlanRequest, LaunchProfileResponse>;
+  launchFeedback: Endpoint<LaunchFeedbackRequest, LaunchFeedbackResponse>;
   extractPlan: Endpoint<ArchiveInput, ExtractPlan>;
   extractJob: Endpoint<ArchiveInput & { deploy_as?: string }, { job: ExtractJob }>;
   repairVolumes: Endpoint<

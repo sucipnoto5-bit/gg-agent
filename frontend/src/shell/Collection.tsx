@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
-import { ArrowRight, BookOpen, FolderSearch, LayoutGrid, List, Plus, ScanLine, Sparkles, Stethoscope } from "lucide-react";
-import { api, formatBytes } from "../api";
+import { ArrowRight, BookOpen, FolderSearch, LayoutGrid, List, Play, Plus, ScanLine, Sparkles, Stethoscope } from "lucide-react";
+import { api, errorText, formatBytes } from "../api";
 import { FriendlyEmptyState, FourStepWriteTracker, GameCoverCard, PrelaunchReportView, Skeleton } from "../components";
-import type { Game, GameMetaResult, PrelaunchReport } from "../types/api";
-import type { Page } from "./model";
+import type {
+  Game, GameMetaResult, LaunchPlan, LaunchResult, PrelaunchReport,
+} from "../types/api";
+import { launchResultLine, launchToolName, type Page } from "./model";
 
 export function Collection({ games, loading, error, grid, setGrid, changePage, add, scan, privacy,
   setTone, setSelectionTone, showGame }: {
@@ -145,6 +147,32 @@ export function GameDetails({ game, onManage, onUpdated }: {
     catch { setFailure("体检没有跑完，请确认游戏目录还在本机后重试。"); }
     finally { setChecking(false); }
   }
+  // 一键启动（issue #35 二期）：先拼计划给用户看降级链，确认后才真启动。
+  // 非破坏性操作，不用 SafetyConfirmModal，但要说清"会尝试什么、不会改什么"。
+  const [plan, setPlan] = useState<LaunchPlan | null>(null);
+  const [launchResult, setLaunchResult] = useState<LaunchResult | null>(null);
+  const [launching, setLaunching] = useState(false);
+  const [launchError, setLaunchError] = useState("");
+  async function prepareLaunch() {
+    setLaunching(true);
+    setLaunchError("");
+    setLaunchResult(null);
+    try { setPlan(await api.launchPlan({ game: game.path })); }
+    catch { setLaunchError("启动计划没有生成，请确认游戏目录还在本机后重试。"); }
+    finally { setLaunching(false); }
+  }
+  async function confirmLaunch() {
+    setLaunching(true);
+    setLaunchError("");
+    try { setLaunchResult(await api.launch({ game: game.path })); }
+    catch (e) { setLaunchError(errorText(e)); }
+    finally { setLaunching(false); }
+  }
+  const launchState = launchResult
+    ? (launchResult.result.launched ? "launched" : "failed")
+    : plan
+      ? (plan.selected_tool ? "ready" : "needs_setup")
+      : "idle";
   return <section className="detail-body">
     <h2>{game.title ?? game.name}</h2>
     <dl><dt>本机状态</dt><dd>{game.exists ? "已安装" : "目录缺失"}</dd>
@@ -158,12 +186,52 @@ export function GameDetails({ game, onManage, onUpdated }: {
       {game.memo && <><dt>备注</dt><dd>{game.memo}</dd></>}
       {engine && <><dt>游戏引擎</dt><dd role="status">{engine}</dd></>}
     </dl>
-    <div className="choices"><button className="primary" disabled={!game.exists} onClick={detect}><Sparkles size={16} />检测引擎</button>
+    <div className="choices"><button className="primary" disabled={!game.exists || launching} onClick={prepareLaunch}>
+      <Play size={16} />{launching ? "处理中…" : "启动游戏"}</button>
+      <button className="primary" disabled={!game.exists} onClick={detect}><Sparkles size={16} />检测引擎</button>
       <button disabled={!game.exists || checking} onClick={check}><Stethoscope size={16} />{checking ? "体检中…" : "启动前体检"}</button>
       <button onClick={() => { setSaved(false); setSaveError(""); resetForm(); setEditing(v => !v); }}>
         {editing ? "收起资料编辑" : "编辑资料"}
       </button>
       <button onClick={onManage}>管理存储</button></div>
+    {plan && <div className="launch-panel">
+      <h3>启动计划</h3>
+      <p>{plan.mode === "direct" ? "直接启动，不转区。" :
+        `转区模式 · ${plan.region_label} · ${plan.timezone}${plan.run_as_admin ? " · 需要管理员权限" : ""}`}
+        {plan.mode_reason && <span className="muted">（{plan.mode_reason}）</span>}</p>
+      {plan.prelaunch.blockers.length > 0 && <p role="alert">
+        体检有硬伤（{plan.prelaunch.blockers.length} 项），建议先看下方体检报告再启动。</p>}
+      <ul className="launch-attempts">
+        {plan.attempts.map(a => <li key={a.tool}>
+          <strong>{launchToolName(a.tool)}</strong>
+          {" "}{a.status === "ready" ? "可尝试" : "跳过"} · {a.message}
+          {a.profile && <span className="muted">（配置：{a.profile.name}）</span>}
+          {a.warnings.map(w => <p key={w} className="muted">{w}</p>)}
+        </li>)}
+      </ul>
+      {plan.system_locale_hint && <p className="muted">{plan.system_locale_hint}</p>}
+      {plan.warnings.map(w => <p key={w} className="muted">{w}</p>)}
+      <p className="muted">只尝试启动；等待几秒失败会自动降级下一环。不会修改系统区域设置。</p>
+      {launchState === "ready" && <div className="choices">
+        <button className="primary" disabled={launching} onClick={() => void confirmLaunch()}>
+          {launching ? "启动中…" : "确认启动"}</button>
+        <button disabled={launching} onClick={() => setPlan(null)}>取消</button>
+      </div>}
+    </div>}
+    {launchState === "needs_setup" && <p role="status">
+      转区工具这一链都用不了。装 Locale Emulator / LR / Ntleas 任一后再试，或按上方提示改系统区域。</p>}
+    {launchState === "launched" && launchResult && <p className="ok" role="status">
+      已提交启动（{launchToolName(launchResult.result.tool ?? "direct")}
+      {launchResult.result.pid ? ` · 进程 ${launchResult.result.pid}` : ""}）。游戏窗口没出来的话，看下面的失败环节。</p>}
+    {launchState === "failed" && launchResult && <div role="alert">
+      <p>没有启动成功。逐环结果：</p>
+      <ul className="launch-attempts">{launchResult.result.tried.map((t, i) => <li key={i}>
+        {launchResultLine(t)}
+      </li>)}</ul>
+      <button disabled={launching} onClick={() => { setLaunchResult(null); void prepareLaunch(); }}>
+        重新生成计划</button>
+    </div>}
+    {launchError && <p role="alert">{launchError}</p>}
     {editing && <div className="meta-edit">
       <label>标题<input value={title} onChange={e => setTitle(e.target.value)} placeholder={game.name} /></label>
       <label>厂商<input value={maker} onChange={e => setMaker(e.target.value)} /></label>
@@ -179,7 +247,7 @@ export function GameDetails({ game, onManage, onUpdated }: {
     {saved && <p className="ok" role="status">资料已保存。</p>}
     {failure && <p role="alert">{failure}</p>}
     {report && <PrelaunchReportView report={report} />}
-    <p className="muted">启动游戏与打开目录尚未接入。</p>
+    <p className="muted">打开游戏目录尚未接入。</p>
   </section>;
 }
 

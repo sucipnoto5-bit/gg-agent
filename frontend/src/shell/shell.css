@@ -106,6 +106,10 @@ button.frost:hover:not(:disabled) { background: #213352; }
 .standalone { grid-area: 1 / 1 / -1 / -1; overflow: auto; padding: 24px; background: var(--glass-bg); }
 .standalone header { justify-content: flex-start; gap: 10px; }
 .detail-body dl { display: grid; grid-template-columns: 84px 1fr; gap: 16px; margin: 30px 0; }
+.launch-panel { margin: 12px 0; padding: 12px; background: var(--text-backdrop); border-radius: var(--radius-control); overflow-wrap: anywhere; }
+.launch-panel h3 { margin: 0 0 6px; font-size: var(--type-heading); }
+.launch-attempts { list-style: none; padding: 0; margin: 8px 0; }
+.launch-attempts li { padding: 6px 0; border-bottom: 1px solid var(--edge); overflow-wrap: anywhere; }
 .meta-edit { display: grid; gap: 8px; margin: 12px 0; }
 .meta-edit label { display: grid; gap: 4px; }
 .meta-edit textarea { min-height: 60px; resize: vertical; }

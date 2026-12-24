@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  combineJobs, historyNote, isUserArea, taskActions, taskDetail, taskDisplay, taskFilterMatches, taskFilters,
-  taskKindLabel, topDirs,
+  combineJobs, historyNote, isUserArea, launchAttemptLine, launchResultLine, launchToolName,
+  taskActions, taskDetail, taskDisplay, taskFilterMatches, taskFilters, taskKindLabel, topDirs,
 } from "../src/shell/model";
 import type { Job } from "../src/types/api";
 
@@ -82,6 +82,34 @@ describe("任务中心", () => {
     expect(historyNote(250, 100)).toBe("共 250 条任务记录，当前显示最近 100 条。");
     expect(historyNote(3, 5)).toBe("共 5 条任务记录，重启本地服务后仍会保留。");
     expect(historyNote(undefined, 2)).toBe("共 2 条任务记录，重启本地服务后仍会保留。");
+  });
+  it("一键启动文案：计划环区分可尝试与跳过原因，结果环按状态说人话", () => {
+    expect(launchToolName("direct")).toBe("直接启动");
+    expect(launchToolName("lr")).toBe("Locale Remulator");
+    const ready = {
+      tool: "lr", status: "ready", reason_code: "ok", message: "已找到 LR",
+      command: ["LRProc.exe"], profile: { name: "日本語" }, warnings: [],
+    };
+    expect(launchAttemptLine(ready as never)).toContain("可尝试 · 已找到 LR");
+    expect(launchAttemptLine(ready as never)).toContain("配置：日本語");
+    const skipped = {
+      tool: "le", status: "skipped", reason_code: "not_installed",
+      message: "没检测到 Locale Emulator。装一下再试", command: null, profile: null, warnings: [],
+    };
+    expect(launchAttemptLine(skipped as never)).toContain("跳过 · 没检测到");
+    expect(launchResultLine({ tool: "lr", status: "launched_running", exit_code: null, pid: 4321 }))
+      .toBe("Locale Remulator 运行中（进程 4321）");
+    expect(launchResultLine({ tool: "direct", status: "launched_admin", exit_code: null, pid: null }))
+      .toBe("直接启动 已按管理员启动");
+    expect(launchResultLine({ tool: "le", status: "spawn_failed", exit_code: null, pid: null }))
+      .toBe("Locale Emulator 进程没拉起来");
+    const failed = launchResultLine({
+      tool: "ntleas", status: "failed", exit_code: 2, pid: 99,
+      classification: { kind: "bits_mismatch", message: "位数不匹配", suggestion: "换对应位数的工具" },
+    });
+    expect(failed).toContain("异常退出（退出码 2）");
+    expect(failed).toContain("位数不匹配");
+    expect(failed).toContain("换对应位数的工具");
   });
   it("断线后迟到的旧快照不覆盖较新的任务结果", () => {
     const done = { ...example, status: "done", updated_at: 2 } as const;

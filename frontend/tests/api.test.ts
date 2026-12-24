@@ -86,6 +86,32 @@ describe("侧车契约", () => {
     ]);
   });
 
+  it("一键启动：plan 只拼链不执行，launch 真启动，profile 走 GET/POST，feedback 回报", async () => {
+    const fetchMock = vi.fn(async (_path: string, _init: RequestInit) => Response.json({}));
+    vi.stubGlobal("fetch", fetchMock);
+    const req = { game: "games/海风来信", mode: "locale" as const, region: "ja-JP" as const };
+    await api.launchPlan(req);
+    await api.launch({ ...req, wait_seconds: 3 });
+    await api.launchProfileGet("games/海风来信");
+    await api.launchProfileSave({ game: "games/海风来信", tool: "le", run_as_admin: false });
+    await api.launchFeedback({ game: "games/海风来信", outcome: "failure", tool: "le", exit_code: 1 });
+
+    const calls = fetchMock.mock.calls as unknown as [string, RequestInit][];
+    expect(calls.map(([url, init]) => [init.method, url])).toEqual([
+      ["POST", "/api/library/launch/plan"],
+      ["POST", "/api/library/launch"],
+      ["GET", "/api/library/launch/profile?game=games%2F%E6%B5%B7%E9%A3%8E%E6%9D%A5%E4%BF%A1"],
+      ["POST", "/api/library/launch/profile"],
+      ["POST", "/api/library/launch/feedback"],
+    ]);
+    expect(JSON.parse(calls[0][1].body as string)).toEqual(req);
+    expect(JSON.parse(calls[1][1].body as string)).toEqual({ ...req, wait_seconds: 3 });
+    expect(calls[2][1]).not.toHaveProperty("body");
+    expect(JSON.parse(calls[4][1].body as string)).toEqual({
+      game: "games/海风来信", outcome: "failure", tool: "le", exit_code: 1,
+    });
+  });
+
   it("任务历史按条件查询；取消和重试只认路径里的任务 id，补的密码只进重试请求体", async () => {
     const fetchMock = vi.fn(async (_path: string, _init: RequestInit) => Response.json({ job: {} }));
     vi.stubGlobal("fetch", fetchMock);

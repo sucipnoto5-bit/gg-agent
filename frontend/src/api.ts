@@ -117,6 +117,19 @@ export const api = {
     post<"deploy">("/api/library/deploy", { extracted, game_name }),
   prelaunch: (game: string, target_path?: string) =>
     post<"prelaunch">("/api/library/prelaunch", target_path ? { game, target_path } : { game }),
+  // 一键启动（issue #35 二期）：plan 只拼降级链不执行；launch 真启动。
+  // profile 是每游戏记忆（区域/时区/工具/参数），feedback 回报结果换
+  // 人话分类和下一环计划。启动设置只走这些类型化方法，不拼 URL。
+  launchPlan: (req: ApiRequest<"launchPlan">) =>
+    post<"launchPlan">("/api/library/launch/plan", req),
+  launch: (req: ApiRequest<"launch">) => post<"launch">("/api/library/launch", req),
+  launchProfileGet: (game: string) =>
+    request<ApiResponse<"launchProfileGet">>(
+      "GET", `/api/library/launch/profile?game=${encodeURIComponent(game)}`),
+  launchProfileSave: (req: ApiRequest<"launchProfileSave">) =>
+    post<"launchProfileSave">("/api/library/launch/profile", req),
+  launchFeedback: (req: ApiRequest<"launchFeedback">) =>
+    post<"launchFeedback">("/api/library/launch/feedback", req),
   extractPlan: (archive: string, password?: string) =>
     post<"extractPlan">("/api/extract/plan", { archive, password }),
   extractJob: (archive: string, password?: string, deploy_as?: string) =>

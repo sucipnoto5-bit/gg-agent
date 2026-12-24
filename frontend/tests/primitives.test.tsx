@@ -175,4 +175,15 @@ describe("任务中心抽屉", () => {
     expect(html).toContain("编辑资料");
     expect(html).not.toContain("保存资料");
   });
+  it("一键启动：默认只有入口，不直接亮确认按钮", () => {
+    const game = {
+      name: "demo", path: "games/demo", title: null, maker: null, release_date: null, tags: [], memo: null,
+      exists: true, size_bytes: 1, version: null, save_path: null,
+      cover: { source: "placeholder", path: null, data_url: null, format: null, width: null, height: null, aspect_ratio: null, size_bytes: null },
+    } as unknown as Game;
+    const html = render(<GameDetails game={game} onManage={vi.fn()} />);
+    expect(html).toContain("启动游戏");
+    expect(html).not.toContain("确认启动");
+    expect(html).not.toContain("启动计划");
+  });
 });
