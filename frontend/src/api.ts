@@ -181,6 +181,11 @@ export const api = {
   parseShare: (text: string, game_version?: string) =>
     post<"parseShare">("/api/translate/parse-share", { text, game_version }),
   engine: (game: string) => post<"engine">("/api/translate/engine", { game }),
+  // VNDB 匹配与补丁兼容检查（issue #38）：都只读查询，不写游戏目录。
+  // 匹配失败以 status=degraded/rate_limited/not_found 回来，不是 HTTP 错误。
+  vndbMatch: (title: string) => post<"vndbMatch">("/api/vndb/match", { title }),
+  patchCheck: (req: ApiRequest<"patchCheck">) =>
+    post<"patchCheck">("/api/translate/patch-check", req),
   // 密码库：列表后端就不解密，所以这里也拿不到明文；明文只有 reveal
   // 一条路，密码只出现在 POST 请求体里，绝不拼进 URL（URL 会进各种日志）。
   passwords: () => request<ApiResponse<"passwords">>("GET", "/api/passwords"),

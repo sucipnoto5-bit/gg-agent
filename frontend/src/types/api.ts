@@ -320,6 +320,32 @@ export interface VndbMatch {
   attribution: string;
 }
 
+/** 补丁兼容检查（issue #38）：按文案/字段标注类型与发行版，再对照本体版本和发行版。 */
+export type PatchEdition = "steam" | "download" | "package" | "unknown";
+export interface PatchCompatibility {
+  ok: boolean;
+  reasons: string[];
+  warnings: string[];
+}
+export interface PatchCheckPatch {
+  name?: string;
+  version?: string;
+  text?: string;
+  patch_type?: PatchAnnotation["patch_type"];
+  editions?: PatchAnnotation["editions"];
+  annotation?: PatchAnnotation;
+  manual?: boolean;
+}
+export interface PatchCheckRequest {
+  game_version?: string;
+  game_edition?: PatchEdition;
+  patch: PatchCheckPatch;
+}
+export interface PatchCheckResponse {
+  annotation: PatchAnnotation;
+  compatibility: PatchCompatibility;
+}
+
 export interface ParsedShare {
   urls: string[];
   pwd: string;
@@ -788,6 +814,9 @@ export interface ApiEndpoints {
   uninstallExecute: Endpoint<PlanConfirmation, UninstallResult>;
   parseShare: Endpoint<ShareInput, ParsedShare>;
   engine: Endpoint<{ game: string }, EnginePreview>;
+  // VNDB 匹配（issue #38）：查不到/限流/断网都回 200 + status，不抛错。
+  vndbMatch: Endpoint<{ title: string }, VndbMatch>;
+  patchCheck: Endpoint<PatchCheckRequest, PatchCheckResponse>;
   search: Endpoint<Record<string, unknown>, never>; // POST /api/translate/search 固定返回 501。
   // 密码库：列表不解密，明文只从 reveal 出，且只走 POST 请求体。
   passwords: Endpoint<void, VaultState>;

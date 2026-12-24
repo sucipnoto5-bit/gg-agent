@@ -112,6 +112,28 @@ describe("侧车契约", () => {
     });
   });
 
+  it("VNDB 匹配只发标题，补丁检查带本体版本/发行版与补丁输入", async () => {
+    const fetchMock = vi.fn(async (_path: string, _init: RequestInit) => Response.json({}));
+    vi.stubGlobal("fetch", fetchMock);
+    await api.vndbMatch("海风来信");
+    await api.patchCheck({
+      game_version: "v1.0",
+      game_edition: "download",
+      patch: { name: "海风汉化", version: "v1.2", text: "机翻 下载版专用" },
+    });
+    const calls = fetchMock.mock.calls as unknown as [string, RequestInit][];
+    expect(calls.map(([url, init]) => [init.method, url])).toEqual([
+      ["POST", "/api/vndb/match"],
+      ["POST", "/api/translate/patch-check"],
+    ]);
+    expect(JSON.parse(calls[0][1].body as string)).toEqual({ title: "海风来信" });
+    expect(JSON.parse(calls[1][1].body as string)).toEqual({
+      game_version: "v1.0",
+      game_edition: "download",
+      patch: { name: "海风汉化", version: "v1.2", text: "机翻 下载版专用" },
+    });
+  });
+
   it("任务历史按条件查询；取消和重试只认路径里的任务 id，补的密码只进重试请求体", async () => {
     const fetchMock = vi.fn(async (_path: string, _init: RequestInit) => Response.json({ job: {} }));
     vi.stubGlobal("fetch", fetchMock);

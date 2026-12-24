@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { request } from "../api";
 
 export type McpServer = {
@@ -16,16 +16,13 @@ export type McpServer = {
 export function McpPanel() {
   const [servers, setServers] = useState<McpServer[] | null>(null);
   const [error, setError] = useState("");
-  const load = useCallback(async () => {
-    try {
-      const data = await request<{ servers: McpServer[] }>("GET", "/api/agent/mcp-servers");
-      setServers(data.servers);
-      setError("");
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "读取 MCP 列表失败");
-    }
+  useEffect(() => {
+    let active = true;
+    request<{ servers: McpServer[] }>("GET", "/api/agent/mcp-servers")
+      .then(data => { if (active) setServers(data.servers); })
+      .catch(e => { if (active) setError(e instanceof Error ? e.message : "读取 MCP 列表失败"); });
+    return () => { active = false; };
   }, []);
-  useEffect(() => { void load(); }, [load]);
   async function toggle(server: McpServer) {
     try {
       const data = await request<{ servers: McpServer[] }>(

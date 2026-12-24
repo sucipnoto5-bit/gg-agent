@@ -186,4 +186,17 @@ describe("任务中心抽屉", () => {
     expect(html).not.toContain("确认启动");
     expect(html).not.toContain("启动计划");
   });
+  it("VNDB 匹配与补丁检查默认只有入口，结果面板和表单不预展开", () => {
+    const game = {
+      name: "demo", path: "games/demo", title: null, maker: null, release_date: null, tags: [], memo: null,
+      exists: true, size_bytes: 1, version: null, save_path: null,
+      cover: { source: "placeholder", path: null, data_url: null, format: null, width: null, height: null, aspect_ratio: null, size_bytes: null },
+    } as unknown as Game;
+    const html = render(<GameDetails game={game} onManage={vi.fn()} />);
+    expect(html).toContain("匹配 VNDB");
+    expect(html).toContain("补丁兼容检查");
+    expect(html).not.toContain("在 VNDB 打开");
+    expect(html).not.toContain("本体发行版");
+    expect(html).not.toContain("检查兼容");
+  });
 });

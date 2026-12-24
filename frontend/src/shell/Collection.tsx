@@ -1,11 +1,28 @@
 import { useEffect, useState } from "react";
-import { ArrowRight, BookOpen, FolderSearch, LayoutGrid, List, Play, Plus, ScanLine, Sparkles, Stethoscope } from "lucide-react";
+import {
+  ArrowRight, BookOpen, ExternalLink, FolderSearch, LayoutGrid, List, Play, Plus, ScanLine, Search,
+  ShieldCheck, Sparkles, Stethoscope,
+} from "lucide-react";
 import { api, errorText, formatBytes } from "../api";
 import { FriendlyEmptyState, FourStepWriteTracker, GameCoverCard, PrelaunchReportView, Skeleton } from "../components";
 import type {
-  Game, GameMetaResult, LaunchPlan, LaunchResult, PrelaunchReport,
+  Game, GameMetaResult, LaunchPlan, LaunchResult, PatchCheckResponse, PatchEdition, PrelaunchReport, VndbMatch,
 } from "../types/api";
-import { launchResultLine, launchToolName, type Page } from "./model";
+import {
+  launchResultLine, launchToolName, patchAnnotationLine, patchCompatHeadline, vndbCandidateLine,
+  vndbReleaseLine, vndbSourceNote, vndbStatusLabel, vndbStatusLine, type Page,
+} from "./model";
+
+// 在 VNDB 核对条目：Tauri 里走 shell 插件开系统浏览器，浏览器开发模式开新标签。
+async function openExternal(url: string) {
+  const w = globalThis as Record<string, unknown>;
+  if (w.__TAURI_INTERNALS__) {
+    const { open } = await import("@tauri-apps/plugin-shell");
+    await open(url);
+  } else {
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+}
 
 export function Collection({ games, loading, error, grid, setGrid, changePage, add, scan, privacy,
   setTone, setSelectionTone, showGame }: {
@@ -168,6 +185,50 @@ export function GameDetails({ game, onManage, onUpdated }: {
     catch (e) { setLaunchError(errorText(e)); }
     finally { setLaunching(false); }
   }
+  // VNDB 匹配与补丁兼容检查（issue #38）：都只读，不写游戏目录。
+  const [vndb, setVndb] = useState<VndbMatch | null>(null);
+  const [vndbBusy, setVndbBusy] = useState(false);
+  const [vndbError, setVndbError] = useState("");
+  const [patchOpen, setPatchOpen] = useState(false);
+  const [gameVersion, setGameVersion] = useState(game.version ?? "");
+  const [gameEdition, setGameEdition] = useState<PatchEdition>("unknown");
+  const [patchName, setPatchName] = useState("");
+  const [patchVersion, setPatchVersion] = useState("");
+  const [patchText, setPatchText] = useState("");
+  const [patchBusy, setPatchBusy] = useState(false);
+  const [patchError, setPatchError] = useState("");
+  const [patchResult, setPatchResult] = useState<PatchCheckResponse | null>(null);
+  async function matchVndb() {
+    const query = (game.title ?? game.name).trim();
+    if (!query) return;
+    setVndbBusy(true);
+    setVndbError("");
+    setVndb(null);
+    try { setVndb(await api.vndbMatch(query)); }
+    catch { setVndbError("VNDB 匹配请求没发出去，请检查本地服务后重试。"); }
+    finally { setVndbBusy(false); }
+  }
+  async function runPatchCheck() {
+    if (!patchName.trim() && !patchText.trim()) {
+      setPatchError("至少填补丁名称或补丁说明文案，才能推断类型和适用发行版。");
+      return;
+    }
+    setPatchBusy(true);
+    setPatchError("");
+    setPatchResult(null);
+    try {
+      setPatchResult(await api.patchCheck({
+        game_version: gameVersion.trim() || undefined,
+        game_edition: gameEdition,
+        patch: {
+          name: patchName.trim(),
+          version: patchVersion.trim(),
+          text: patchText.trim(),
+        },
+      }));
+    } catch { setPatchError("补丁检查没有完成，请检查本地服务后重试。"); }
+    finally { setPatchBusy(false); }
+  }
   const launchState = launchResult
     ? (launchResult.result.launched ? "launched" : "failed")
     : plan
@@ -190,6 +251,10 @@ export function GameDetails({ game, onManage, onUpdated }: {
       <Play size={16} />{launching ? "处理中…" : "启动游戏"}</button>
       <button className="primary" disabled={!game.exists} onClick={detect}><Sparkles size={16} />检测引擎</button>
       <button disabled={!game.exists || checking} onClick={check}><Stethoscope size={16} />{checking ? "体检中…" : "启动前体检"}</button>
+      <button disabled={vndbBusy} onClick={() => void matchVndb()}>
+        <Search size={16} />{vndbBusy ? "匹配中…" : vndb ? "重新匹配 VNDB" : "匹配 VNDB"}</button>
+      <button aria-expanded={patchOpen} onClick={() => { setPatchOpen(v => !v); setPatchError(""); }}>
+        <ShieldCheck size={16} />补丁兼容检查</button>
       <button onClick={() => { setSaved(false); setSaveError(""); resetForm(); setEditing(v => !v); }}>
         {editing ? "收起资料编辑" : "编辑资料"}
       </button>
@@ -232,6 +297,68 @@ export function GameDetails({ game, onManage, onUpdated }: {
         重新生成计划</button>
     </div>}
     {launchError && <p role="alert">{launchError}</p>}
+    {vndb && <div className="launch-panel vndb-panel">
+      <h3>VNDB 匹配 <span className="muted">{vndbStatusLabel(vndb.status)}</span></h3>
+      <p role="status">{vndbStatusLine(vndb)}</p>
+      {vndb.vn && <p>
+        <strong>{vndb.vn.title}</strong>
+        {vndb.vn.alttitle && vndb.vn.alttitle !== vndb.vn.title && <span className="muted"> / {vndb.vn.alttitle}</span>}
+        {" "}
+        <button className="ghost" onClick={() => void openExternal(vndb.vn!.vndb_url)}>
+          在 VNDB 打开 <ExternalLink size={13} /></button>
+      </p>}
+      {vndb.status === "ambiguous" && vndb.candidates.length > 0 && <ul className="launch-attempts">
+        {vndb.candidates.map(c => <li key={c.id}>
+          {vndbCandidateLine(c)}{" "}
+          <button className="ghost" onClick={() => void openExternal(`https://vndb.org/${c.id}`)}>
+            在 VNDB 打开 <ExternalLink size={13} /></button>
+        </li>)}
+      </ul>}
+      {vndb.releases.length > 0 && <>
+        <p className="muted">发行版（{vndb.releases.length} 条，形态为本地推断）：</p>
+        <ul className="launch-attempts">
+          {vndb.releases.map(r => <li key={r.id}>{vndbReleaseLine(r)}</li>)}
+        </ul>
+      </>}
+      {vndbSourceNote(vndb.source) && <p className="muted">{vndbSourceNote(vndb.source)}</p>}
+      <p className="muted">{vndb.attribution}</p>
+    </div>}
+    {vndbError && <p role="alert">{vndbError}</p>}
+    {patchOpen && <div className="meta-edit patch-check">
+      <h3>补丁兼容检查</h3>
+      <p className="muted">对照本体版本和发行版，检查补丁标注是否兼容；只读检查，不会改任何文件。</p>
+      <label>本体版本<input value={gameVersion} onChange={e => setGameVersion(e.target.value)} placeholder="如 v1.0；留空表示未确认" /></label>
+      <label>本体发行版<select value={gameEdition} onChange={e => setGameEdition(e.target.value as PatchEdition)}>
+        <option value="unknown">未标注</option>
+        <option value="steam">Steam 版</option>
+        <option value="download">DL 下载版</option>
+        <option value="package">实体打包版</option>
+      </select></label>
+      <label>补丁名称<input value={patchName} onChange={e => setPatchName(e.target.value)} placeholder="如 某某汉化补丁" /></label>
+      <label>补丁版本<input value={patchVersion} onChange={e => setPatchVersion(e.target.value)} placeholder="如 v1.2；留空表示未标注" /></label>
+      <label>补丁说明文案<textarea rows={3} value={patchText} onChange={e => setPatchText(e.target.value)} placeholder="粘贴资源站的补丁说明，用来推断补丁类型与适用发行版" /></label>
+      <div className="choices">
+        <button className="primary" disabled={patchBusy} onClick={() => void runPatchCheck()}>{patchBusy ? "检查中…" : "检查兼容"}</button>
+        <button disabled={patchBusy} onClick={() => { setPatchOpen(false); setPatchError(""); }}>收起</button>
+      </div>
+      {patchError && <p role="alert">{patchError}</p>}
+      {patchResult && <div className="patch-result">
+        <p>{patchAnnotationLine(patchResult.annotation)}</p>
+        {patchResult.annotation.evidence && <p className="muted">依据：{patchResult.annotation.evidence}</p>}
+        <p className={patchResult.compatibility.ok ? "ok" : "warn-text"}
+          role={patchResult.compatibility.ok ? "status" : "alert"}>
+          {patchCompatHeadline(patchResult.compatibility)}</p>
+        {patchResult.compatibility.reasons.length > 0 && <ul className="launch-attempts">
+          {patchResult.compatibility.reasons.map(r => <li key={r}>{r}</li>)}
+        </ul>}
+        {patchResult.compatibility.warnings.length > 0 && <>
+          <p className="muted">提醒：</p>
+          <ul className="launch-attempts">
+            {patchResult.compatibility.warnings.map(w => <li key={w}>{w}</li>)}
+          </ul>
+        </>}
+      </div>}
+    </div>}
     {editing && <div className="meta-edit">
       <label>标题<input value={title} onChange={e => setTitle(e.target.value)} placeholder={game.name} /></label>
       <label>厂商<input value={maker} onChange={e => setMaker(e.target.value)} /></label>
