@@ -143,6 +143,7 @@ def download_torrent(
     *,
     on_progress=None,
     timeout: float | None = None,
+    should_cancel=None,
 ) -> list[Path]:
     """BT/磁力下载：magnet:?xt=… / .torrent 的 URL / 本地 .torrent 路径。
 
@@ -171,7 +172,9 @@ def download_torrent(
     proc, port, secret, conf = _spawn(dest_dir, extra_conf=["--seed-time=0"])
     try:
         gid = _rpc_add(proc, port, secret, torrent, "", 0, bt=True, torrent_b64=torrent_b64)
-        st = _wait_complete(proc, port, secret, gid, on_progress, timeout)
+        st = _wait_complete(
+            proc, port, secret, gid, on_progress, timeout, should_cancel=should_cancel
+        )
         root = dest_dir.resolve()
         files = []
         for f in st.get("files", []):

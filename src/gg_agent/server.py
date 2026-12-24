@@ -159,7 +159,7 @@ _MAGNET = re.compile(r"magnet:\?[^\s\"'<>]+")
 # 与 m5_library.prelaunch._SAVE_DIR_NAMES 同口径：吉里吉里 savedata 等不能漏，
 # 否则卸载保护认不出存档、整目录进隔离区。
 _SAVE_NAMES = ("save", "saves", "savedata", "savefile", "savefiles", "sav", "存档", "save_data")
-JOB_STATUSES = ("queued", "running", "done", "failed", "cancelled")
+JOB_STATUSES = ("queued", "running", "done", "failed", "cancelled", "submitted")
 JOB_KINDS = ("extract", "download", "openlist")
 # 本进程真在跑的任务 id：启动对账时豁免，免得同进程第二个 SidecarApp
 # 把第一个正在跑的任务误标中断。跨进程靠状态本身（上个进程已死）。
@@ -472,6 +472,8 @@ class SidecarApp:
                 return json.loads(raw)
             return None
 
+        params = parse(row["params_json"])
+        route = params.get("route") if isinstance(params, dict) else None
         return {
             "id": row["id"],
             "kind": row["kind"],
@@ -483,6 +485,7 @@ class SidecarApp:
             "error": parse(row["error_json"]),
             "retry_of": row["retry_of"],
             "cancel_requested": bool(row["cancel_requested"]),
+            "route": route,
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
@@ -538,6 +541,7 @@ class SidecarApp:
             "error": None,
             "retry_of": retry_of,
             "cancel_requested": False,
+            "route": (params or {}).get("route"),
             "created_at": now,
             "updated_at": now,
         }
@@ -648,20 +652,24 @@ class SidecarApp:
                     error={"code": "job_failed", "message": f"{type(e).__name__}: {e}"},
                 )
             else:
-                # fn 正常返回说明活真干完了：取消请求晚于完成时 done 胜，
-                # 已部署的不回滚（issue #57），message 里如实说明。
+                # fn 正常返回说明活真干完了；但网盘任务是交棒给引擎
+                # （result.state=="submitted"），记 submitted 而不是 done：
+                # 没下完、不写 progress、不能取消/重试，进度看网盘引擎。
+                handed_off = isinstance(result, dict) and result.get("state") == "submitted"
                 note = ""
                 if ctl["event"].is_set():
                     deployed = isinstance(result, dict) and result.get("deployed")
                     note = (
-                        "取消请求到达时已部署完成，不回滚"
+                        "取消请求到达时任务已提交网盘引擎，无法召回"
+                        if handed_off
+                        else "取消请求到达时已部署完成，不回滚"
                         if deployed
                         else "取消请求到达时任务已完成"
                     )
                 self._update_job(
                     job,
-                    status="done",
-                    progress=1.0,
+                    status="submitted" if handed_off else "done",
+                    progress=None if handed_off else 1.0,
                     result=result,
                     message=note or job["message"],
                 )
@@ -756,6 +764,12 @@ class SidecarApp:
         current = self.job(job_id)  # 404 在这里
         if current["status"] == "cancelled":
             return 200, current
+        if current["status"] == "submitted":
+            raise ApiError(
+                409,
+                "job_not_cancellable",
+                "任务已提交网盘引擎，不能取消；下载进度请在网盘引擎里看",
+            )
         if current["status"] in ("done", "failed"):
             raise ApiError(409, "job_not_cancellable", f"任务已{current['status']}，不能取消")
         with self._lock:
@@ -805,6 +819,12 @@ class SidecarApp:
                 retry_of=job_id,
             )
         if kind == "download":
+            if params.get("route") == "magnet":
+                # 方案②：磁力链不落库也不暂存，重试拿不到链接；明说让用户回下载页重贴
+                raise _bad(
+                    "retry_unsupported",
+                    "磁力链接不落库，这个任务不能重试；请回下载页重新贴一次磁力链接。",
+                )
             if params.get("route") == "pan-engine":
                 text = body.get("text") or body.get("url")
                 if not text:
@@ -2679,15 +2699,41 @@ class SidecarApp:
         should_cancel = self._should_cancel(job)
 
         def work():
+            last = [0.0]
+
+            def progress(done, total):
+                # 与直链（:2634）同节流：0.2s 一刷；done==total 那下必刷
+                now = time.time()
+                if now - last[0] < 0.2 and done != total:
+                    return
+                last[0] = now
+                self._update_job(
+                    job,
+                    progress=(done / total) if total else None,
+                    message=f"已下 {done} 字节" + (f" / {total}" if total else "（总长未知）"),
+                )
+
             check_cancel(should_cancel)
-            files = download_torrent(magnet, self.ws.root / "downloads")
+            files = download_torrent(
+                magnet,
+                self.ws.root / "downloads",
+                on_progress=progress,
+                should_cancel=should_cancel,
+            )
             return {
                 "route": "magnet",
                 "files": [self.rel(f) for f in files],
                 "detail": "磁力下载完成，文件在 downloads 区",
             }
 
-        self._run_job(job, work, on_cancel=lambda: {"message": "磁力任务已取消"})
+        self._run_job(
+            job,
+            work,
+            on_cancel=lambda: {
+                "route": "magnet",
+                "message": "磁力任务已取消；要重试请回下载页重新贴一次磁力链接。",
+            },
+        )
         return job
 
     def _telegram_job(self, text: str, retry_of: str | None = None) -> dict:

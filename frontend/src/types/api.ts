@@ -617,7 +617,8 @@ export interface PrelaunchReport {
   read_only: true;
 }
 
-export type JobStatus = "queued" | "running" | "done" | "failed" | "cancelled";
+// submitted：已交棒网盘引擎（终态，不等于下载完成；进度看引擎，不能取消/重试）。
+export type JobStatus = "queued" | "running" | "done" | "failed" | "cancelled" | "submitted";
 
 export type Job<Result extends Record<string, unknown> = Record<string, unknown>> = {
   id: string;
@@ -633,6 +634,8 @@ export type Job<Result extends Record<string, unknown> = Record<string, unknown>
   // 顶层回执不带这两个字段，所以可选。
   retry_of?: string | null;
   cancel_requested?: boolean;
+  /** 任务路线（后端只透出 params.route 这一项）：direct / magnet / pan-engine。 */
+  route?: string | null;
   created_at: number;
   updated_at: number;
   task_id?: string; // 仅直链提交响应顶层附带，不保证出现在快照中。

@@ -61,7 +61,7 @@ class Client:
         while time.time() < deadline:
             code, data = self.get(f"/api/jobs/{job_id}")
             assert code == 200, data
-            if data["job"]["status"] in ("done", "failed"):
+            if data["job"]["status"] in ("done", "failed", "submitted"):
                 return data["job"]
             time.sleep(0.05)
         raise AssertionError(f"任务 {job_id} 超时没结束")
@@ -286,7 +286,8 @@ def test_pan_engine_mock_boundary(tmp_path):
         )
         assert code == 202
         job = c.wait_job(data["job"]["id"])
-        assert job["status"] == "done", job
+        assert job["status"] == "submitted", job
+        assert job["progress"] is None
         # 只是提交给了引擎，API 不说文件已经下好了
         assert job["result"]["state"] == "submitted" and job["result"]["engine_task"] == "t2"
     finally:
