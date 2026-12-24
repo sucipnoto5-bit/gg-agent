@@ -26,8 +26,19 @@ def safe_filename(url: str) -> str:
     return name if name not in ("", ".", "..") else "download.bin"
 
 
+def encode_non_ascii_url(url: str) -> str:
+    """直链 URL 里的非 ASCII 字符百分号编码（UTF-8）。
+
+    真实中转/网盘的 raw_url 常带未编码的中文文件名，urllib 只收 ASCII
+    URL、直接报 UnicodeEncodeError。这里只编码非 ASCII 字符，ASCII 结构
+    （?、&、=、已编码的 %XX）一律原样保留，不重排已有转义。
+    """
+    return "".join(urllib.parse.quote(ch) if ord(ch) > 127 else ch for ch in url)
+
+
 def health_check(url: str, timeout: float = 10) -> dict:
     """HEAD 探活，失败降级小字节 GET。"""
+    url = encode_non_ascii_url(url)
     for method in ("HEAD", "GET"):
         try:
             req = urllib.request.Request(
@@ -68,7 +79,7 @@ def direct_download(
     part = dest.with_name(dest.name + ".part")
     have = part.stat().st_size if part.exists() else 0
     headers = {"Range": f"bytes={have}-"} if have else {}
-    req = urllib.request.Request(url, headers=headers)
+    req = urllib.request.Request(encode_non_ascii_url(url), headers=headers)
     try:
         resp = urllib.request.urlopen(req, timeout=timeout)
     except urllib.error.HTTPError as e:

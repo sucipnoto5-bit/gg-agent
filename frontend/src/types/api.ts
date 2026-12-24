@@ -25,8 +25,21 @@ export interface SidecarStatus {
     pan_engine: Capability;
     luna_translator: Capability;
     localization_search: Capability;
+    /** OpenList 渠道（issue #37）：configured 才能浏览/下载中转盘。 */
+    openlist?: Capability;
   };
   user_notice: string;
+}
+
+/** OpenList 目录条目（issue #37）：size 只对文件有意义，目录恒 0。 */
+export interface OpenListEntry {
+  name: string;
+  is_dir: boolean;
+  size: number | null;
+}
+export interface OpenListListing {
+  path: string;
+  entries: OpenListEntry[];
 }
 
 /** 工作区路径提示（issue #60）：非 ASCII 等警告由后端给，前端只展示。 */
@@ -917,6 +930,9 @@ export interface ApiEndpoints {
   clipboardStatus: Endpoint<void, ClipboardStatus>;
   clipboardStart: Endpoint<{ confirm?: boolean }, ClipboardStatus>;
   clipboardStop: Endpoint<void, ClipboardStatus>;
+  // OpenList 中转盘（issue #37）：未配置环境变量时后端回 503 + 配置提示。
+  openlistList: Endpoint<{ path?: string }, OpenListListing>;
+  openlistDownload: Endpoint<{ path: string }, { job: Job }>;
   search: Endpoint<Record<string, unknown>, never>; // POST /api/translate/search 固定返回 501。
   // 密码库：列表不解密，明文只从 reveal 出，且只走 POST 请求体。
   passwords: Endpoint<void, VaultState>;

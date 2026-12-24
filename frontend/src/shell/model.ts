@@ -351,3 +351,24 @@ export function glossaryParse(text: string): Record<string, string> | null {
 export function glossaryLines(glossary: Record<string, string>): string {
   return Object.entries(glossary).map(([src, tgt]) => `${src}=${tgt}`).join("\n");
 }
+
+// OpenList（issue #37）：路径拼面包屑。根是 "/"，子路径不带尾斜杠。
+export function openlistJoin(path: string, name: string): string {
+  return path === "/" ? `/${name}` : `${path}/${name}`;
+}
+
+export function openlistParent(path: string): string {
+  if (path === "/") return "/";
+  const parent = path.replace(/\/[^/]+$/, "");
+  return parent === "" ? "/" : parent;
+}
+
+export function openlistCrumbs(path: string): { name: string; path: string }[] {
+  const crumbs = [{ name: "根目录", path: "/" }];
+  let acc = "";
+  for (const seg of path.split("/").filter(Boolean)) {
+    acc += `/${seg}`;
+    crumbs.push({ name: seg, path: acc });
+  }
+  return crumbs;
+}
