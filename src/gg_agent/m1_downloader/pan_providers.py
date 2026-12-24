@@ -1,46 +1,52 @@
-"""网盘清单（#123/#124，2026-12-24 架构决策：全部走 OpenList 单轨）。
+"""网盘清单（#123/#124/#162）：各网盘独立登录模块，不走中转。
 
-下载架构二选一已定（Sato 拍板）：不自研逐家扫码，统一经 OpenList 中转——
-OpenList 维护 81 个存储驱动，凭证只在 OpenList 内部，GG-Agent 凭 token
-经 HTTP 枚举/下载（AGPL 边界：独立进程，见 ADR-0003 与
-docs/channel-roadmap.md）。pan-engine 扫码直连路径已下架
-（qr_start/qr_poll 不再暴露）。
-
-登录分三路：
-- openlist：复用 OpenList 中转层驱动与凭证（凭证只在 OpenList 内部），
-  GG-Agent 经 HTTP 枚举/下载；
+2026-12-24 Sato 定：OpenList 弃用——分享链接转存它干不了，用户也
+没那么多挂载需求。下载页只留贴链接 + 各网盘图标登录 + Telegram。
+核心路径是分享链接解析转存，扫码登录保存凭证。清单以
+link-downloader 的网盘范围为底（百度/夸克/123/Mega/PikPak），
+扩充国内与国外常见网盘。登录分四路（每家独立维护，
+见 docs/pan-login-upstreams.md）：
+- qr：pan-engine 扫码出码，凭证存引擎侧（DPAPI），GG-Agent 不碰；
+- web：独立网页登录模块待接（阿里/UC/天翼/移动/115/GDrive/
+  OneDrive/Dropbox），明说待接、贴分享链接可先试，不放假按钮；
 - none：免登录（Mega 分享直下）；
-- telegram：独立渠道（#131），公开频道免登录贴 t.me 链接直接下；
-- pending：引擎暂不支持，界面明说待接，不放假按钮（PikPak 浏览器授权）。
+- telegram：独立渠道，公开频道免登录；
+- pending：引擎暂不支持，界面明说待接（PikPak 浏览器授权）。
+
+driver 字段是各家独立模块标识（沿用旧名便于对照上游清单），
+不再表示经任何中转层。
 """
 
 from __future__ import annotations
 
 PAN_PROVIDERS: list[dict] = [
-    {"id": "baidu", "name": "百度网盘", "login": "openlist", "driver": "BaiduNetdisk"},
-    {"id": "quark", "name": "夸克网盘", "login": "openlist", "driver": "Quark"},
-    {"id": "pan123", "name": "123云盘", "login": "openlist", "driver": "123Pan"},
-    {"id": "aliyun", "name": "阿里云盘", "login": "openlist", "driver": "AliyundriveOpen"},
-    {"id": "uc", "name": "UC网盘", "login": "openlist", "driver": "UC"},
-    {"id": "tianyi", "name": "天翼云盘", "login": "openlist", "driver": "189Cloud"},
-    {"id": "yidong", "name": "移动云盘", "login": "openlist", "driver": "139Yun"},
-    {"id": "115", "name": "115网盘", "login": "openlist", "driver": "115 Cloud"},
-    {"id": "gdrive", "name": "Google Drive", "login": "openlist", "driver": "GoogleDrive"},
-    {"id": "onedrive", "name": "OneDrive", "login": "openlist", "driver": "OneDrive"},
-    {"id": "dropbox", "name": "Dropbox", "login": "openlist", "driver": "Dropbox"},
+    {"id": "baidu", "name": "百度网盘", "login": "qr", "driver": "BaiduNetdisk"},
+    {"id": "quark", "name": "夸克网盘", "login": "qr", "driver": "Quark"},
+    {"id": "pan123", "name": "123云盘", "login": "qr", "driver": "123Pan"},
+    {"id": "aliyun", "name": "阿里云盘", "login": "web", "driver": "AliyundriveOpen"},
+    {"id": "uc", "name": "UC网盘", "login": "web", "driver": "UC"},
+    {"id": "tianyi", "name": "天翼云盘", "login": "web", "driver": "189Cloud"},
+    {"id": "yidong", "name": "移动云盘", "login": "web", "driver": "139Yun"},
+    {"id": "115", "name": "115网盘", "login": "web", "driver": "115 Cloud"},
+    {"id": "gdrive", "name": "Google Drive", "login": "web", "driver": "GoogleDrive"},
+    {"id": "onedrive", "name": "OneDrive", "login": "web", "driver": "OneDrive"},
+    {"id": "dropbox", "name": "Dropbox", "login": "web", "driver": "Dropbox"},
     {"id": "mega", "name": "Mega", "login": "none", "driver": "Mega"},
     {"id": "pikpak", "name": "PikPak", "login": "pending", "driver": "PikPak"},
     {"id": "telegram", "name": "Telegram", "login": "telegram", "driver": "Telegram"},
 ]
 
+QR_PROVIDERS = {p["id"] for p in PAN_PROVIDERS if p["login"] == "qr"}
 
-def pan_providers(openlist_configured: bool) -> list[dict]:
+
+def pan_providers(pan_engine_configured: bool) -> list[dict]:
     """给前端的清单：每家带当前可用状态，待接/未配置如实标注。"""
     out = []
     for p in PAN_PROVIDERS:
-        if p["login"] == "openlist":
-            ready = openlist_configured
-            note = "" if openlist_configured else "经 OpenList 中转接入，尚未配置"
+        if p["login"] == "qr":
+            ready, note = pan_engine_configured, "" if pan_engine_configured else "网盘服务未配置"
+        elif p["login"] == "web":
+            ready, note = False, "独立登录模块接入中，贴分享链接可先试"
         elif p["login"] == "telegram":
             ready, note = True, "公开频道免登录贴 t.me 链接直接下；私有频道需登录凭证，待接"
         elif p["login"] == "none":

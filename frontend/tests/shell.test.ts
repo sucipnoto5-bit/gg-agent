@@ -3,7 +3,7 @@ import {
   availableKernels, clipboardConfirmLine, clipboardErrorText, clipboardScopeLabel, combineJobs,
   connectionGuide, glossaryLines, glossaryParse, historyNote, isUserArea, kernelConnectionLabel,
   kernelSetupSteps, launchAttemptLine, launchResultLine, launchToolName, lunaHookLabel,
-  lunaStatusLine, openlistCrumbs, openlistJoin, openlistParent,
+  lunaStatusLine,
   patchAnnotationLine, patchCompatHeadline, patchSourceLabel, taskActions, taskDetail, taskDisplay,
   taskFilterMatches, taskFilters, taskKindLabel, topDirs, translateBackendName,
   translateErrorGuidance, vndbCandidateLine, vndbLanguageName,
@@ -269,17 +269,6 @@ describe("翻译工坊文案", () => {
     expect(glossaryParse("某行不是键值对")).toBeNull();
     expect(glossaryParse("")).toEqual({});
     expect(glossaryLines({ 原词: "译词" })).toBe("原词=译词");
-  });
-  it("OpenList 路径：拼接、上一级、面包屑都在根与子目录间往返一致", () => {
-    expect(openlistJoin("/", "合集")).toBe("/合集");
-    expect(openlistJoin("/合集", "游戏.zip")).toBe("/合集/游戏.zip");
-    expect(openlistParent("/")).toBe("/");
-    expect(openlistParent("/合集")).toBe("/");
-    expect(openlistParent("/合集/子目录")).toBe("/合集");
-    const crumbs = openlistCrumbs("/合集/子目录");
-    expect(crumbs.map((c) => c.name)).toEqual(["根目录", "合集", "子目录"]);
-    expect(crumbs.map((c) => c.path)).toEqual(["/", "/合集", "/合集/子目录"]);
-    expect(openlistCrumbs("/")).toHaveLength(1);
   });
 });
 

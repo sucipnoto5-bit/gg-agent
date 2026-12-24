@@ -96,8 +96,8 @@ Tauri 桌面壳不走这条路：token 由 Rust 侧车启动时生成，前端�
 | `POST /api/vndb/match` · `POST /api/translate/patch-check` | VNDB 数据源（#84）：Kana API 标题匹配（限流自律、缓存、匹配置信度，查不到/限流回 200+status 降级）；补丁类型标注（人工/AI 润色/纯机翻/未知）+ 版本与发行版双查 |
 | `GET /api/translate/luna-ws/status` · `POST .../luna-ws/probe|start|stop` | Luna WebSocket 原文消费端（#87）：探活/启动/停止/状态，清洗去重、HOOK 判定降级；mock 服务验过，Luna 真游戏原文待 Windows 真机 |
 | `POST /api/translate/luna-config-form` | Luna 配置表单数据（对齐上游真实 schema） |
-| `GET /api/openlist/list?path=/` | OpenList 渠道枚举（挂载的网盘/目录，需配置环境变量） |
-| `POST /api/openlist/download` | OpenList 渠道下载（异步任务 + 进度），文件落在下载区 |
+| `GET /api/downloads/pan-providers` | 网盘清单（#162 各网盘独立登录，不走中转）：每家登录方式与可用状态 |
+| `POST /api/downloads/qr/start` · `GET .../qr/poll` · `GET .../qr/status` | 百度/夸克/123 扫码登录出码/进度/验证码挂起列表 |
 
 长任务跑后台线程，进度经 SSE 推，任务表也能轮询。清理/卸载同步执行但发 SSE 事件：
 同盘移动通常瞬间完成，跨盘大游戏会占住那一个请求线程，其它请求不受影响。
@@ -180,10 +180,9 @@ Windows DPAPI 的真存取、GNOME Keyring 的解锁提示和 `clear` 退出码�
 - **网盘**：`GG_AGENT_PAN_ENGINE` 没配置时网盘链接直接 501 说明，不假装入队。
   配置了就走既有 `PanEngineClient`，协议用 mock 引擎在测试里验过，
   真账号扫码和百度都待真机。任务结果说的是 `submitted`（交给了引擎），不是下好了。
-- **OpenList 渠道**：`GG_AGENT_OPENLIST_URL` + `GG_AGENT_OPENLIST_TOKEN`
-  （token 用 `openlist admin token` 命令查）都配置后，`/api/openlist/*` 端点可用。
-  用户在 OpenList 里自己登录迅雷/UC/115 等网盘，凭证只在 OpenList 内部；
-  GG-Agent 只凭 token 枚举与下载。两者都缺时端点 501/503 如实报错。
+- **其余网盘独立登录**（阿里/UC/天翼/移动/115/GDrive/OneDrive/Dropbox/PikPak）：
+  模块待接，清单接口如实标 ready=false；上游跟进见 docs/pan-login-upstreams.md。
+  OpenList 中转已弃用（#162），`/api/openlist/*` 端点已下架。
 - **LunaTranslator**：引擎检测、配置预览、WebSocket 原文消费端（#87）是真的，一键启动与真游戏原文待 Windows 真机。
 - **在线搜汉化**：没有资源站 fetch 源，501。贴文案解析那半边是真的。
 - **M4 数据修改**：后端还没实现，这轮没放假页面。

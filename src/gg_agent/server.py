@@ -41,7 +41,6 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
-import inspect
 import json
 import os
 import queue
@@ -72,8 +71,7 @@ from gg_agent.m1_downloader.fallback import (
     health_check,
     safe_filename,
 )
-from gg_agent.m1_downloader.openlist_client import OpenListError
-from gg_agent.m1_downloader.pan_providers import pan_providers
+from gg_agent.m1_downloader.pan_providers import QR_PROVIDERS, pan_providers
 from gg_agent.m2_extractor import diagnose as extract_diag
 from gg_agent.m2_extractor.nested import check_volumes
 from gg_agent.m2_extractor.password_harvest import harvest_passwords
@@ -220,18 +218,6 @@ def _bad(code: str, message: str, details: dict | None = None) -> ApiError:
     return ApiError(422, code, message, details)
 
 
-def _openlist_api_error(e: OpenListError) -> ApiError:
-    """OpenList 分类要透传到错误信封，GUI 才能按 kind 分流提示。
-
-    不透传时 OpenListError 会一路冒泡成 500 internal（list 同步端点）
-    或 job_failed（download 任务），kind 分类等于白做。code 用 kind，
-    上游原始码放 details；HTTP 状态只认 4xx/5xx 区间，业务码（如
-    61008）归 502，别把上游业务码冒充 HTTP 状态。
-    """
-    status = e.code if isinstance(e.code, int) and 400 <= e.code <= 599 else 502
-    return ApiError(status, e.kind, str(e), {"upstream_code": e.code})
-
-
 class SidecarApp:
     """业务端点的状态与逻辑：四区、任务表、待确认计划。
 
@@ -245,7 +231,6 @@ class SidecarApp:
         pan_cmd: list[str] | None = None,
         crypto=None,
         builtin_path: str | Path | None = None,
-        openlist_client=None,
         watch_stable_seconds: float = 10.0,
         watch_interval: float = 2.0,
         quarantine_token_ttl_seconds: float = QUARANTINE_TOKEN_TTL_SECONDS,
@@ -282,7 +267,6 @@ class SidecarApp:
             self._builtin = {}
             self._builtin_error = str(e)
         self._pan = None
-        self.openlist = openlist_client
         # 多工作区（issue #60）：最近列表落本机配置；workspace_config
         # 不给就纯内存（测试/嵌入），生产入口 main() 传默认配置路径。
         # 启动即 touch 当前工作区：Tauri 壳下次启动读 last 恢复它。
@@ -851,9 +835,8 @@ class SidecarApp:
                 retry_of=job_id,
             )
         if kind == "openlist":
-            if not params.get("path"):
-                raise _bad("retry_unsupported", "这个 OpenList 任务没存原路径，重新提交")
-            return self.openlist_download({"path": params["path"]}, retry_of=job_id)
+            # 历史任务：OpenList 中转已弃用（#162），不再重试，贴分享链接重下。
+            raise _bad("retry_unsupported", "旧版中转任务已停用，把分享链接贴到下载页重新下载")
         raise _bad("retry_unsupported", f"任务类型 {kind} 不支持重试")
 
     # -- 密码库 -------------------------------------------------------------
@@ -1043,14 +1026,6 @@ class SidecarApp:
                     "configured": True,
                     "detail": "监控 downloads 区顶层：新包落稳后 SSE 提示，不自动解压；"
                     "启动前已有文件不重报",
-                },
-                "openlist": {
-                    "configured": self.openlist is not None,
-                    "detail": (
-                        "OpenList 渠道就绪：枚举/下载可用"
-                        if self.openlist is not None
-                        else "未配置 GG_AGENT_OPENLIST_URL/TOKEN，OpenList 渠道不可用"
-                    ),
                 },
             },
             "user_notice": USER_NOTICE,
@@ -2496,12 +2471,72 @@ class SidecarApp:
         return self._pan
 
     def pan_providers(self) -> dict:
-        """网盘清单（#123/#124）：登录入口按 OpenList 驱动生成。"""
-        return {
-            "providers": pan_providers(
-                openlist_configured=self.openlist is not None,
+        """网盘清单（#123/#124/#162）：各网盘独立登录，不走中转。"""
+        return {"providers": pan_providers(pan_engine_configured=bool(self._pan_cmd))}
+
+    def qr_start(self, provider: str) -> dict:
+        """网盘扫码登录出码（#91/#40）：image 是 dataURL，前端直接塞 <img>；
+        扫码进度拿返回的 id 问 qr_poll。首钩/换号都走这条通道，不用人去引擎 GUI。"""
+        if provider not in QR_PROVIDERS:
+            raise _bad(
+                "provider_not_qr",
+                f"{provider} 不走扫码登录：免登录的贴链接直接下，"
+                "其余走独立登录模块（见网盘清单），不放假按钮。",
             )
-        }
+        if not self._pan_cmd:
+            raise ApiError(
+                501,
+                "pan_engine_not_configured",
+                "未配置 pan-engine（GG_AGENT_PAN_ENGINE），扫码登录不可用。",
+            )
+        from gg_agent.m1_downloader.pan_engine import PanEngineError
+
+        try:
+            return self._pan_client().start_qr(provider)
+        except PanEngineError as e:
+            raise ApiError(502, "pan_engine_error", str(e)) from e
+
+    def qr_poll(self, provider: str, qr_id: str) -> dict:
+        """查一次扫码结果：state 是 waiting/scanned/confirmed/expired/rejected，
+        confirmed 才是登录生效（引擎这时已存好账号，带回 account）。"""
+        if not self._pan_cmd:
+            raise ApiError(
+                501,
+                "pan_engine_not_configured",
+                "未配置 pan-engine（GG_AGENT_PAN_ENGINE），扫码登录不可用。",
+            )
+        if (
+            not provider
+            or not qr_id
+            or len(provider) > 64
+            or len(qr_id) > 256
+            or any(ord(c) < 32 for c in provider + qr_id)
+        ):
+            raise _bad("invalid_qr", "provider 和 qr_id 都要带")
+        from gg_agent.m1_downloader.pan_engine import PanEngineError
+
+        try:
+            return self._pan_client().poll_qr(provider, qr_id)
+        except PanEngineError as e:
+            raise ApiError(502, "pan_engine_error", str(e)) from e
+
+    def qr_status(self) -> dict:
+        """验证码挂起列表（pendingCaptchas）：下载途中网盘要验证码时用。
+        这不是扫码登录进度——二维码 id 不会出现在这里，进度问 qr_poll。"""
+        if not self._pan_cmd:
+            raise ApiError(
+                501,
+                "pan_engine_not_configured",
+                "未配置 pan-engine（GG_AGENT_PAN_ENGINE），验证码查询不可用。",
+            )
+        from gg_agent.m1_downloader.pan_engine import PanEngineError
+
+        try:
+            caps = self._pan_client().pending_captchas()
+        except PanEngineError as e:
+            raise ApiError(502, "pan_engine_error", str(e)) from e
+        entries = caps if isinstance(caps, list) else caps.get("captchas", caps.get("entries", []))
+        return {"pending": entries}
 
     def download_job(self, body: dict, retry_of: str | None = None) -> dict:
         text = body.get("text") or body.get("url") or ""
@@ -2740,84 +2775,6 @@ class SidecarApp:
             "pan_engine_configured": bool(self._pan_cmd),
             "user_notice": USER_NOTICE,
         }
-
-    # -- OpenList 渠道（网盘中转：迅雷/UC/115/飞猫等 81 驱动，见 docs/channel-roadmap.md）
-    def openlist_list(self, body: dict) -> dict:
-        if self.openlist is None:
-            raise _bad(
-                "openlist_not_configured",
-                "未配置 GG_AGENT_OPENLIST_URL/TOKEN，OpenList 渠道不可用",
-            )
-        path = body.get("path") or "/"
-        if not isinstance(path, str) or "\x00" in path:
-            raise _bad("invalid_path", "path 必须是非空字符串")
-        try:
-            entries = self.openlist.list(path)
-        except OpenListError as e:
-            raise _openlist_api_error(e) from e
-        return {
-            "path": path,
-            "entries": [{k: f.get(k) for k in ("name", "is_dir", "size")} for f in entries],
-        }
-
-    def openlist_download(self, body: dict, retry_of: str | None = None) -> dict:
-        if self.openlist is None:
-            raise _bad(
-                "openlist_not_configured",
-                "未配置 GG_AGENT_OPENLIST_URL/TOKEN，OpenList 渠道不可用",
-            )
-        src = body.get("path") or ""
-        if not isinstance(src, str) or not src.strip() or "\x00" in src:
-            raise _bad("invalid_path", "path 必须是 OpenList 内的路径")
-        job = self._new_job(
-            "openlist", Path(src).name, params={"path": src.strip()}, retry_of=retry_of
-        )
-        should_cancel = self._should_cancel(job)
-
-        def work():
-            last = [0.0]
-
-            def progress(done, total):
-                now = time.time()
-                if now - last[0] < 0.2 and done != total:
-                    return  # 与直链同节流：进度落库不用每 256KB 一写
-                last[0] = now
-                self._update_job(
-                    job,
-                    progress=(done / total) if total else None,
-                    message=f"已下 {done} 字节" + (f" / {total}" if total else "（总长未知）"),
-                )
-
-            check_cancel(should_cancel)
-            # 旧签名客户端（测试替身）不传 should_cancel，取消退化为
-            # 入口检查点；真 OpenListClient 透传到 direct_download 逐块查。
-            extra = {}
-            params = inspect.signature(self.openlist.download).parameters
-            if "should_cancel" in params or any(
-                v.kind is inspect.Parameter.VAR_KEYWORD for v in params.values()
-            ):
-                extra["should_cancel"] = should_cancel
-            try:
-                path = self.openlist.download(
-                    src.strip(), self.ws.root / "downloads", on_progress=progress, **extra
-                )
-            except OpenListError as e:
-                raise _openlist_api_error(e) from e
-            return {
-                "route": "openlist",
-                "path": self.rel(path),
-                "size": path.stat().st_size,
-            }
-
-        self._run_job(
-            job,
-            work,
-            on_cancel=lambda: {
-                "message": "OpenList 下载已取消，.part 保留在 downloads 区，重试可续传",
-                "route": "openlist",
-            },
-        )
-        return job
 
     # -- 清理：计划 → 确认 → 执行 -------------------------------------------
     def _store_plan(self, store: dict, plan_id: str, plan) -> None:
@@ -3854,16 +3811,6 @@ def _pan_cmd_from_env() -> list[str] | None:
     return shlex.split(raw) if raw else None
 
 
-def _openlist_client_from_env():
-    url = os.environ.get("GG_AGENT_OPENLIST_URL", "").strip()
-    token = os.environ.get("GG_AGENT_OPENLIST_TOKEN", "").strip()
-    if not url or not token:
-        return None
-    from gg_agent.m1_downloader.openlist_client import OpenListClient
-
-    return OpenListClient(url, token)
-
-
 def make_server(
     port: int = 0,
     token: str | None = None,
@@ -3871,7 +3818,6 @@ def make_server(
     pan_cmd: list[str] | None = None,
     crypto=None,
     builtin_path: str | Path | None = None,
-    openlist_client=None,
     watch_stable_seconds: float = 10.0,
     watch_interval: float = 2.0,
     quarantine_token_ttl_seconds: float = QUARANTINE_TOKEN_TTL_SECONDS,
@@ -3900,9 +3846,6 @@ def make_server(
             pan_cmd=pan_cmd if pan_cmd is not None else _pan_cmd_from_env(),
             crypto=crypto,
             builtin_path=builtin_path,
-            openlist_client=openlist_client
-            if openlist_client is not None
-            else _openlist_client_from_env(),
             watch_stable_seconds=watch_stable_seconds,
             watch_interval=watch_interval,
             quarantine_token_ttl_seconds=quarantine_token_ttl_seconds,
@@ -4134,6 +4077,18 @@ def make_server(
                     ),
                     ("POST", "/api/downloads"): lambda: (202, {"job": app.download_job(body)}),
                     ("GET", "/api/downloads"): lambda: (200, app.downloads()),
+                    ("POST", "/api/downloads/qr/start"): lambda: (
+                        200,
+                        app.qr_start(str(body.get("provider") or "baidu")),
+                    ),
+                    ("GET", "/api/downloads/qr/status"): lambda: (200, app.qr_status()),
+                    ("GET", "/api/downloads/qr/poll"): lambda: (
+                        200,
+                        app.qr_poll(
+                            str((query.get("provider") or [""])[0]),
+                            str((query.get("qr_id") or [""])[0]),
+                        ),
+                    ),
                     ("GET", "/api/downloads/pan-providers"): lambda: (200, app.pan_providers()),
                     ("POST", "/api/cleanup/plan"): lambda: (200, app.cleanup_plan(body)),
                     ("POST", "/api/cleanup/confirm"): lambda: (200, app.cleanup_confirm(body)),
@@ -4217,14 +4172,6 @@ def make_server(
                     ("POST", "/api/translate/patch-check"): lambda: (
                         200,
                         app.patch_check(body),
-                    ),
-                    ("GET", "/api/openlist/list"): lambda: (
-                        200,
-                        app.openlist_list({"path": (query.get("path") or ["/"])[0]}),
-                    ),
-                    ("POST", "/api/openlist/download"): lambda: (
-                        202,
-                        {"job": app.openlist_download(body)},
                     ),
                 }
                 if job_match:

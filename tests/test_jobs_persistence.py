@@ -4,8 +4,7 @@
 续传重试），解压走真 zip/真加密包，重启是真关服务器再起一个同工作区
 的。两个例外如实标注：解压取消用「放慢的真后端」（逐文件写盘+查取消，
 只是加了 sleep，不然小包在取消请求到达前就解完了，测的是竞速不是语义；
-调度器逐成员检查另有计数型 should_cancel 的确定性用例），OpenList
-上游不在本机，用尊重 should_cancel 的假客户端验侧车接线。
+调度器逐成员检查另有计数型 should_cancel 的确定性用例）。
 """
 
 import http.server
@@ -25,7 +24,7 @@ import pytest
 from gg_agent.agent.tools import Workspace
 from gg_agent.core.cancel import JobCancelled
 from gg_agent.m2_extractor.scheduler import Scheduler, ZipBackend
-from gg_agent.server import SidecarApp, make_server
+from gg_agent.server import ApiError, SidecarApp, make_server
 from tests.test_api_error_contract import assert_error, assert_job_error
 
 TOK = "t" * 24
@@ -431,46 +430,12 @@ def test_queued_cancel_never_runs_fn(tmp_path):
     assert app.job(job["id"])["status"] == "cancelled"
 
 
-def test_openlist_cancel_and_retry_wiring(tmp_path):
-    """OpenList 上游不在本机：假客户端尊重 should_cancel、真写 .part，
-    验的是侧车取消/重试接线，不是上游协议（那在 test_openlist.py）。"""
-    from gg_agent.core.cancel import check_cancel
-
-    class SlowClient:
-        def __init__(self):
-            self.calls = 0
-
-        def download(self, src, dest_dir, on_progress=None, should_cancel=None):
-            self.calls += 1
-            part = Path(dest_dir) / "game.zip.part"
-            if self.calls == 1:
-                with open(part, "wb") as f:
-                    for _ in range(100):
-                        check_cancel(should_cancel)
-                        f.write(b"x" * 1024)
-                        f.flush()
-                        time.sleep(0.02)
-            dest = Path(dest_dir) / "game.zip"
-            part.replace(dest)
-            return dest
-
-    client = SlowClient()
-    srv, _ = make_server(token=TOK, workspace=tmp_path / "ws", pan_cmd=[], openlist_client=client)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    try:
-        c = Client(srv.server_address[1])
-        code, data = c.post("/api/openlist/download", {"path": "/local/game.zip"})
-        assert code == 202, data
-        job_id = data["job"]["id"]
-        time.sleep(0.3)
-        assert c.post(f"/api/jobs/{job_id}/cancel")[0] in (200, 202)
-        job = c.wait_job(job_id)
-        assert job["status"] == "cancelled", job
-        assert (tmp_path / "ws" / "downloads" / "game.zip.part").exists()
-        code, data = c.post(f"/api/jobs/{job_id}/retry")
-        assert code == 202 and data["job"]["retry_of"] == job_id
-        job2 = c.wait_job(data["job"]["id"])
-        assert job2["status"] == "done", job2
-        assert (tmp_path / "ws" / "downloads" / "game.zip").exists()
-    finally:
-        srv.shutdown()
+def test_historical_openlist_job_retry_unsupported(tmp_path):
+    """#162：旧版中转任务留在历史里可查，重试诚实报错引导贴分享链接。"""
+    app = SidecarApp(Workspace(tmp_path / "ws"), pan_cmd=[])
+    job = app._new_job("openlist", "game.zip", params={"path": "/local/game.zip"})
+    app._update_job(job, status="failed")
+    with pytest.raises(ApiError) as e:
+        app.retry_job(job["id"], {})
+    assert e.value.code == "retry_unsupported"
+    assert "分享链接" in e.value.message

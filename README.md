@@ -72,7 +72,7 @@
 |---|---|---|
 | 直链下载 | ✅ 已可用 | 装了 aria2c 走 RPC 多连接（默认 8、上限 16），没装自动回退标准库 Range 断点续传；SHA256 校验、真实字节进度（SSE 推送）。磁力/BT 目前只有库函数，侧车端点还没接线，不冒充 GUI 能下 |
 | 网盘下载（pan-engine） | ✅ 已可用* | 夸克全链路真机实测（识别、入队、续传、校验）；百度扫码登录+转存入队+下载启动已验证（免费档限速，大文件完整下载待补）；123 入队正常（受平台免费流量限制）；Mega 识别通过。*需自行配置外部引擎，见下 |
-| OpenList 渠道 | ✅ 已接入* | 经用户自装的 OpenList 实例枚举与下载（迅雷/UC/115 等驱动在 OpenList 侧登录，凭证不进 GG-Agent）；本地实例枚举/下载/完整性验过，各网盘真账号待逐个实测。*需配置 `GG_AGENT_OPENLIST_URL` + token |
+| 各网盘独立登录 | 🧪 部分 | 百度/夸克/123 扫码、Mega 免登已接；阿里/UC/天翼/移动/115 等独立模块待接（#162，OpenList 中转已弃用） |
 | 监控目录 | ✅ 已可用 | 手动下载落进 downloads 区后，完成判定（稳定计时+临时后缀黑名单）通过才发 SSE 提示，不会把没下完的文件当成品 |
 | 智能解压 | ✅ 已可用 | 魔数认格式不信后缀、嵌套包、分卷完整性与改名修复、CP932 日文文件名、图种/自解压/NSIS/裸分卷等形态识别、损坏包逐文件救援、路径穿越与符号链接拦截；可选 py7zr 进程内后端（密码不上命令行，是否进安装包未定） |
 | 解压密码库 | ✅ 已可用 | GUI 可添加/列表/显示/删除/可读性检查，自动试候选密码，密码只在内存里过手；内置字典已接线且首批社区通用密码已随 2026-12-22 拍板落地（内容与来源逐项标注在 assets/pwd_dict/README.md，配套 endpoints.json 可配共享库端点、默认不配置即零网络请求）。Windows DPAPI / Linux 系统钥匙串真机存取待验，没凭证后端时拒绝明文保存 |
@@ -86,7 +86,7 @@
 | 引擎检测 | ✅ 已可用 | Unity / RPG Maker / Kirikiri / Ren'Py 等，认不出就说认不出 |
 | LunaTranslator 翻译 | 🧪 实验中 | 配置已对齐上游真实 schema 并合并，真游戏出中文待 Windows 真机收口 |
 | Ollama 本地翻译 | 🧪 实验中 | 日文→中文真机跑通过，完整工作流还在接 |
-| 迅雷 / UC / 115 等网盘 | 🧪 待实测 | 经 OpenList 渠道接入（见上），驱动在 OpenList 侧；各网盘真账号登录与下载待逐个实测，不先把图标画上 |
+| 迅雷 / UC / 115 等网盘 | 🧪 待实测 | 独立登录模块待接（#162），各网盘真账号登录与下载待逐个实测 |
 | 在线搜汉化资源 | 📋 规划中 | 还没有资源站数据源，API 如实返回 501，不假装有源 |
 | 存档与数据修改（M4） | 📋 规划中 | 只读解析与备份优先，写数据不会在没备份时上线 |
 | Windows / Linux 安装包 | 📋 规划中 | Linux PyInstaller 试打包跑通过，正式打包与签名还没做 |
@@ -121,7 +121,7 @@ uv run python scripts/dev.py
 
 打开 http://127.0.0.1:1420 就能用，不用填任何密钥。本地连接 token 每次启动自动随机生成，同时传给侧车和前端代理、由代理在服务端注入，浏览器里没有、也不打印；它只是防止本机其他网页乱连后台。桌面安装包版同样自动生成传递。端点、安全形状和还没接的东西，[docs/sidecar-api.md](docs/sidecar-api.md) 写得很细。
 
-网盘下载是可选外挂：配置 `GG_AGENT_PAN_ENGINE` 指向你自己的 pan-engine 进程（见 [渠道规划](docs/channel-roadmap.md)）才会启用；或配置 `GG_AGENT_OPENLIST_URL` + `GG_AGENT_OPENLIST_TOKEN` 连你自装的 [OpenList](https://github.com/OpenListTeam/OpenList) 实例。都没配置时网盘链接会明确报错，不会假装入队。Tauri 桌面壳在 macOS 上跑通过调试包（spawn 侧车、读端口/token、退出收子进程），Windows 真机窗口启动还在收口；开发模式（浏览器 + 侧车）不需要 Rust。
+网盘下载是可选外挂：配置 `GG_AGENT_PAN_ENGINE` 指向你自己的 pan-engine 进程（见 [渠道规划](docs/channel-roadmap.md)）才会启用；都没配置时网盘链接会明确报错，不会假装入队。Tauri 桌面壳在 macOS 上跑通过调试包（spawn 侧车、读端口/token、退出收子进程），Windows 真机窗口启动还在收口；开发模式（浏览器 + 侧车）不需要 Rust。
 
 ## 给 AI Agent 用（MCP）
 
@@ -141,7 +141,7 @@ flowchart LR
     Tauri["Tauri 2 桌面壳（Rust）"] -->|"spawn + 读端口/token"| Sidecar
     Agent["MCP 客户端（AI Agent）"] -->|"stdio"| Registry["工具注册表（确认门）"]
     Sidecar --> Registry
-    Registry --> M1["M1 下载<br/>直链 aria2 / pan-engine / OpenList / 监控目录"]
+    Registry --> M1["M1 下载<br/>直链 aria2 / pan-engine / 监控目录"]
     Registry --> M2["M2 解压<br/>7-Zip / UnRAR / py7zr"]
     Registry --> M3["M3 翻译<br/>LunaTranslator / Ollama"]
     Registry --> M5["M5 游戏库与清理<br/>四区 / 隔离区 / 启动前体检"]
@@ -155,7 +155,7 @@ flowchart LR
 
 ## 路线图
 
-已落地（v0.1.0 开发版）：直链（aria2 多连接/标准库回退）与夸克下载、OpenList 渠道、监控目录、智能解压与密码库 GUI（内置字典首批 + 本地字典 + 可选共享库指纹查询）、游戏库（资料封面/启动前体检）与隔离区清理/恢复/purge、任务持久化取消重试、多工作区、存档多位置备份恢复、转区启动降级链、VNDB 数据源后端、Luna WebSocket 原文消费端、前端工作台与 Agent 入库流程、MCP 六工具。变更细节见 [CHANGELOG.md](CHANGELOG.md)。
+已落地（v0.1.0 开发版）：直链（aria2 多连接/标准库回退）与夸克下载、监控目录、智能解压与密码库 GUI（内置字典首批 + 本地字典 + 可选共享库指纹查询）、游戏库（资料封面/启动前体检）与隔离区清理/恢复/purge、任务持久化取消重试、多工作区、存档多位置备份恢复、转区启动降级链、VNDB 数据源后端、Luna WebSocket 原文消费端、前端工作台与 Agent 入库流程、MCP 六工具。变更细节见 [CHANGELOG.md](CHANGELOG.md)。
 
 还没收口的，按依赖排：
 
@@ -175,7 +175,7 @@ flowchart LR
 不要。MIT 开源，跑在你自己机器上，没有我们的服务器。网盘和 Ollama 用的是你自己的账号与本地模型。
 
 **支持哪些网盘？**
-直链下载开箱可用。经你自己配置的 pan-engine：夸克全链路真机实测通过，百度扫码+转存+下载启动已验证（免费档限速），123 入队正常，Mega 识别通过。迅雷、UC、115 经你自装的 OpenList 实例接入，驱动登录在 OpenList 侧，各网盘真账号待逐个实测。
+直链下载开箱可用。经你自己配置的 pan-engine：夸克全链路真机实测通过，百度扫码+转存+下载启动已验证（免费档限速），123 入队正常，Mega 识别通过。迅雷、UC、115 等独立登录模块待接，各网盘真账号待逐个实测（#162）。
 
 **我的解压密码和网盘登录态安全吗？**
 它们只存在本机，本地加密，不进 Git、不进日志、不上传。解压密码连任务记录和错误消息都不进。唯一已知限制是 Windows 版 7-Zip 的密码只能走命令行（进程短生命周期、日志脱敏），这点我们写在明处。
@@ -193,7 +193,7 @@ LunaTranslator 是很好的实时翻译工具，GG-Agent 不替代它，而是�
 站在这些项目肩膀上（许可证以各上游仓库为准，GG-Agent 只做外部进程调用或连本地实例，不链接、不打包 GPL/AGPL 组件）：
 
 - [LunaTranslator](https://github.com/HIllya51/LunaTranslator)（GPLv3）· [7-Zip](https://www.7-zip.org/)（LGPL）· UnRAR（免费分发，源码受限）· [py7zr](https://github.com/miurahr/py7zr)（LGPL-2.1，可选后端）
-- pan-engine（GPL-3.0，外部进程 JSON 协议）· [OpenList](https://github.com/OpenListTeam/OpenList)（AGPL-3.0，用户自装、只连本地实例）· [Ollama](https://ollama.com/)（MIT）
+- pan-engine（GPL-3.0，外部进程 JSON 协议）· [Ollama](https://ollama.com/)（MIT）
 - [Tauri](https://tauri.app/)（MIT/Apache-2.0）· React / Vite 等前端工具链
 
 完整调研与许可证合规策略见 [docs/reference-projects.md](docs/reference-projects.md) 和 [渠道规划](docs/channel-roadmap.md)。

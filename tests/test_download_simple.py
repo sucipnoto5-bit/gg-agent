@@ -1,4 +1,4 @@
-"""下载极简化（#124）：磁力识别/路由、网盘清单、扫码 provider 校验。"""
+"""下载极简化（#124/#162）：磁力识别/路由、独立网盘清单、扫码校验、分享核心路径。"""
 
 from __future__ import annotations
 
@@ -36,8 +36,10 @@ def test_pan_providers_cover_common_drives():
 def test_pan_providers_status_honest():
     rows = {p["id"]: p for p in pan_providers(False)}
     assert rows["mega"]["ready"] is True
-    assert rows["aliyun"]["ready"] is False and "OpenList" in rows["aliyun"]["note"]
-    assert rows["baidu"]["ready"] is False and "OpenList" in rows["baidu"]["note"]
+    assert rows["aliyun"]["login"] == "web" and rows["aliyun"]["ready"] is False
+    assert "独立登录" in rows["aliyun"]["note"] and "OpenList" not in rows["aliyun"]["note"]
+    assert rows["baidu"]["login"] == "qr" and rows["baidu"]["ready"] is False
+    assert all(p["login"] != "openlist" for p in rows.values())
     assert rows["pikpak"]["ready"] is False
 
 
@@ -47,6 +49,13 @@ def test_detect_magnet_and_pan(tmp_path):
     assert found["magnet"]
     found = app.detect_links("https://www.alipan.com/s/abc 提取码: 1234")
     assert found["pan"] and not found["direct"]
+
+
+def test_qr_rejects_non_qr_provider(tmp_path):
+    app = _app(tmp_path)
+    with pytest.raises(ApiError) as e:
+        app.qr_start("mega")
+    assert e.value.code == "provider_not_qr"
 
 
 def test_telegram_provider_and_detect(tmp_path):
@@ -77,3 +86,21 @@ def test_telegram_embed_parse():
     assert parse_embed_html(page) == {"url": "https://cdn.example/f.zip", "name": "game.zip"}
     assert parse_embed_html("<p>只有文字</p>") is None
     assert parse_telegram_link("https://t.me/s/chan_name/9").kind == "public"
+
+
+def test_share_link_core_path_no_openlist(tmp_path):
+    """#162 核心路径：分享链接解析转存走 pan-engine，不经中转。
+
+    未配置引擎时如实报错（不假装入队、不提中转）；配置 mock 引擎时
+    分享文案（含提取码）真提交下载任务。真账号扫码/转存等 Windows 真机。
+    """
+    app = _app(tmp_path)
+    with pytest.raises(ApiError) as e:
+        app.download_job({"text": "https://pan.quark.cn/s/abc123 提取码: 8888"})
+    assert e.value.code == "pan_engine_not_configured"
+    assert "OpenList" not in e.value.message
+    status = app.status()
+    assert "openlist" not in status["capabilities"]
+    providers = app.pan_providers()["providers"]
+    assert len(providers) == 14
+    assert all(p["login"] != "openlist" for p in providers)
