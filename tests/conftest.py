@@ -1,4 +1,4 @@
-"""全局测试隔离：把 GG_AGENT_CONFIG 钉到临时目录。
+r"""全局测试隔离：把 GG_AGENT_CONFIG 钉到临时目录。
 
 sidecar 相关测试会以子进程拉起 server.py，子进程继承本进程环境——
 不隔离的话，测试会把真实用户配置（%APPDATA%\gg-agent\workspaces.json）
