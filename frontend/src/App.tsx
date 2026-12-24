@@ -63,6 +63,7 @@ import dropboxIcon from "./assets/pan/dropbox.svg";
 import megaIcon from "./assets/pan/mega.svg";
 import pikpakIcon from "./assets/pan/pikpak.svg";
 import telegramIcon from "./assets/pan/telegram.svg";
+import xunleiIcon from "./assets/pan/xunlei.svg";
 
 // 网盘清单（#123/#124/#162）：官方 logo 随包，各网盘独立登录模块。
 // qr=扫码登录获取凭证；web=独立网页登录模块待接；none=免登；pending=待接明说。
@@ -76,6 +77,7 @@ const PAN_PROVIDERS = [
   { id: "tianyi", name: "天翼云盘", icon: tianyiIcon, login: "web" },
   { id: "yidong", name: "移动云盘", icon: yidongIcon, login: "web" },
   { id: "115", name: "115网盘", icon: pan115Icon, login: "web" },
+  { id: "xunlei", name: "迅雷云盘", icon: xunleiIcon, login: "web" },
   { id: "gdrive", name: "Google Drive", icon: gdriveIcon, login: "web" },
   { id: "onedrive", name: "OneDrive", icon: onedriveIcon, login: "web" },
   { id: "dropbox", name: "Dropbox", icon: dropboxIcon, login: "web" },
@@ -89,7 +91,7 @@ function linkKind(text: string): string {
   if (!t) return "";
   if (/magnet:\?/i.test(t)) return "识别为磁力链接，点下载即可";
   if (/(t\.me|telegram\.me)\//i.test(t)) return "识别为 Telegram 链接，公开频道点下载即可，私有频道需登录";
-  if (/(pan\.quark\.cn|pan\.baidu\.com|123pan|123865|mega\.nz|alipan\.com|drive\.uc\.cn|cloud\.189\.cn|yun\.139\.com|115\.com|drive\.google\.com|onedrive\.live\.com|1drv\.ms|dropbox\.com|pikpak\.com)/i.test(t))
+  if (/(pan\.quark\.cn|pan\.baidu\.com|123pan|123865|mega\.nz|alipan\.com|drive\.uc\.cn|cloud\.189\.cn|yun\.139\.com|115\.com|pan\.xunlei\.com|drive\.google\.com|onedrive\.live\.com|1drv\.ms|dropbox\.com|pikpak\.com)/i.test(t))
     return "识别为网盘分享链接，点下载即可";
   if (/https?:\/\//i.test(t)) return "识别为直链，点下载即可";
   return "贴上磁力、直链或网盘分享链接";
