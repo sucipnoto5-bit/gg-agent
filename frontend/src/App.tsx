@@ -49,20 +49,20 @@ import type {
 } from "./types/api";
 import "./App.css";
 import "./PanLogin.css";
-import baiduIcon from "./assets/pan/baidu.png";
-import quarkIcon from "./assets/pan/quark.png";
-import pan123Icon from "./assets/pan/pan123.png";
-import aliyunIcon from "./assets/pan/aliyun.png";
-import ucIcon from "./assets/pan/uc.png";
-import tianyiIcon from "./assets/pan/tianyi.png";
-import yidongIcon from "./assets/pan/yidong.png";
-import pan115Icon from "./assets/pan/115.png";
-import gdriveIcon from "./assets/pan/gdrive.png";
-import onedriveIcon from "./assets/pan/onedrive.png";
-import dropboxIcon from "./assets/pan/dropbox.png";
-import megaIcon from "./assets/pan/mega.png";
-import pikpakIcon from "./assets/pan/pikpak.png";
-import telegramIcon from "./assets/pan/telegram.png";
+import baiduIcon from "./assets/pan/baidu.svg";
+import quarkIcon from "./assets/pan/quark.svg";
+import pan123Icon from "./assets/pan/pan123.svg";
+import aliyunIcon from "./assets/pan/aliyun.svg";
+import ucIcon from "./assets/pan/uc.svg";
+import tianyiIcon from "./assets/pan/tianyi.svg";
+import yidongIcon from "./assets/pan/yidong.svg";
+import pan115Icon from "./assets/pan/115.svg";
+import gdriveIcon from "./assets/pan/gdrive.svg";
+import onedriveIcon from "./assets/pan/onedrive.svg";
+import dropboxIcon from "./assets/pan/dropbox.svg";
+import megaIcon from "./assets/pan/mega.svg";
+import pikpakIcon from "./assets/pan/pikpak.svg";
+import telegramIcon from "./assets/pan/telegram.svg";
 
 // 网盘清单（#123/#124/#162）：官方 logo 随包，各网盘独立登录模块。
 // qr=扫码登录获取凭证；web=独立网页登录模块待接；none=免登；pending=待接明说。
