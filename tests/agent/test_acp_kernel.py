@@ -46,11 +46,14 @@ def session_text(session):
 def test_discover_kernels_custom_and_fallback():
     found = discover_kernels(mock_env())
     assert found[0]["id"] == "custom" and found[0]["available"]
-    # PATH 里什么都没有：三内核全不可用，明说降级
+    # PATH 里什么都没有：四内核全不可用，明说降级
     empty = discover_kernels({}, which=lambda _: None)
-    assert [k["id"] for k in empty] == ["codex", "claude", "gemini"]
+    assert [k["id"] for k in empty] == ["codex", "claude", "gemini", "dsh"]
     assert not any(k["available"] for k in empty)
     assert all(k["install_hint"] for k in empty)
+    # DSH 走它自带的标准 ACP v1 服务端（dsh --profile acp），不是适配器
+    dsh = next(k for k in empty if k["id"] == "dsh")
+    assert dsh["command"] == ["dsh", "--profile", "acp"] and dsh["title"] == "DeepSeek Harness"
 
 
 def test_manager_no_kernel_fallback_message(tmp_path):

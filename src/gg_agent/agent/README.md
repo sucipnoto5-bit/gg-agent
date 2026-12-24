@@ -21,7 +21,8 @@ Agent 只做编排和决策，**不亲自实现任何底层能力**——解压�
 
 - 内核发现：`codex-acp`（@agentclientprotocol/codex-acp）、
   `claude-agent-acp`（@agentclientprotocol/claude-agent-acp）、
-  `gemini --acp`；`GG_AGENT_ACP_KERNEL` 指定优先，
+  `gemini --acp`、`dsh --profile acp`（DeepSeek Harness 自带的标准
+  ACP v1 服务端，npm `@deepseek-ai/dsh`）；`GG_AGENT_ACP_KERNEL` 指定优先，
   `GG_AGENT_ACP_CMD` 自定义命令。没装任何内核时明说并降级
   确定性流水线（本地指令），不假装有模型。
 - 工具经 MCP 暴露给内核（`session/new` 的 mcpServers 指向
