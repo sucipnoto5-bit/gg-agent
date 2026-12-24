@@ -49,20 +49,21 @@ import type {
 } from "./types/api";
 import "./App.css";
 import "./PanLogin.css";
-import baiduIcon from "./assets/pan/baidu.png";
-import quarkIcon from "./assets/pan/quark.png";
-import pan123Icon from "./assets/pan/pan123.png";
-import aliyunIcon from "./assets/pan/aliyun.png";
-import ucIcon from "./assets/pan/uc.png";
-import tianyiIcon from "./assets/pan/tianyi.png";
-import yidongIcon from "./assets/pan/yidong.png";
-import pan115Icon from "./assets/pan/115.png";
-import gdriveIcon from "./assets/pan/gdrive.png";
-import onedriveIcon from "./assets/pan/onedrive.png";
-import dropboxIcon from "./assets/pan/dropbox.png";
-import megaIcon from "./assets/pan/mega.png";
-import pikpakIcon from "./assets/pan/pikpak.png";
-import telegramIcon from "./assets/pan/telegram.png";
+import baiduIcon from "./assets/pan/baidu.svg";
+import quarkIcon from "./assets/pan/quark.svg";
+import pan123Icon from "./assets/pan/pan123.svg";
+import aliyunIcon from "./assets/pan/aliyun.svg";
+import ucIcon from "./assets/pan/uc.svg";
+import tianyiIcon from "./assets/pan/tianyi.svg";
+import yidongIcon from "./assets/pan/yidong.svg";
+import pan115Icon from "./assets/pan/115.svg";
+import xunleiIcon from "./assets/pan/xunlei.svg";
+import gdriveIcon from "./assets/pan/gdrive.svg";
+import onedriveIcon from "./assets/pan/onedrive.svg";
+import dropboxIcon from "./assets/pan/dropbox.svg";
+import megaIcon from "./assets/pan/mega.svg";
+import pikpakIcon from "./assets/pan/pikpak.svg";
+import telegramIcon from "./assets/pan/telegram.svg";
 
 // 网盘清单（#123/#124）：官方 logo 随包，登录入口按驱动生成。
 // qr=扫码登录获取凭证；none=免登；pending=待接明说（官方 MCP 接入中）。
@@ -75,6 +76,7 @@ const PAN_PROVIDERS = [
   { id: "tianyi", name: "天翼云盘", icon: tianyiIcon, login: "pending" },
   { id: "yidong", name: "移动云盘", icon: yidongIcon, login: "pending" },
   { id: "115", name: "115网盘", icon: pan115Icon, login: "pending" },
+  { id: "xunlei", name: "迅雷云盘", icon: xunleiIcon, login: "pending" },
   { id: "gdrive", name: "Google Drive", icon: gdriveIcon, login: "pending" },
   { id: "onedrive", name: "OneDrive", icon: onedriveIcon, login: "pending" },
   { id: "dropbox", name: "Dropbox", icon: dropboxIcon, login: "pending" },
@@ -88,7 +90,7 @@ function linkKind(text: string): string {
   if (!t) return "";
   if (/magnet:\?/i.test(t)) return "识别为磁力链接，点下载即可";
   if (/(t\.me|telegram\.me)\//i.test(t)) return "识别为 Telegram 链接，公开频道点下载即可，私有频道需登录";
-  if (/(pan\.quark\.cn|pan\.baidu\.com|123pan|123865|mega\.nz|alipan\.com|drive\.uc\.cn|cloud\.189\.cn|yun\.139\.com|115\.com|drive\.google\.com|onedrive\.live\.com|1drv\.ms|dropbox\.com|pikpak\.com)/i.test(t))
+  if (/(pan\.quark\.cn|pan\.baidu\.com|123pan|123865|mega\.nz|alipan\.com|drive\.uc\.cn|cloud\.189\.cn|yun\.139\.com|115\.com|pan\.xunlei\.com|drive\.google\.com|onedrive\.live\.com|1drv\.ms|dropbox\.com|pikpak\.com)/i.test(t))
     return "识别为网盘分享链接，点下载即可";
   if (/https?:\/\//i.test(t)) return "识别为直链，点下载即可";
   return "贴上磁力、直链或网盘分享链接";

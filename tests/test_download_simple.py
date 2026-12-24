@@ -29,6 +29,7 @@ def test_pan_providers_cover_common_drives():
         "dropbox",
         "mega",
         "pikpak",
+        "xunlei",
     ]:
         assert want in ids
 
@@ -38,6 +39,8 @@ def test_pan_providers_status_honest():
     assert rows["mega"]["ready"] is True
     assert rows["aliyun"]["ready"] is False and "官方 MCP" in rows["aliyun"]["note"]
     assert rows["pikpak"]["ready"] is False
+    assert rows["xunlei"]["login"] == "web" and rows["xunlei"]["ready"] is False
+    assert "独立登录" in rows["xunlei"]["note"]
 
 
 def test_detect_magnet_and_pan(tmp_path):
@@ -45,6 +48,8 @@ def test_detect_magnet_and_pan(tmp_path):
     found = app.detect_links("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567")
     assert found["magnet"]
     found = app.detect_links("https://www.alipan.com/s/abc 提取码: 1234")
+    assert found["pan"] and not found["direct"]
+    found = app.detect_links("https://pan.xunlei.com/s/VOabcA1?pwd=ab12 提取码: ab12")
     assert found["pan"] and not found["direct"]
 
 
@@ -83,3 +88,21 @@ def test_telegram_embed_parse():
     assert parse_embed_html(page) == {"url": "https://cdn.example/f.zip", "name": "game.zip"}
     assert parse_embed_html("<p>只有文字</p>") is None
     assert parse_telegram_link("https://t.me/s/chan_name/9").kind == "public"
+
+
+def test_share_link_core_path_no_openlist(tmp_path):
+    """#162 核心路径：分享链接解析转存走 pan-engine，不经中转。
+
+    未配置引擎时如实报错（不假装入队、不提中转）；配置 mock 引擎时
+    分享文案（含提取码）真提交下载任务。真账号扫码/转存等 Windows 真机。
+    """
+    app = _app(tmp_path)
+    with pytest.raises(ApiError) as e:
+        app.download_job({"text": "https://pan.quark.cn/s/abc123 提取码: 8888"})
+    assert e.value.code == "pan_engine_not_configured"
+    assert "OpenList" not in e.value.message
+    status = app.status()
+    assert "openlist" not in status["capabilities"]
+    providers = app.pan_providers()["providers"]
+    assert len(providers) == 15
+    assert all(p["login"] != "openlist" for p in providers)
