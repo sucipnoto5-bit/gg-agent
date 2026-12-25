@@ -9,7 +9,7 @@ import type {
   Game, GameMetaResult, LaunchPlan, LaunchResult, PatchCheckResponse, PatchEdition, PrelaunchReport, VndbMatch,
 } from "../types/api";
 import {
-  launchResultLine, launchToolName, patchAnnotationLine, patchCompatHeadline, vndbCandidateLine,
+  launchResultLine, launchToolName, patchAnnotationLine, patchCompatHeadline, unityXunityLine, vndbCandidateLine,
   vndbReleaseLine, vndbSourceNote, vndbStatusLabel, vndbStatusLine, type Page,
 } from "./model";
 
@@ -153,7 +153,8 @@ export function GameDetails({ game, onManage, onUpdated }: {
     setEngine("检测中…");
     try {
       const result = await api.engine(game.path);
-      setEngine(result.engine === "unknown" ? "暂未识别" : result.engine);
+      setEngine(result.unity_xunity ? unityXunityLine(result.unity_xunity)
+        : result.engine === "unknown" ? "暂未识别" : result.engine);
     } catch { setEngine("无法读取游戏目录"); }
   }
   async function check() {

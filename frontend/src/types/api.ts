@@ -455,6 +455,24 @@ export interface ParsedShare {
 }
 
 export type GameEngine = "unity" | "renpy" | "rpgmaker" | "kirikiri" | "unknown";
+/** Unity 自动装 XUnity 判定/选包计划（issue #36）：只读计划，下载安装待真机。 */
+export interface UnityXunityPlan {
+  status: "ready" | "already_installed" | "blocked" | "not_unity";
+  inspection: {
+    is_unity: boolean;
+    backend: "mono" | "il2cpp" | "conflict" | "unknown";
+    arch: string;
+    bits: number | null;
+    main_exe: string;
+    evidence: string[];
+  };
+  packages: { name: string; asset_pattern: string; source_url: string; license: string }[];
+  config_path: string;
+  steps: string[];
+  blockers: string[];
+  warnings: string[];
+  detail: string;
+}
 export interface EnginePreview {
   game: string | null;
   engine: GameEngine;
@@ -467,6 +485,7 @@ export interface EnginePreview {
     translate: { backend: string; host: string; model: string; source_lang: string; target_lang: string };
     launch: { start_game: boolean; attach_first: boolean };
   };
+  unity_xunity: UnityXunityPlan | null;
   launch_available: false;
   detail: string;
 }
