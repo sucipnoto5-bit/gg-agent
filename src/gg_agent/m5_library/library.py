@@ -62,12 +62,19 @@ def _has_dot_part(rel: Path) -> bool:
 
 def _dir_size(d: Path, *, exclude_dot: bool = False) -> int:
     total = 0
-    for f in d.rglob("*"):
-        if not f.is_file() or f.is_symlink():
-            continue
-        if exclude_dot and _has_dot_part(f.relative_to(d)):
-            continue
-        total += f.stat().st_size
+    try:
+        for f in d.rglob("*"):
+            try:
+                if not f.is_file() or f.is_symlink():
+                    continue
+                if exclude_dot and _has_dot_part(f.relative_to(d)):
+                    continue
+                total += f.stat().st_size
+            except OSError:
+                # 扫描期间文件被卸载/清理移走是正常的，跳过而不是让统计接口 500。
+                continue
+    except OSError:
+        pass
     return total
 
 
@@ -139,11 +146,18 @@ def storage_report(root: str | Path) -> dict:
     games = []
     gdir = root / "games"
     if gdir.exists():
-        for d in gdir.iterdir():
-            if d.is_dir() and not d.name.startswith("."):
-                games.append(
-                    {"name": d.name, "size_bytes": _dir_size(d), "mtime": d.stat().st_mtime}
-                )
+        try:
+            children = list(gdir.iterdir())
+        except OSError:
+            children = []
+        for d in children:
+            try:
+                if d.is_dir() and not d.name.startswith("."):
+                    games.append(
+                        {"name": d.name, "size_bytes": _dir_size(d), "mtime": d.stat().st_mtime}
+                    )
+            except OSError:
+                continue
     games.sort(key=lambda g: -g["size_bytes"])
     zone_paths = {name: str(root / name) for name in zones}
     try:
@@ -166,9 +180,18 @@ def junk_candidates(root: str | Path) -> list[dict]:
     """广告 txt/url 类进清理候选。只列不删，执行走确认门。"""
     out = []
     base = Path(root)
-    for p in base.rglob("*"):
-        if not p.is_file() or _has_dot_part(p.relative_to(base)):
+    try:
+        paths = list(base.rglob("*"))
+    except OSError:
+        return out
+    for p in paths:
+        try:
+            if not p.is_file() or _has_dot_part(p.relative_to(base)):
+                continue
+            if p.name.lower() in JUNK_NAMES or any(rx.search(p.name) for rx in JUNK_PATTERNS):
+                out.append(
+                    {"path": str(p), "size": p.stat().st_size, "reason": "广告/系统垃圾文件名"}
+                )
+        except OSError:
             continue
-        if p.name.lower() in JUNK_NAMES or any(rx.search(p.name) for rx in JUNK_PATTERNS):
-            out.append({"path": str(p), "size": p.stat().st_size, "reason": "广告/系统垃圾文件名"})
     return out

@@ -105,6 +105,8 @@ class ToolRegistry:
             "quarantine_list": (self.quarantine_list, False),
             "save_locations": (self.save_locations, False),
             "save_backup": (self.save_backup, False),
+            "uninstall_scan": (self.uninstall_scan, False),
+            "uninstall_inspect": (self.uninstall_inspect, False),
             "locale_tools": (self.locale_tools, False),
             "translate_status": (self.translate_status, False),
         }
@@ -322,6 +324,51 @@ class ToolRegistry:
                 for loc in locations
             ],
         }
+
+    def _uninstall_registered(self, game: Path) -> list[tuple[str, str, str]]:
+        with db.connect(self.ws.db_path) as conn:
+            row = conn.execute(
+                "SELECT id,name,path,save_path FROM installed_games WHERE path=?",
+                (str(game),),
+            ).fetchone()
+            if row is None:
+                return []
+            registered = [
+                (loc["path"], loc["kind"], loc["source"])
+                for loc in conn.execute(
+                    "SELECT path,kind,source FROM save_locations WHERE game_id=? ORDER BY id",
+                    (row["id"],),
+                )
+            ]
+        if row["save_path"]:
+            registered.append((row["save_path"], "save_path", "scan"))
+        return registered
+
+    def uninstall_scan(self, game_name: str, manual_paths: list[str] | None = None) -> dict:
+        """只读扫描某游戏可能的卸载关联目录（含隐藏/多盘/手动指定）。"""
+        from gg_agent.m5_library.uninstall import uninstall_scan
+
+        game = (self.ws.root / "games" / game_name).resolve()
+        if game.parent != (self.ws.root / "games").resolve() or not game.is_dir():
+            raise ValueError(f"游戏目录不存在：{game_name}")
+        if manual_paths is not None and not isinstance(manual_paths, list):
+            raise ValueError("manual_paths 必须是路径列表")
+        return uninstall_scan(
+            game,
+            game_name,
+            self._uninstall_registered(game),
+            manual_dirs=manual_paths or [],
+            workspace_root=self.ws.root,
+        )
+
+    def uninstall_inspect(self, game_name: str, path: str) -> dict:
+        """只读查看一个候选外部目录的顶层结构（不读文件内容，不修改）。"""
+        from gg_agent.m5_library.uninstall import inspect_external_dir
+
+        game = (self.ws.root / "games" / game_name).resolve()
+        if game.parent != (self.ws.root / "games").resolve() or not game.is_dir():
+            raise ValueError(f"游戏目录不存在：{game_name}")
+        return inspect_external_dir(path, game, self.ws.root)
 
     def save_backup(self, game_name: str, label: str | None = None) -> dict:
         from gg_agent.m5_library.save_backup import (

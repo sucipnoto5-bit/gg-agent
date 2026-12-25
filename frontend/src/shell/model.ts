@@ -4,7 +4,7 @@ import type {
 } from "../types/api";
 import type { TaskState } from "../components";
 
-export const pages = ["Agent", "游戏库", "获取游戏", "解压", "翻译工坊", "存档", "存储与清理", "设置"] as const;
+export const pages = ["Agent", "游戏库", "获取游戏", "解压", "翻译工坊", "存储与清理", "设置"] as const;
 export type Page = typeof pages[number];
 export type Drawer = "tasks" | "search" | "add" | "workspace" | null;
 export type Preferences = {

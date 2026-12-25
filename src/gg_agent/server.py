@@ -60,7 +60,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from gg_agent import __version__
-from gg_agent.agent.acp import AcpError, AgentSessionManager
+from gg_agent.agent.acp import AcpError, AcpKernelUnavailable, AgentSessionManager
 from gg_agent.agent.tools import ConfirmationRequired, ToolRegistry, Workspace
 from gg_agent.core import db, safety
 from gg_agent.core.cancel import JobCancelled, check_cancel
@@ -125,7 +125,14 @@ from gg_agent.m5_library.locale_launch import (
 from gg_agent.m5_library.pe_inspect import PeError, inspect_pe
 from gg_agent.m5_library.prelaunch import prelaunch_check
 from gg_agent.m5_library.save_backup import SaveBackupError, SaveLocation
-from gg_agent.m5_library.uninstall import UninstallGate, build_uninstall_plan
+from gg_agent.m5_library.uninstall import (
+    UninstallGate,
+    build_uninstall_plan,
+    collect_external_candidates,
+    parse_ai_uninstall_candidates,
+    validate_manual_external_dir,
+)
+from gg_agent.m5_library.uninstall import uninstall_scan as scan_uninstall_externals
 from gg_agent.parent_watch import ParentPidWatcher, config_from_env, watch_stdin_eof
 from gg_agent.workspaces import (
     RecentWorkspaces,
@@ -2978,7 +2985,9 @@ class SidecarApp:
             blocked = "缺少 .meta 原路径记录，不能自动恢复"
         else:
             try:
-                safety.validate_restore_target(entry.original, self.ws.root, ZONES)
+                safety.validate_restore_target(
+                    entry.original, self.ws.root, ZONES, scope=entry.scope
+                )
             except SafetyError as e:
                 blocked = str(e)
         return {
@@ -2989,6 +2998,7 @@ class SidecarApp:
             "zone": entry.zone,
             "quarantine": self._rel_lexical(entry.quarantine_dir),
             "original": original,
+            "scope": entry.scope,
             "original_exists": original_exists,
             "conflict": original_exists and blocked is None,
             "reason": entry.reason,
@@ -3082,7 +3092,7 @@ class SidecarApp:
         if entry.original is None:
             raise ApiError(422, "safety_error", "缺少 .meta 原路径记录，不能自动恢复")
         try:
-            safety.validate_restore_target(entry.original, self.ws.root, ZONES)
+            safety.validate_restore_target(entry.original, self.ws.root, ZONES, scope=entry.scope)
         except SafetyError as e:
             raise ApiError(422, "safety_error", str(e)) from e
         plan = self._quarantine_plan("restore", [entry])
@@ -3218,7 +3228,7 @@ class SidecarApp:
             self._consume_quarantine_token(body, plan, "restore")
             entry["executed"] = True  # 计划单次尝试：失败也重新计划+确认
             roots, _ = self._quarantine_roots()
-            target_rel = self.rel(snap.original) if snap.original else None
+            target_rel = (self.rel(snap.original) or str(snap.original)) if snap.original else None
             self._log_quarantine(
                 "quarantine_restore",
                 self._rel_lexical(snap.location) or str(snap.location),
@@ -3232,7 +3242,9 @@ class SidecarApp:
                     raise SafetyError("隔离区条目在计划后已变化，重新生成计划再确认")
                 if current.original is None:
                     raise SafetyError("缺少 .meta 原路径记录，不能自动恢复")
-                target = safety.validate_restore_target(current.original, self.ws.root, ZONES)
+                target = safety.validate_restore_target(
+                    current.original, self.ws.root, ZONES, scope=current.scope
+                )
                 restored = safety.restore(
                     safety.RecycleResult(target, current.location, "quarantine")
                 )
@@ -3267,12 +3279,14 @@ class SidecarApp:
                 "quarantine_restore",
                 self._rel_lexical(snap.location) or str(snap.location),
                 "success",
-                {"plan_id": plan["plan_id"], "restored_to": self.rel(restored)},
+                {"plan_id": plan["plan_id"], "restored_to": self.rel(restored) or str(restored)},
                 op,
             )
-        publish_event("quarantine", {"stage": "restored", "path": self.rel(restored)})
+        publish_event(
+            "quarantine", {"stage": "restored", "path": self.rel(restored) or str(restored)}
+        )
         return {
-            "restored": self.rel(restored),
+            "restored": self.rel(restored) or str(restored),
             "entry": self._rel_lexical(snap.location),
             "operation_id": op,
         }
@@ -3336,6 +3350,63 @@ class SidecarApp:
             "detail": "只清了超过保留期的条目；未过期条目未动",
         }
 
+    def _uninstall_registered(
+        self, conn, game: Path
+    ) -> tuple[list[tuple[str, str, str]], dict | None]:
+        """读该游戏已登记的存档位置和 installed_games 行。"""
+        row = conn.execute(
+            "SELECT id,name,path,save_path FROM installed_games WHERE path=?", (str(game),)
+        ).fetchone()
+        if row is None:
+            return [], None
+        registered = [
+            (loc["path"], loc["kind"], loc["source"])
+            for loc in conn.execute(
+                "SELECT path,kind,source FROM save_locations WHERE game_id=? ORDER BY id",
+                (row["id"],),
+            )
+        ]
+        if row["save_path"]:
+            registered.append((row["save_path"], "save_path", "scan"))
+        return registered, row
+
+    def _uninstall_dir_dict(self, item: dict) -> dict:
+        absolute = str(item.get("absolute_path") or item.get("path") or "")
+        return {**item, "absolute_path": absolute, "path": self.rel(absolute) or absolute}
+
+    def _uninstall_candidates(self, game: Path, conn) -> list[dict]:
+        """为卸载计划整理外部关联目录候选：登记/探测的存档、隐藏目录与其他盘数据。"""
+        registered, row = self._uninstall_registered(conn, game)
+        name = row["name"] if row is not None else game.name
+        return collect_external_candidates(game, name, registered, workspace_root=self.ws.root)
+
+    def uninstall_scan(self, body: dict) -> dict:
+        """只读扫描某游戏的外部关联目录，并合并用户/AI 指定的额外路径。"""
+        game = self.zone_path(body.get("game"), ("games",), field="game", kind="dir")
+        if game.parent != (self.ws.root / "games").resolve():
+            raise _bad("invalid_game", "扫描只认游戏区顶层的游戏目录")
+        manual = body.get("manual_paths")
+        if manual is None:
+            manual = body.get("paths")
+        if manual is None:
+            manual = []
+        if not isinstance(manual, list):
+            raise _bad("invalid_external_paths", "manual_paths 必须是路径列表")
+        with db.connect(self.ws.db_path) as conn:
+            registered, row = self._uninstall_registered(conn, game)
+        name = row["name"] if row is not None else game.name
+        result = scan_uninstall_externals(
+            game,
+            name,
+            registered,
+            manual_dirs=manual,
+            workspace_root=self.ws.root,
+        )
+        converted = [self._uninstall_dir_dict(item) for item in result.get("candidates", [])]
+        result["candidates"] = converted
+        result["selected"] = [dict(item) for item in converted]
+        return result
+
     # -- 卸载 ---------------------------------------------------------------
     def uninstall_plan(self, body: dict) -> dict:
         game = self.zone_path(body.get("game"), ("games",), field="game", kind="dir")
@@ -3344,32 +3415,214 @@ class SidecarApp:
         saves = [
             str(d)
             for d in game.rglob("*")
-            if d.is_dir() and d.name.lower() in _SAVE_NAMES and not d.is_symlink()
+            if d.is_dir() and d.name.lower() in _SAVE_NAMES and not save_backup._is_link(d)
         ]
         with db.connect(self.ws.db_path) as conn:
-            row = conn.execute(
-                "SELECT save_path FROM installed_games WHERE path=?", (str(game),)
-            ).fetchone()
-        if row and row["save_path"] and row["save_path"] not in saves:
-            saves.append(row["save_path"])
+            registered, _row = self._uninstall_registered(conn, game)
+            candidates = self._uninstall_candidates(game, conn)
+        for raw_path, _kind, _source in registered:
+            try:
+                p = Path(raw_path).resolve()
+            except OSError:
+                continue
+            if p.exists() and not any(Path(s).resolve() == p for s in saves):
+                saves.append(str(p))
+        requested = body.get("external_paths")
+        if requested is None:
+            requested = body.get("external_dirs")
+        if requested is None:
+            requested = []
+        if not isinstance(requested, list):
+            raise _bad("invalid_external_paths", "external_paths 必须是路径列表")
+        allowed = {c["path"] for c in candidates}
+        manual_requested = body.get("manual_paths")
+        if manual_requested is None:
+            manual_requested = []
+        if not isinstance(manual_requested, list):
+            raise _bad("invalid_external_paths", "manual_paths 必须是路径列表")
+        for raw in manual_requested:
+            value = raw.get("path") if isinstance(raw, dict) else raw
+            try:
+                p = validate_manual_external_dir(str(value or ""), game, self.ws.root)
+            except ValueError as e:
+                raise _bad("invalid_external_paths", str(e)) from e
+            if str(p) not in allowed and not any(str(p).lower() == a.lower() for a in allowed):
+                stats = save_backup.location_stats(p)
+                kind = str(raw.get("kind") or "manual") if isinstance(raw, dict) else "manual"
+                reason = (
+                    str(raw.get("reason") or "手动/AI 指定的关联目录")
+                    if isinstance(raw, dict)
+                    else "手动/AI 指定的关联目录"
+                )
+                candidates.append(
+                    {
+                        "path": str(p),
+                        "kind": kind,
+                        "reason": reason,
+                        "hidden": any(part.startswith(".") for part in p.parts),
+                        "file_count": stats.get("file_count", 0),
+                        "size_bytes": stats.get("total_bytes", 0),
+                    }
+                )
+                allowed.add(str(p))
+        selected: list[dict] = []
+        for raw in requested or []:
+            value = raw.get("path") if isinstance(raw, dict) else raw
+            if not isinstance(value, str) or not value.strip():
+                raise _bad("invalid_external_paths", "external_paths 只能包含已探测候选的路径")
+            value = value.strip()
+            match = next(
+                (
+                    c
+                    for c in candidates
+                    if value in (c["path"], self.rel(c["path"]) or c["path"])
+                    or c["path"].lower() == value.lower()
+                ),
+                None,
+            )
+            if match is None:
+                raise _bad(
+                    "uninstall_unknown_external", f"外部目录不在关联候选内，拒绝纳入：{value}"
+                )
+            selected.append(match)
+        if body.get("include_all") is True:
+            selected = list(candidates)
+        save_locations_include = body.get("include_saves") is True
         try:
-            plan = build_uninstall_plan(game, save_dirs=saves)
+            plan = build_uninstall_plan(
+                game,
+                save_dirs=saves,
+                external_dirs=selected,
+                include_saves=save_locations_include,
+                workspace_root=self.ws.root,
+            )
         except ValueError as e:
             raise _bad("uninstall_refused", str(e)) from e
         self._store_plan(self._uninstall_plans, plan.plan_id, plan)
-        inside = [s for s in plan.saves_kept if Path(s).is_relative_to(game)]
+        game_resolved = game.resolve()
+        inside = [s for s in plan.saves_kept if Path(s).resolve().is_relative_to(game_resolved)]
+        external_items = [
+            self._uninstall_dir_dict(item) for item in (plan.external_dir_items or [])
+        ]
+
+        def key(path_value: str) -> str:
+            return os.path.normcase(str(Path(path_value).resolve()))
+
+        inside_keys = {key(s) for s in inside}
+        selected_keys = {key(item["absolute_path"]) for item in external_items}
+        saves_outside = [
+            self.rel(s) or s
+            for s in plan.saves_kept
+            if key(s) not in inside_keys and key(s) not in selected_keys
+        ]
         return {
             "plan_id": plan.plan_id,
             "game": plan.game_name,
             "path": self.rel(plan.game_dir),
-            "size_bytes": plan.size_bytes,
-            "file_count": plan.file_count,
-            "saves_kept": [self.rel(s) or s for s in plan.saves_kept],
+            "size_bytes": plan.size_bytes
+            + sum(i["size_bytes"] for i in (plan.external_dir_items or [])),
+            "file_count": plan.file_count
+            + sum(i["file_count"] for i in (plan.external_dir_items or [])),
+            "saves_kept": saves_outside,
             "blocked_by_saves": [self.rel(s) or s for s in inside],
+            "include_saves": plan.include_saves,
+            "external_candidates": [self._uninstall_dir_dict(item) for item in candidates],
+            "external_items": external_items,
             "detail": (
-                "存档在游戏目录内：执行会被拒绝，先把存档挪出来或备份再重新计划"
-                if inside
-                else "整目录移入隔离区（可复原），零真删；外部存档不在删除面内"
+                "存档在游戏目录内：执行会被拒绝，先把存档挪出来或勾选一并处理再重新计划"
+                if inside and not plan.include_saves
+                else (
+                    f"游戏目录及 {len(external_items)} 个外部关联目录同批移入隔离区"
+                    "（可复原），零真删"
+                    if external_items
+                    else "整目录移入隔离区（可复原），零真删；外部关联目录未勾选则保留"
+                )
+            ),
+        }
+
+    def uninstall_ai_plan(self, body: dict) -> dict:
+        """让只读 AI 会话分析游戏残留，返回经规则校验的候选；不直接删除。"""
+        game = self.zone_path(body.get("game"), ("games",), field="game", kind="dir")
+        if game.parent != (self.ws.root / "games").resolve():
+            raise _bad("invalid_game", "AI 卸载分析只认游戏区顶层的游戏目录")
+        manual = body.get("manual_paths")
+        if manual is None:
+            manual = []
+        if not isinstance(manual, list):
+            raise _bad("invalid_external_paths", "manual_paths 必须是路径列表")
+        kernel_id = body.get("kernel_id")
+        if kernel_id is not None and not isinstance(kernel_id, str):
+            raise _bad("invalid_kernel", "kernel_id 必须是字符串")
+        with db.connect(self.ws.db_path) as conn:
+            registered, row = self._uninstall_registered(conn, game)
+        name = row["name"] if row is not None else game.name
+        base = scan_uninstall_externals(
+            game,
+            name,
+            registered,
+            manual_dirs=manual,
+            workspace_root=self.ws.root,
+        )
+        rule_paths = [c["path"] for c in base.get("candidates", [])]
+        try:
+            analysis = self._agent.analyze_uninstall(
+                name,
+                str(game),
+                rule_paths,
+                kernel_id=kernel_id or None,
+            )
+        except AcpKernelUnavailable as e:
+            raise ApiError(503, "agent_kernel_unavailable", str(e)) from e
+        except AcpError as e:
+            raise ApiError(502, "uninstall_ai_failed", str(e)) from e
+        try:
+            ai_items, notes = parse_ai_uninstall_candidates(str(analysis.get("text") or ""))
+        except ValueError as e:
+            raise ApiError(502, "uninstall_ai_failed", str(e)) from e
+        candidates = [dict(c) for c in base.get("candidates", [])]
+        rejected = list(base.get("rejected", []))
+        seen = {os.path.normcase(str(Path(c["path"]).resolve())) for c in candidates}
+        added: list[dict] = []
+        for item in ai_items:
+            raw_path = item["path"]
+            try:
+                p = validate_manual_external_dir(raw_path, game, self.ws.root)
+            except ValueError as e:
+                rejected.append({"path": raw_path, "reason": str(e)})
+                continue
+            path_key = os.path.normcase(str(p))
+            if path_key in seen:
+                continue
+            stats = save_backup.location_stats(p)
+            reason = item.get("reason") or "AI 分析建议的关联目录"
+            candidate = {
+                "path": str(p),
+                "kind": "ai",
+                "reason": f"AI 建议：{reason}",
+                "hidden": any(part.startswith(".") for part in p.parts),
+                "file_count": stats.get("file_count", 0),
+                "size_bytes": stats.get("total_bytes", 0),
+            }
+            candidates.append(candidate)
+            seen.add(path_key)
+            added.append(candidate)
+        merged = [self._uninstall_dir_dict(item) for item in candidates]
+        ai_candidates = [self._uninstall_dir_dict(item) for item in added]
+        return {
+            "game": name,
+            "candidates": merged,
+            "selected": [dict(item) for item in merged],
+            "ai_candidates": ai_candidates,
+            "rejected": rejected,
+            "count": len(merged),
+            "notes": notes,
+            "kernel": analysis.get("kernel"),
+            "kernel_title": analysis.get("kernel_title"),
+            "detail": (
+                f"AI 只读分析完成，新增 {len(ai_candidates)} 个候选目录；"
+                "仍需勾选并在卸载计划里确认后才会移入隔离区"
+                if ai_candidates
+                else "AI 只读分析完成，没有发现新的可用关联目录"
             ),
         }
 
@@ -3401,6 +3654,19 @@ class SidecarApp:
                 conn.execute("DELETE FROM installed_games WHERE path=?", (str(plan.game_dir),))
                 conn.commit()
         result["quarantined_to"] = self.rel(result["quarantined_to"]) or result["quarantined_to"]
+
+        def convert_moved(items: list[dict]) -> list[dict]:
+            return [
+                {
+                    **item,
+                    "path": self.rel(item["path"]) or item["path"],
+                    "quarantined_to": self.rel(item["quarantined_to"]) or item["quarantined_to"],
+                }
+                for item in items
+            ]
+
+        result["moved"] = convert_moved(result.get("moved", []))
+        result["external_moved"] = convert_moved(result.get("external_moved", []))
         publish_event("uninstall", {"stage": "done", "game": plan.game_name})
         return result
 
@@ -4199,6 +4465,8 @@ def make_server(
                         200,
                         app.quarantine_purge_execute(body),
                     ),
+                    ("POST", "/api/uninstall/scan"): lambda: (200, app.uninstall_scan(body)),
+                    ("POST", "/api/uninstall/ai-plan"): lambda: (200, app.uninstall_ai_plan(body)),
                     ("POST", "/api/uninstall/plan"): lambda: (200, app.uninstall_plan(body)),
                     ("POST", "/api/uninstall/confirm"): lambda: (200, app.uninstall_confirm(body)),
                     ("POST", "/api/uninstall/execute"): lambda: (200, app.uninstall_execute(body)),

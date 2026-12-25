@@ -32,6 +32,22 @@ def _annotations(ro: bool, destr: bool, idem: bool, world: bool) -> dict:
     }
 
 
+# AI 分析卸载残留时只用这一组只读工具，下载/解压/部署/备份/写文件都不挂。
+READ_ONLY_TOOLS = frozenset(
+    {
+        "search_resources",
+        "cleanup_plan",
+        "library_games",
+        "quarantine_list",
+        "save_locations",
+        "uninstall_scan",
+        "uninstall_inspect",
+        "locale_tools",
+        "translate_status",
+    }
+)
+
+
 # 每个工具：什么时候用、参数怎么填、副作用与返回（中英各一句）+ 标注。
 # 与 ToolRegistry 的 destructive 标记一致：只有 cleanup_execute 是破坏性。
 _TOOL_SPECS: dict[str, dict] = {
@@ -199,6 +215,56 @@ _TOOL_SPECS: dict[str, dict] = {
             "required": ["game_name"],
         },
     },
+    "uninstall_scan": {
+        "description": (
+            "只读排查某游戏可能的卸载关联目录（存档/配置/隐藏目录/其他盘），"
+            "不会删除或移动任何文件；可与用户/AI 给出的 manual_paths 合并。"
+            "Read-only scan of related game data directories for uninstall."
+        ),
+        "annotations": _annotations(ro=True, destr=False, idem=False, world=False),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "game_name": {
+                    "type": "string",
+                    "description": "已入库的游戏名（见 library_games）/ Installed game name",
+                },
+                "manual_paths": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": (
+                        "用户/AI 指定的额外候选目录（绝对路径，可空）/ Extra candidate paths"
+                    ),
+                },
+            },
+            "required": ["game_name"],
+        },
+    },
+    "uninstall_inspect": {
+        "description": (
+            "只读查看一个候选外部目录的顶层结构（名称/类型/大小），"
+            "不读文件内容、不修改；用于 AI 判断某个残留目录是否属于该游戏。"
+            "Inspect one validated external directory structure (read-only)."
+        ),
+        "annotations": _annotations(ro=True, destr=False, idem=True, world=False),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "game_name": {
+                    "type": "string",
+                    "description": "已入库的游戏名（见 library_games）/ Installed game name",
+                },
+                "path": {
+                    "type": "string",
+                    "description": (
+                        "要查看的外部目录绝对路径（不能是盘根/公共根/系统目录/工作区）"
+                        " / Validated external directory path"
+                    ),
+                },
+            },
+            "required": ["game_name", "path"],
+        },
+    },
     "locale_tools": {
         "description": (
             "探测本机转区启动工具（Locale Emulator/LR/Ntleas）可用性，只读。"
@@ -234,7 +300,9 @@ def _humanize_tool_error(e: Exception) -> str:
     return f"执行出错：{e}。请检查输入与工作区状态后重试；反复失败请到对应页面手动操作。"
 
 
-def handle(reg: ToolRegistry, msg: dict) -> dict | None:
+def handle(
+    reg: ToolRegistry, msg: dict, allowed_tools: frozenset[str] | None = None
+) -> dict | None:
     method, rid = msg.get("method"), msg.get("id")
     if rid is None:
         return None  # notification
@@ -254,6 +322,8 @@ def handle(reg: ToolRegistry, msg: dict) -> dict | None:
         elif method == "tools/list":
             tools = []
             for t in reg.list_tools():
+                if allowed_tools is not None and t["name"] not in allowed_tools:
+                    continue
                 spec = _TOOL_SPECS.get(t["name"])
                 if spec is None:
                     # 注册表里有、描述表没有（新增工具忘写 spec）：兜底不崩，
@@ -278,13 +348,14 @@ def handle(reg: ToolRegistry, msg: dict) -> dict | None:
             result = {"tools": tools}
         elif method == "tools/call":
             p = msg.get("params", {})
-            if p.get("name") not in reg.tools:
+            name = p.get("name")
+            if name not in reg.tools or (allowed_tools is not None and name not in allowed_tools):
                 return {
                     "jsonrpc": "2.0",
                     "id": rid,
-                    "error": {"code": -32602, "message": f"unknown tool {p.get('name')}"},
+                    "error": {"code": -32602, "message": f"unknown tool {name}"},
                 }
-            out = reg.call(p["name"], **p.get("arguments", {}))
+            out = reg.call(name, **p.get("arguments", {}))
             result = {"content": [{"type": "text", "text": json.dumps(out, ensure_ascii=False)}]}
         elif method == "ping":
             result = {}
@@ -306,7 +377,12 @@ def handle(reg: ToolRegistry, msg: dict) -> dict | None:
     return {"jsonrpc": "2.0", "id": rid, "result": result}
 
 
-def serve(reg: ToolRegistry, stdin=None, stdout=None) -> None:
+def serve(
+    reg: ToolRegistry,
+    stdin=None,
+    stdout=None,
+    allowed_tools: frozenset[str] | None = None,
+) -> None:
     stdin = stdin or sys.stdin
     stdout = stdout or sys.stdout
     # JSON-RPC 按协议就是 UTF-8。Windows runner 的管道默认 cp1252，
@@ -331,7 +407,7 @@ def serve(reg: ToolRegistry, stdin=None, stdout=None) -> None:
             stdout.flush()
             continue
         reply = (
-            handle(reg, msg)
+            handle(reg, msg, allowed_tools)
             if isinstance(msg, dict)
             else {
                 "jsonrpc": "2.0",

@@ -114,11 +114,14 @@ def recycle(
     *,
     kind: str | None = None,
     max_recycle_bytes: int = 2 << 30,
+    scope: str | None = None,
 ) -> RecycleResult:
     """软删除唯一入口。红线：绝不真删。
 
     网络盘/USB/超配额在 Windows 回收站可能被系统直接永久删除，所以默认
     一律走自建隔离区（移动+保留期），行为可控且可撤销。kind 可注入便于测试。
+    scope="external" 标出卸载时一并移入的工作区外关联目录，恢复校验据此
+    放行受控的外部原路径；普通清理/存档恢复仍限工作区四区。
     """
     src = Path(path)
     if not src.exists():
@@ -135,9 +138,10 @@ def recycle(
         else ("oversize" if size > max_recycle_bytes else "quarantine-default")
     )
     dest = _quarantine_raw(src, Path(quarantine_dir))
-    (dest.parent / (dest.name + ".meta")).write_text(
-        f"original={src}\nreason={reason}\nts={time.time()}\n", encoding="utf-8"
-    )
+    meta = f"original={src}\nreason={reason}\nts={time.time()}\n"
+    if scope:
+        meta += f"scope={scope}\n"
+    (dest.parent / (dest.name + ".meta")).write_text(meta, encoding="utf-8")
     return RecycleResult(src, dest, "quarantine")
 
 
@@ -231,6 +235,7 @@ class QuarantineEntry:
     orphan_meta: bool = False
     is_link: bool = False
     file_count: int = 0
+    scope: str | None = None
     _dev: int = 0
     _ino: int = 0
     _mtime_ns: int = 0
@@ -273,7 +278,7 @@ def _parse_meta(meta_path: Path) -> dict[str, str]:
     out: dict[str, str] = {}
     for line in text.splitlines():
         key, sep, value = line.partition("=")
-        if sep and key.strip() in ("original", "reason", "ts"):
+        if sep and key.strip() in ("original", "reason", "ts", "scope"):
             out[key.strip()] = value.strip()
     return out
 
@@ -364,6 +369,7 @@ def _make_entry(
         orphan_meta=orphan_meta,
         is_link=is_link,
         file_count=file_count,
+        scope=meta.get("scope") or None,
         _dev=st.st_dev,
         _ino=st.st_ino,
         _mtime_ns=st.st_mtime_ns,
@@ -488,8 +494,128 @@ def quarantine_entry_at(
     return _make_entry(loc, root, zone, cutoff, orphan_meta=loc.name.endswith(".meta"))
 
 
+def protected_system_roots(environ: dict | None = None) -> list[Path]:
+    """系统保护目录：外部关联目录校验与外部恢复都排除这些路径及其子目录。"""
+    env = os.environ if environ is None else environ
+    candidates: list[str | None] = [
+        env.get("WINDIR"),
+        env.get("PROGRAMFILES"),
+        env.get("PROGRAMFILES(X86)"),
+    ]
+    if sys.platform == "win32":
+        candidates = [
+            candidates[0] or "C:/Windows",
+            candidates[1] or "C:/Program Files",
+            candidates[2] or "C:/Program Files (x86)",
+        ]
+    elif sys.platform != "win32":
+        candidates += ["/etc", "/usr", "/bin", "/sbin", "/System", "/Library", "/Applications"]
+    out: list[Path] = []
+    for raw in candidates:
+        if not raw:
+            continue
+        p = Path(raw)
+        if not p.exists():
+            continue
+        with contextlib.suppress(OSError):
+            out.append(p.resolve())
+    return out
+
+
+def public_user_roots(environ: dict | None = None) -> set[Path]:
+    """用户主目录及公共数据根（只拒绝根本身；子目录里的游戏数据仍可处理）。"""
+    env = os.environ if environ is None else environ
+    profile = env.get("USERPROFILE") or env.get("HOME")
+    out: set[Path] = {Path.home().resolve()}
+    if profile:
+        p = Path(profile)
+        out.add(p)
+        for rel in (
+            ("Documents",),
+            ("Documents", "My Games"),
+            ("AppData",),
+            ("AppData", "Roaming"),
+            ("AppData", "Local"),
+            ("AppData", "Local", "LocalLow"),
+            ("AppData", "Local", "Temp"),
+            ("AppData", "Local", "VirtualStore"),
+            ("Saved Games",),
+            ("Desktop",),
+            ("Downloads",),
+        ):
+            out.add(p.joinpath(*rel))
+    for key in ("APPDATA", "LOCALAPPDATA", "PROGRAMDATA"):
+        if env.get(key):
+            out.add(Path(env[key]))
+    return out
+
+
+def external_path_depth_ok(path: Path) -> bool:
+    """外部目录层级：拒盘根/根下顶层目录；Windows 允许盘符下具体目录（D:\\游戏数据）。"""
+    if path.parent == path:
+        return False
+    if os.name == "nt":
+        return len(path.parts) >= 2
+    return len(path.parts) >= 3
+
+
+def validate_external_restore_target(original: str | Path, workspace_root: str | Path) -> Path:
+    """外部关联目录的恢复校验（仅限卸载时标了 scope=external 的条目）。
+
+    不把恢复面扩大到任意路径：拒绝盘符/根目录、用户目录/文档/AppData 等
+    公共根、系统目录、工作区及祖先、隔离/备份目录，且任一已存在祖先层
+    是链接/junction 或文件就拒。规则与唯一入口 validate_manual_external_dir 对齐。
+    """
+    root = Path(workspace_root).resolve()
+    raw = Path(original)
+    if not raw.is_absolute():
+        raise SafetyError(f"原路径不是绝对路径，拒绝恢复: {original}")
+    lexical = Path(os.path.normpath(str(raw)))
+    if lexical == Path(lexical.anchor) or raw == Path(raw.anchor):
+        raise SafetyError(f"原路径是磁盘根目录，拒绝恢复: {original}")
+    if lexical == root or lexical.is_relative_to(root) or root.is_relative_to(lexical):
+        raise SafetyError(f"外部路径在工作区内或包含工作区，拒绝恢复: {original}")
+    if not external_path_depth_ok(lexical):
+        raise SafetyError(f"原路径层级过浅，拒绝恢复: {original}")
+    try:
+        resolved = lexical.resolve()
+    except OSError as e:
+        raise SafetyError(f"原路径无法解析，拒绝恢复: {original}（{e}）") from e
+    public = {p.resolve() for p in public_user_roots()}
+    public.add(root)
+    if lexical in public or resolved in public:
+        raise SafetyError(f"原路径是公共目录，拒绝恢复: {original}")
+    env = os.environ
+    profile = env.get("USERPROFILE") or env.get("HOME")
+    profile_path = Path(profile).resolve() if profile else Path.home().resolve()
+    if lexical == profile_path or resolved == profile_path or profile_path.is_relative_to(lexical):
+        raise SafetyError(f"原路径是用户主目录或其父目录，拒绝恢复: {original}")
+    for sys_root in protected_system_roots():
+        if (
+            lexical == sys_root
+            or lexical.is_relative_to(sys_root)
+            or resolved.is_relative_to(sys_root)
+        ):
+            raise SafetyError(f"原路径在系统目录内，拒绝恢复: {original}")
+    if any(part.lower() in (".quarantine", "backups") for part in lexical.parts):
+        raise SafetyError(f"原路径在隔离/备份目录内，拒绝恢复: {original}")
+    probe = Path(lexical.anchor)
+    for part in lexical.parts[1:-1]:
+        probe = probe / part
+        if os.path.lexists(probe):
+            if _is_link(probe):
+                raise SafetyError(f"原路径经过符号链接，拒绝恢复: {original}")
+            if not probe.is_dir():
+                raise SafetyError(f"原路径的父层被文件占着，拒绝恢复: {original}")
+    return lexical
+
+
 def validate_restore_target(
-    original: str | Path, workspace_root: str | Path, zones: Iterable[str]
+    original: str | Path,
+    workspace_root: str | Path,
+    zones: Iterable[str],
+    *,
+    scope: str | None = None,
 ) -> Path:
     """恢复目的地校验：.meta 里的原路径不能把文件写到工作区外。
 
@@ -497,6 +623,8 @@ def validate_restore_target(
     祖先层不能是链接（否则 mkdir/move 会顺着链接落到区外）、中间层
     不能被普通文件占着。工作区搬过家导致原路径不在当前工作区时
     直接拒绝，不按后缀猜新位置。
+    scope=external 仅用于卸载时明确移入的关联目录（恢复校验走
+    validate_external_restore_target），普通隔离条目仍只能恢复四区内。
     """
     root = Path(workspace_root).resolve()
     raw = Path(original)
@@ -509,6 +637,8 @@ def validate_restore_target(
     try:
         rel = lexical.relative_to(root)
     except ValueError:
+        if scope == "external":
+            return validate_external_restore_target(lexical, root)
         # 字面不在工作区下：可能是工作区路径本身经链接别名记录的，
         # 解析后在区内才放行，但祖先层有链接一律拒绝（保守）。
         resolved = raw.resolve()

@@ -42,6 +42,8 @@ import type {
   TranslateBackendsInfo,
   TranslateResult,
   UninstallPlan,
+  UninstallExternalDir,
+  UninstallManualPath,
   VolumeRename,
   VolumeRepair,
   VolumeVerifyEntry,
@@ -1422,7 +1424,7 @@ function QuarantineCard({ refreshKey, onChanged }: { refreshKey: number; onChang
           <tbody>
             {list.entries.map((entry: QuarantineEntry) => (
               <tr key={entry.id}>
-                <td className="mono">{entry.original ?? entry.name}{entry.conflict && <span className="error">（原位置已有同名文件）</span>}</td>
+                <td className="mono">{entry.original ?? entry.name}{entry.scope === "external" && "（外部关联目录）"}{entry.conflict && <span className="error">（原位置已有同名文件）</span>}</td>
                 <td>{formatBytes(entry.size)}</td>
                 <td>{entry.reason}</td>
                 <td>{entry.expired ? "已过保留期" :
@@ -1615,6 +1617,17 @@ function LibraryPage({ refreshKey }: any) {
   const [finalPlan, setFinalPlan] = useState<CleanupPlan | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [uninstall, setUninstall] = useState<UninstallPlan | null>(null);
+  const [uninstallGame, setUninstallGame] = useState("");
+  const [externalPicked, setExternalPicked] = useState<Set<string>>(new Set());
+  const [manualEntries, setManualEntries] = useState<UninstallManualPath[]>([]);
+  const [manualInput, setManualInput] = useState("");
+  const [includeSaves, setIncludeSaves] = useState(true);
+  const [scanBusy, setScanBusy] = useState(false);
+  const [scanRejected, setScanRejected] = useState<{ path: string; reason: string }[]>([]);
+  const [confirmUninstallOpen, setConfirmUninstallOpen] = useState(false);
+  const [aiConfirmOpen, setAiConfirmOpen] = useState(false);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiNote, setAiNote] = useState("");
   const [prelaunch, setPrelaunch] = useState<PrelaunchReport | null>(null);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -1640,6 +1653,142 @@ function LibraryPage({ refreshKey }: any) {
     }
   };
   const reload = () => setLocalRefresh((k) => k + 1);
+  const samePath = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  const planWith = (
+    game: string,
+    picked: Set<string>,
+    entries: UninstallManualPath[],
+    saves: boolean,
+  ) => api.uninstallPlan(game, [...picked], { manual_paths: entries, include_saves: saves });
+  const syncPlan = (plan: UninstallPlan) => {
+    setUninstall(plan);
+    setExternalPicked(new Set((plan.external_items ?? []).map((x) => x.path)));
+  };
+  const dropRejected = (
+    entries: UninstallManualPath[],
+    rejected: { path: string; reason: string }[],
+  ) => entries.filter((entry) => !rejected.some((r) => samePath(r.path, entry.path)));
+  const openUninstall = (game: string) => run(async () => {
+    setError("");
+    setScanRejected([]);
+    setAiNote("");
+    setAiConfirmOpen(false);
+    setConfirmUninstallOpen(false);
+    setUninstallGame(game);
+    setManualEntries([]);
+    setManualInput("");
+    setIncludeSaves(true);
+    const scan = await api.uninstallScan(game);
+    setScanRejected(scan.rejected);
+    const paths = scan.candidates.map((x) => x.path);
+    const plan = await api.uninstallPlan(game, paths, { include_saves: true });
+    setUninstall(plan);
+    setExternalPicked(new Set((plan.external_items ?? []).map((x) => x.path)));
+  });
+  const toggleExternal = (item: UninstallExternalDir, checked: boolean) => run(async () => {
+    const next = new Set(externalPicked);
+    if (checked) next.add(item.path);
+    else next.delete(item.path);
+    syncPlan(await planWith(uninstallGame, next, manualEntries, includeSaves));
+  });
+  const toggleIncludeSaves = (checked: boolean) => run(async () => {
+    const plan = await planWith(uninstallGame, externalPicked, manualEntries, checked);
+    setIncludeSaves(checked);
+    syncPlan(plan);
+  });
+  const addManualPath = () => run(async () => {
+    const raw = manualInput.trim();
+    if (!raw) return;
+    const entry: UninstallManualPath = { path: raw, kind: "manual", reason: "手动补充的关联目录" };
+    const nextEntries = [...manualEntries, entry];
+    const scan = await api.uninstallScan(uninstallGame, nextEntries);
+    setScanRejected(scan.rejected);
+    const rejectedNew = scan.rejected.find((r) => samePath(r.path, raw));
+    if (rejectedNew) {
+      setError(rejectedNew.reason);
+      return;
+    }
+    const acceptedEntries = dropRejected(nextEntries, scan.rejected);
+    const knownPaths = new Set((uninstall?.external_candidates ?? []).map((c) => c.path));
+    const newlyAdded = scan.candidates
+      .filter((c) => !knownPaths.has(c.path))
+      .map((c) => c.path);
+    const nextPicked = new Set([...externalPicked, ...newlyAdded]);
+    const plan = await planWith(uninstallGame, nextPicked, acceptedEntries, includeSaves);
+    setManualEntries(acceptedEntries);
+    setManualInput("");
+    syncPlan(plan);
+  });
+  const removeManualPath = (path: string) => run(async () => {
+    const remaining = manualEntries.filter((entry) => entry.path !== path);
+    const scan = await api.uninstallScan(uninstallGame, remaining);
+    setScanRejected(scan.rejected);
+    const acceptedEntries = dropRejected(remaining, scan.rejected);
+    const available = new Set(scan.candidates.map((c) => c.path));
+    const nextPicked = new Set([...externalPicked].filter((p) => available.has(p)));
+    const plan = await planWith(uninstallGame, nextPicked, acceptedEntries, includeSaves);
+    setManualEntries(acceptedEntries);
+    syncPlan(plan);
+  });
+  const rescan = () => run(async () => {
+    setScanBusy(true);
+    try {
+      const scan = await api.uninstallScan(uninstallGame, manualEntries);
+      setScanRejected(scan.rejected);
+      const acceptedEntries = dropRejected(manualEntries, scan.rejected);
+      const available = new Set(scan.candidates.map((c) => c.path));
+      const nextPicked = new Set([...externalPicked].filter((p) => available.has(p)));
+      const plan = await planWith(uninstallGame, nextPicked, acceptedEntries, includeSaves);
+      setManualEntries(acceptedEntries);
+      syncPlan(plan);
+    } finally {
+      setScanBusy(false);
+    }
+  });
+  const selectAllCandidates = () => run(async () => {
+    const scan = await api.uninstallScan(uninstallGame, manualEntries);
+    setScanRejected(scan.rejected);
+    const acceptedEntries = dropRejected(manualEntries, scan.rejected);
+    const nextPicked = new Set(scan.candidates.map((c) => c.path));
+    const plan = await planWith(uninstallGame, nextPicked, acceptedEntries, includeSaves);
+    setManualEntries(acceptedEntries);
+    syncPlan(plan);
+  });
+  const runAiAnalysis = () => run(async () => {
+    setAiConfirmOpen(false);
+    setAiBusy(true);
+    try {
+      const ai = await api.uninstallAiPlan(uninstallGame, manualEntries);
+      setScanRejected(ai.rejected);
+      const acceptedBase = dropRejected(manualEntries, ai.rejected);
+      const aiEntries: UninstallManualPath[] = (ai.ai_candidates ?? []).map((c) => ({
+        path: c.path,
+        kind: "ai",
+        reason: c.reason,
+      }));
+      const mergedEntries = [...acceptedBase];
+      for (const entry of aiEntries) {
+        if (!mergedEntries.some((e) => samePath(e.path, entry.path))) mergedEntries.push(entry);
+      }
+      const nextPicked = new Set([
+        ...externalPicked,
+        ...(ai.ai_candidates ?? []).map((c) => c.path),
+      ]);
+      const plan = await planWith(uninstallGame, nextPicked, mergedEntries, includeSaves);
+      setManualEntries(mergedEntries);
+      syncPlan(plan);
+      const note = [ai.notes, ai.kernel_title ? `内核：${ai.kernel_title}` : ""]
+        .filter(Boolean).join(" · ");
+      setAiNote(note || ai.detail);
+    } finally {
+      setAiBusy(false);
+    }
+  });
+  const openConfirm = () => run(async () => {
+    const plan = await planWith(uninstallGame, externalPicked, manualEntries, includeSaves);
+    syncPlan(plan);
+    setConfirmUninstallOpen(true);
+  });
 
   return (
     <>
@@ -1671,7 +1820,7 @@ function LibraryPage({ refreshKey }: any) {
         )}
         {games.length ? (
           <table>
-            <thead><tr><th>游戏与操作</th><th>大小</th><th>存档</th></tr></thead>
+            <thead><tr><th>游戏与操作</th><th>大小</th></tr></thead>
             <tbody>
               {games.map((g) => (
                 <tr key={g.path}>
@@ -1680,12 +1829,11 @@ function LibraryPage({ refreshKey }: any) {
                     <button disabled={!g.exists} onClick={() => run(async () => setPrelaunch(await api.prelaunch(g.path)))}>
                       启动前体检
                     </button>{" "}
-                    <button disabled={!g.exists} onClick={() => run(async () => setUninstall(await api.uninstallPlan(g.path)))}>
+                    <button disabled={!g.exists} onClick={() => openUninstall(g.path)}>
                       卸载…
                     </button>
                   </td>
                   <td>{formatBytes(g.size_bytes)}</td>
-                  <td className="mono">{g.save_path ?? "—"}</td>
                 </tr>
               ))}
             </tbody>
@@ -1694,12 +1842,69 @@ function LibraryPage({ refreshKey }: any) {
           <p className="muted">还没登记游戏。解压时填「部署为游戏名」，或把游戏放进 games 区后扫描。</p>
         )}
         {prelaunch && <PrelaunchReportView report={prelaunch} onClose={() => setPrelaunch(null)} />}
-        {uninstall && <SafetyConfirmModal kind="uninstall" scope={uninstall} onClose={() => setUninstall(null)}
+        {uninstall && <div className="card">
+          <h3>卸载前核对外部关联目录</h3>
+          <p className="muted">规则扫描到的存档/配置/隐藏目录/其他盘目录列在下面；勾选的会随游戏移入隔离区，未勾选的保留。找不到的可以手动补路径，或让 AI 只读分析后加入候选；执行前仍需核对确认。</p>
+          <label>
+            <input type="checkbox" checked={includeSaves} onChange={e => toggleIncludeSaves(e.target.checked)} />{" "}
+            游戏目录内发现的存档一并移入隔离区
+          </label>
+          {(uninstall.external_candidates ?? []).length ? <ul>
+            {(uninstall.external_candidates ?? []).map(item => <li key={item.path}>
+              <label>
+                <input type="checkbox" checked={externalPicked.has(item.path)}
+                  onChange={e => toggleExternal(item, e.target.checked)} />{" "}
+                {item.path}{item.hidden ? "（隐藏目录）" : ""} · {item.reason}
+                （{item.file_count} 个文件 / {formatBytes(item.size_bytes)}）
+              </label>
+            </li>)}
+          </ul> : <p className="muted">没有发现工作区外关联目录。</p>}
+          {manualEntries.length > 0 && <div className="row">
+            <span className="muted">已手动/AI 补充：</span>
+            {manualEntries.map(entry => <span key={entry.path}>
+              <code>{entry.path}</code>（{entry.kind === "ai" ? "AI" : "手动"}）
+              <button type="button" onClick={() => removeManualPath(entry.path)}>移除</button>
+            </span>)}
+          </div>}
+          {scanRejected.length > 0 && <div role="alert">
+            <strong>以下路径未纳入：</strong>
+            <ul>{scanRejected.map(r => <li key={r.path}>{r.path}：{r.reason}</li>)}</ul>
+          </div>}
+          <div className="row">
+            <input aria-label="补充外部关联目录" placeholder="手动补充目录的绝对路径" value={manualInput}
+              onChange={e => setManualInput(e.target.value)} />
+            <button disabled={!manualInput.trim()} onClick={addManualPath}>补充目录</button>
+            <button disabled={scanBusy} onClick={rescan}>{scanBusy ? "扫描中…" : "重新扫描"}</button>
+            <button disabled={scanBusy} onClick={selectAllCandidates}>全选候选</button>
+            <button disabled={aiBusy || scanBusy} onClick={() => setAiConfirmOpen(true)}>
+              {aiBusy ? "AI 分析中…" : "AI 分析残留并清理…"}
+            </button>
+            <button className="primary" disabled={scanBusy || aiBusy ||
+              (uninstall.blocked_by_saves.length > 0 && !includeSaves)} onClick={openConfirm}>
+              核对并卸载…
+            </button>
+          </div>
+          {uninstall.blocked_by_saves.length > 0 && !includeSaves &&
+            <p className="error">游戏目录内有存档，需勾选「一并移入隔离区」才能继续。</p>}
+          {aiNote && <p className="muted">AI 分析：{aiNote}</p>}
+          {aiConfirmOpen && <div className="plan" role="dialog" aria-label="确认调用 AI 分析卸载残留">
+            <strong>是否调用 AI 分析并清理「{uninstall.game}」的残留目录？</strong>
+            <p className="muted">AI 只读分析游戏目录和常见数据位置，给出候选路径；不会直接删除。候选加入清单后，仍需你核对并确认，才会移入隔离区（可复原）。</p>
+            <div className="row">
+              <button className="primary" disabled={aiBusy} onClick={runAiAnalysis}>调用 AI 分析</button>
+              <button disabled={aiBusy} onClick={() => setAiConfirmOpen(false)}>取消</button>
+            </div>
+          </div>}
+          {error && <ErrorBox error={error} />}
+        </div>}
+        {uninstall && confirmUninstallOpen && <SafetyConfirmModal kind="uninstall" scope={uninstall}
+          onClose={() => setConfirmUninstallOpen(false)}
           onConfirm={async planId => {
             const receipt = await api.uninstallConfirm(planId);
             const done = await api.uninstallExecute(planId, receipt.confirmation_token);
             setNotice(`已把 ${done.game} 移入隔离区：${done.quarantined_to}`);
             setUninstall(null);
+            setConfirmUninstallOpen(false);
             reload();
           }} />}
       </section>

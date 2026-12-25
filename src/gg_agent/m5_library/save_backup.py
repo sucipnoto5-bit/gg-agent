@@ -42,7 +42,6 @@ MANIFEST_NAME = "manifest.json"
 FORMAT = "gg-agent-save-backup/1"
 _DRIVE = re.compile(r"^[a-zA-Z]:")
 _BRACKET_TAG = re.compile(r"\[[^\]]*\]|【[^】]*】|\([^)]*\)|（[^）]*）")
-_NON_ALNUM = re.compile(r"[^0-9a-z]+")
 
 
 class SaveBackupError(Exception):
@@ -62,8 +61,9 @@ class SaveLocation:
 
 
 def _norm_name(name: str) -> str:
-    """目录名比对用归一化：剥 [会社][汉化组] 标签、只留小写字母数字。"""
-    return _NON_ALNUM.sub("", _BRACKET_TAG.sub("", name).lower())
+    """目录名比对用归一化：剥 [会社][汉化组] 标签，保留 Unicode 字母数字。"""
+    cleaned = _BRACKET_TAG.sub("", name).casefold()
+    return "".join(ch for ch in cleaned if ch.isalnum())
 
 
 def _name_variants(game_name: str) -> list[str]:
@@ -216,11 +216,137 @@ def discover_save_locations(
     return found
 
 
+def _is_link(path: Path) -> bool:
+    """符号链接或 Windows junction；外部关联目录发现与校验都要认。"""
+    if path.is_symlink():
+        return True
+    is_junction = getattr(path, "is_junction", None)
+    return bool(is_junction and is_junction())
+
+
+def _related_roots(environ: dict | None = None) -> dict:
+    env = os.environ if environ is None else environ
+    roots = default_probe_roots(env)
+    profile = env.get("USERPROFILE") or env.get("HOME")
+    roots["profile"] = [Path(profile)] if profile else []
+    roots["saved_games"] = [Path(profile) / "Saved Games"] if profile else []
+    roots["program_data"] = [Path(env["PROGRAMDATA"])] if env.get("PROGRAMDATA") else []
+    return roots
+
+
+def _default_drive_roots() -> list[Path]:
+    """Windows 固定盘根（只用于找出其他盘上的同名数据目录）。"""
+    if sys.platform != "win32":
+        return []
+    out: list[Path] = []
+    for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+        root = Path(f"{letter}:\\")
+        try:
+            if root.exists():
+                out.append(root)
+        except OSError:
+            continue
+    return out
+
+
+def discover_game_data_dirs(
+    game_dir: str | Path,
+    game_name: str,
+    *,
+    roots: dict | None = None,
+    environ: dict | None = None,
+    drive_roots: list[str | Path] | None = None,
+) -> list[SaveLocation]:
+    """只读探测与游戏明确相关的目录：存档、配置、隐藏目录、其他盘数据。
+
+    与 discover_save_locations 相比覆盖更广：Saved Games、ProgramData、
+    AppData 下的 公司/游戏 两级目录、隐藏目录（名称归一化后仍匹配），以及
+    Windows 固定盘根和常见游戏目录。只返回已存在且含文件的普通目录；
+    符号链接/游戏本体目录/本体的祖先目录均跳过。
+    """
+    game_dir = Path(game_dir).resolve()
+    roots = _related_roots(environ) if roots is None else roots
+    wanted = {_norm_name(v) for v in _name_variants(game_name)} - {""}
+    found: list[SaveLocation] = []
+    seen: set[str] = set()
+
+    def add(path: Path, kind: str) -> None:
+        if _is_link(path) or not path.is_dir():
+            return
+        resolved = path.resolve()
+        if resolved == game_dir or resolved.is_relative_to(game_dir):
+            return
+        if game_dir.is_relative_to(resolved):
+            return
+        key = str(resolved).lower()
+        if key in seen:
+            return
+        try:
+            has_file = any(f.is_file() for f in resolved.rglob("*"))
+        except OSError:
+            return
+        if not has_file:
+            return
+        seen.add(key)
+        found.append(SaveLocation(resolved, kind, "probe"))
+
+    def match_children(root: Path, kind: str, *, depth: int = 1) -> None:
+        if _is_link(root) or not root.is_dir():
+            return
+        try:
+            children = sorted(root.iterdir(), key=lambda p: p.name.lower())
+        except OSError:
+            return
+        for child in children:
+            if _is_link(child) or not child.is_dir():
+                continue
+            if _norm_name(child.name) in wanted:
+                add(child, kind)
+            if depth > 1:
+                try:
+                    grandchildren = sorted(child.iterdir(), key=lambda p: p.name.lower())
+                except OSError:
+                    continue
+                for grand in grandchildren:
+                    if not _is_link(grand) and grand.is_dir() and _norm_name(grand.name) in wanted:
+                        add(grand, kind)
+
+    for docs in roots.get("documents") or []:
+        match_children(Path(docs), "documents")
+        match_children(Path(docs) / "My Games", "documents")
+    for key, kind, depth in (
+        ("profile", "profile", 1),
+        ("saved_games", "saved_games", 1),
+        ("appdata_roaming", "appdata_roaming", 2),
+        ("appdata_local", "appdata_local", 2),
+        ("locallow", "locallow", 2),
+        ("program_data", "program_data", 2),
+    ):
+        value = roots.get(key)
+        if value is None:
+            continue
+        raw_roots = value if isinstance(value, (list, tuple, set)) else [value]
+        for raw_root in raw_roots:
+            match_children(Path(raw_root), kind, depth=depth)
+
+    drives = [Path(p) for p in (drive_roots if drive_roots is not None else _default_drive_roots())]
+    for drive in drives:
+        match_children(drive, "drive_root")
+        for sub in ("Games", "Game", "GameData", "Games Data"):
+            match_children(drive / sub, "drive_data")
+
+    for loc in discover_save_locations(game_dir, game_name, roots=roots, environ=environ):
+        if loc.kind in ("virtualstore", "renpy_appdata") or loc.path not in [f.path for f in found]:
+            add(loc.path, loc.kind)
+    found.sort(key=lambda loc: (loc.kind, str(loc.path).lower()))
+    return found
+
+
 def location_stats(path: str | Path) -> dict:
     p = Path(path)
-    if not p.is_dir() or p.is_symlink():
+    if not p.is_dir() or _is_link(p):
         return {"exists": False, "file_count": 0, "total_bytes": 0}
-    files = [f for f in p.rglob("*") if f.is_file() and not f.is_symlink()]
+    files = [f for f in p.rglob("*") if f.is_file() and not _is_link(f)]
     return {
         "exists": True,
         "file_count": len(files),

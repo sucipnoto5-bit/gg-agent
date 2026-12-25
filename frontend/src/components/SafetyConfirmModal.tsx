@@ -25,7 +25,7 @@ export type SafetyConfirmModalProps = (
 
 const kinds = {
   cleanup: { label: "清理", note: "所列内容将移入隔离区，可复原。隔离区不是系统回收站。", agree: "我已核对上述范围，同意移入隔离区" },
-  uninstall: { label: "卸载", note: "所列内容将移入隔离区，可复原。隔离区不是系统回收站。", agree: "我已核对上述范围，同意移入隔离区" },
+  uninstall: { label: "卸载", note: "游戏目录和勾选的关联目录会移入隔离区，可复原。未勾选的外部数据不动。", agree: "我已核对游戏目录及外部关联项，同意移入隔离区" },
   restore: { label: "恢复", note: "所列内容将移回原位置；原位置已有同名文件时会拒绝，不会覆盖。", agree: "我已核对上述范围，同意恢复到原位置" },
   purge: { label: "永久删除", note: "所列内容将从隔离区直接删除，不进回收站，删除后无法恢复。", agree: "我已核对上述范围，同意永久删除" },
 } as const;
@@ -33,7 +33,9 @@ const kinds = {
 function scopeProblem(props: SafetyConfirmModalProps) {
   if (!props.scope.plan_id.trim()) return "计划无效，请返回重新预览。";
   if (props.kind === "uninstall") {
-    if (props.scope.blocked_by_saves.length) return "存档仍在卸载范围内。请先移出存档，再重新预览。";
+    if (props.scope.blocked_by_saves.length && !props.scope.include_saves) {
+      return "存档仍在卸载范围内。请先把存档移出，或勾选一并处理后再重新预览。";
+    }
     if (!props.scope.path?.trim() || !props.scope.game.trim()) return "无法辨认卸载目录，请返回检查。";
   } else {
     if (!props.scope.items.length) {
@@ -58,14 +60,25 @@ function ScopeSummary(props: SafetyConfirmModalProps) {
     );
   }
   const { game, path, file_count, size_bytes, saves_kept, blocked_by_saves } = props.scope;
+  const external = props.scope.external_items ?? [];
+  const externalPaths = new Set(external.flatMap((item) =>
+    item.absolute_path ? [item.path, item.absolute_path] : [item.path]));
+  const otherSaves = saves_kept.filter((s) => !blocked_by_saves.includes(s) && !externalPaths.has(s));
   return (
     <>
       <strong>卸载游戏 · {game}</strong>
       <div>目录：{path || "未知"}</div>
-      <div>{file_count} 个文件 · {formatBytes(size_bytes)}</div>
-      {saves_kept.length > 0 && <div>保留的存档：{saves_kept.join("、")}</div>}
-      {blocked_by_saves.length > 0 && <div>受影响的存档：{blocked_by_saves.join("、")}</div>}
-      {!saves_kept.length && !blocked_by_saves.length && <div>未识别到存档位置，请自行核对。</div>}
+      <div>共 {file_count} 个文件 · {formatBytes(size_bytes)}（含已选外部关联目录）</div>
+      {external.length > 0 && <div>将一并移入隔离区的外部关联目录：</div>}
+      {external.length > 0 && <ul>{external.map((item) => (
+        <li key={item.path}>{item.path}{item.hidden ? "（隐藏目录）" : ""} · {item.reason}
+          （{item.file_count} 个文件 / {formatBytes(item.size_bytes)}）</li>
+      ))}</ul>}
+      {blocked_by_saves.length > 0 && <div>{props.scope.include_saves
+        ? "将随游戏一并移入隔离区的游戏内存档："
+        : "受影响的游戏内存档（未勾选一并处理）："}{blocked_by_saves.join("、")}</div>}
+      {otherSaves.length > 0 && <div>检测到的其他存档位置（未勾选为外部关联目录则保留）：{otherSaves.join("、")}</div>}
+      {!saves_kept.length && !blocked_by_saves.length && external.length === 0 && <div>未识别到外部存档位置，请自行核对。</div>}
     </>
   );
 }

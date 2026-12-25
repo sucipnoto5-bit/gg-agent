@@ -179,7 +179,37 @@ export const api = {
       "/api/quarantine/purge/confirm", { plan_id, confirmed: true, acknowledge_permanent: true }),
   quarantinePurge: (plan_id: string, confirmation_token: string) =>
     post<"quarantinePurge">("/api/quarantine/purge", { plan_id, confirmation_token }),
-  uninstallPlan: (game: string) => post<"uninstallPlan">("/api/uninstall/plan", { game }),
+  uninstallScan: (game: string, manual_paths?: ApiRequest<"uninstallScan">["manual_paths"]) =>
+    post<"uninstallScan">("/api/uninstall/scan", {
+      game,
+      ...(manual_paths?.length ? { manual_paths } : {}),
+    }),
+  uninstallAiPlan: (
+    game: string,
+    manual_paths?: ApiRequest<"uninstallAiPlan">["manual_paths"],
+    kernel_id?: string,
+  ) =>
+    post<"uninstallAiPlan">("/api/uninstall/ai-plan", {
+      game,
+      ...(manual_paths?.length ? { manual_paths } : {}),
+      ...(kernel_id ? { kernel_id } : {}),
+    }),
+  uninstallPlan: (
+    game: string,
+    external_paths?: string[],
+    options?: {
+      manual_paths?: ApiRequest<"uninstallPlan">["manual_paths"];
+      include_saves?: boolean;
+      include_all?: boolean;
+    },
+  ) =>
+    post<"uninstallPlan">("/api/uninstall/plan", {
+      game,
+      ...(external_paths?.length ? { external_paths } : {}),
+      ...(options?.manual_paths?.length ? { manual_paths: options.manual_paths } : {}),
+      ...(options?.include_saves ? { include_saves: true } : {}),
+      ...(options?.include_all ? { include_all: true } : {}),
+    }),
   uninstallConfirm: (plan_id: string) =>
     post<"uninstallConfirm">("/api/uninstall/confirm", { plan_id, confirmed: true }),
   uninstallExecute: (plan_id: string, confirmation_token: string) =>

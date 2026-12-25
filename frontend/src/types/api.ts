@@ -485,7 +485,44 @@ export interface UninstallPlan {
   file_count: number;
   saves_kept: string[];
   blocked_by_saves: string[];
+  include_saves?: boolean;
+  external_candidates?: UninstallExternalDir[];
+  external_items?: UninstallExternalDir[];
   detail: string;
+}
+
+export interface UninstallExternalDir {
+  path: string;
+  absolute_path?: string;
+  kind: string;
+  reason: string;
+  hidden?: boolean;
+  file_count: number;
+  size_bytes: number;
+}
+
+export interface UninstallManualPath {
+  path: string;
+  kind?: string;
+  reason?: string;
+}
+
+export type UninstallManualPathInput = string | UninstallManualPath;
+
+export interface UninstallScanResult {
+  game: string;
+  candidates: UninstallExternalDir[];
+  selected: UninstallExternalDir[];
+  rejected: { path: string; reason: string }[];
+  count: number;
+  detail: string;
+}
+
+export interface UninstallAiPlanResult extends UninstallScanResult {
+  ai_candidates: UninstallExternalDir[];
+  notes: string;
+  kernel?: string | null;
+  kernel_title?: string | null;
 }
 
 export type ConfirmRequest = { plan_id: string; confirmed: true };
@@ -500,6 +537,7 @@ export interface QuarantineEntry {
   zone: string;
   quarantine: string;
   original: string | null;
+  scope?: string | null;
   original_exists: boolean;
   conflict: boolean;
   reason: string;
@@ -549,6 +587,8 @@ export type CleanupResult = { quarantined: string[]; restorable: true };
 export type UninstallResult = {
   game: string;
   quarantined_to: string;
+  moved?: { path: string; kind: string; reason?: string; quarantined_to: string; size_bytes: number; file_count: number }[];
+  external_moved?: { path: string; kind: string; reason?: string; quarantined_to: string; size_bytes: number; file_count: number }[];
   restorable: true;
   files: number;
   size_bytes: number;
@@ -920,7 +960,24 @@ export interface ApiEndpoints {
   quarantinePurgePlan: Endpoint<{ paths?: string[] }, QuarantinePurgePlan>;
   quarantinePurgeConfirm: Endpoint<{ plan_id: string; confirmed: true; acknowledge_permanent: true }, QuarantinePlanToken>;
   quarantinePurge: Endpoint<QuarantineExecute, { purged: string[]; purged_bytes: number; skipped: { path: string; reason: string }[]; failed: { path: string; error: string }[]; operation_id: string }>;
-  uninstallPlan: Endpoint<{ game: string }, UninstallPlan>;
+  uninstallScan: Endpoint<
+    { game: string; manual_paths?: UninstallManualPathInput[] },
+    UninstallScanResult
+  >;
+  uninstallAiPlan: Endpoint<
+    { game: string; manual_paths?: UninstallManualPathInput[]; kernel_id?: string },
+    UninstallAiPlanResult
+  >;
+  uninstallPlan: Endpoint<
+    {
+      game: string;
+      external_paths?: string[];
+      manual_paths?: UninstallManualPathInput[];
+      include_saves?: boolean;
+      include_all?: boolean;
+    },
+    UninstallPlan
+  >;
   uninstallConfirm: Endpoint<ConfirmRequest, PlanConfirmation>;
   uninstallExecute: Endpoint<PlanConfirmation, UninstallResult>;
   parseShare: Endpoint<ShareInput, ParsedShare>;

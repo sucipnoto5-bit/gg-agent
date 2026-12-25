@@ -24,12 +24,18 @@ def _pipeline(args: list[str]) -> int:
     return 0
 
 
-@register("mcp", "启动 stdio MCP server：mcp <root>")
+@register("mcp", "启动 stdio MCP server：mcp <root> [--read-only]")
 def _mcp(args: list[str]) -> int:
-    from gg_agent.agent.mcp_server import serve
+    from gg_agent.agent.mcp_server import READ_ONLY_TOOLS, serve
     from gg_agent.agent.tools import ToolRegistry, Workspace
 
-    serve(ToolRegistry(Workspace(args[0])))
+    if not args:
+        raise SystemExit("用法：gg-agent mcp <root> [--read-only]")
+    read_only = "--read-only" in args[1:]
+    serve(
+        ToolRegistry(Workspace(args[0])),
+        allowed_tools=READ_ONLY_TOOLS if read_only else None,
+    )
     return 0
 
 
