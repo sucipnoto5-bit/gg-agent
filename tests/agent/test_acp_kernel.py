@@ -233,7 +233,8 @@ def test_acp_analyze_uninstall_is_read_only_and_cleans_session(tmp_path):
     try:
         result = manager.analyze_uninstall("DemoGame", str(game), [])
         assert result["kernel"] == "custom"
-        assert str(ext) in result["text"]
+        payload = json.loads(result["text"])
+        assert payload["candidates"][0]["path"] == str(ext)
         assert manager.sessions == {}
         session = manager.create(read_only=True)
         manager.prompt(session.id, "写文件")
