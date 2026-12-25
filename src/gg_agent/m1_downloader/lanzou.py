@@ -105,7 +105,7 @@ def parse_lanzou_link(text: str) -> LanzouLink | None:
     kind = "folder" if re.fullmatch(r"b[0-9a-z]{5,}", first, re.IGNORECASE) else "file"
     pwd = (urllib.parse.parse_qs(parts.query).get("pwd") or [""])[0]
     if not pwd:
-        rest = text[m.end():] + " " + text[: m.start()]
+        rest = text[m.end() :] + " " + text[: m.start()]
         hit = _PWD.search(rest)
         pwd = hit.group(1) if hit else ""
     return LanzouLink(url=url.split("?")[0], kind=kind, pwd=pwd)
@@ -116,7 +116,7 @@ def acw_sc_v2(arg1: str) -> str:
         raise LanzouError("蓝奏云的防护页面格式变了（arg1 异常），请反馈给维护者。")
     mixed = "".join(arg1[i - 1] for i in _ACW_ORDER)
     return "".join(
-        f"{int(mixed[i:i + 2], 16) ^ int(_ACW_KEY[i:i + 2], 16):02x}" for i in range(0, 40, 2)
+        f"{int(mixed[i : i + 2], 16) ^ int(_ACW_KEY[i : i + 2], 16):02x}" for i in range(0, 40, 2)
     )
 
 
@@ -283,8 +283,22 @@ class LanzouClient:
             host = urllib.parse.urlsplit(resp.geturl()).hostname or ""
             self.cookies.set_cookie(
                 http.cookiejar.Cookie(
-                    0, "acw_sc__v2", acw_sc_v2(m.group(1)), None, False, host, False,
-                    False, "/", True, False, None, True, None, None, {},
+                    0,
+                    "acw_sc__v2",
+                    acw_sc_v2(m.group(1)),
+                    None,
+                    False,
+                    host,
+                    False,
+                    False,
+                    "/",
+                    True,
+                    False,
+                    None,
+                    True,
+                    None,
+                    None,
+                    {},
                 )
             )
         raise LanzouError("蓝奏云的防护页面连续两次没放行，稍后再试。")
