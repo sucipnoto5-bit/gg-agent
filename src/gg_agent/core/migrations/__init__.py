@@ -24,6 +24,29 @@ MIGRATIONS = (
 )
 
 
+LATEST_VERSION = max(int(name.split("_", 1)[0]) for name in MIGRATIONS)
+
+
+def is_current(conn: sqlite3.Connection) -> bool:
+    """快速判断库结构已是最新，避免每次连接都重跑全部迁移脚本。
+
+    只在 schema_meta 里读到 >= LATEST_VERSION 时返回 True；新库、旧库或
+    schema_meta 缺失都会返回 False，交给 init_schema 完整初始化。
+    """
+    try:
+        row = conn.execute(
+            "SELECT value FROM schema_meta WHERE key='schema_version'"
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return False
+    if not row or row["value"] is None:
+        return False
+    try:
+        return int(row["value"]) >= LATEST_VERSION
+    except (TypeError, ValueError):
+        return False
+
+
 def apply_all(conn: sqlite3.Connection) -> None:
     for name in MIGRATIONS:
         mod = importlib.import_module(f"{__name__}.{name}")

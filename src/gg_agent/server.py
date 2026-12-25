@@ -1191,6 +1191,8 @@ class SidecarApp:
                 # Agent 会话钉的是旧工作区（cwd/fs 边界/MCP root），切换即关。
                 self._agent.close_all()
                 self._agent = AgentSessionManager(root, publish=publish_event, env=self._agent.env)
+                # 释放旧工作区数据库句柄，Windows 下用户才能移动/删除旧目录
+                db.close_connections(previous / "gg_agent.db")
                 self.ws = new_ws
                 # 与初始构造同一套 scheduler，切工作区后端不分叉
                 self.reg = ToolRegistry(new_ws, scheduler=self.scheduler)
