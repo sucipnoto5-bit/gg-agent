@@ -62,3 +62,60 @@ def test_mcp_end_to_end(tmp_path):
         assert (tmp_path / "ws" / "games" / "McpGame").exists()
     finally:
         c.p.terminate()
+
+
+def test_mcp_initialize_negotiates_protocol_version(tmp_path):
+    c = Client(tmp_path / "ws")
+    try:
+        # 客户端给的版本认识就回同一个
+        r = c.call("initialize", protocolVersion="2025-06-18")["result"]
+        assert r["protocolVersion"] == "2025-06-18"
+        # 不认识的版本回服务端支持的最新实现版
+        r = c.call("initialize", protocolVersion="1999-01-01")["result"]
+        assert r["protocolVersion"] == "2024-11-05"
+        # 没给就回默认
+        r = c.call("initialize")["result"]
+        assert r["protocolVersion"] == "2024-11-05"
+    finally:
+        c.p.terminate()
+
+
+def test_mcp_tools_list_has_descriptions_and_annotations(tmp_path):
+    c = Client(tmp_path / "ws")
+    try:
+        tools = {t["name"]: t for t in c.call("tools/list")["result"]["tools"]}
+        assert len(tools) == 12
+        # 描述不再是 "GG-Agent <name>" 占位
+        for t in tools.values():
+            assert not t["description"].startswith("GG-Agent ")
+        lib = tools["library_games"]
+        assert "只读" in lib["description"] and "read-only" in lib["description"]
+        assert lib["annotations"]["readOnlyHint"] is True
+        assert lib["annotations"]["openWorldHint"] is False
+        dl = tools["download"]
+        assert dl["annotations"]["openWorldHint"] is True
+        assert dl["inputSchema"]["properties"]["text"]["description"]
+        cx = tools["cleanup_execute"]
+        assert cx["annotations"]["destructiveHint"] is True
+        assert cx["inputSchema"]["properties"]["confirmation_token"]["description"]
+    finally:
+        c.p.terminate()
+
+
+def test_mcp_tool_errors_are_humanized(tmp_path):
+    c = Client(tmp_path / "ws")
+    try:
+        # 文件不存在：不外露 FileNotFoundError 类名，给下一步
+        r = c.tool("extract", archive=str(tmp_path / "nope.zip"))
+        assert r.get("isError")
+        text = r["content"][0]["text"]
+        assert "FileNotFoundError" not in text
+        assert "不存在" in text
+        # 破坏性工具缺确认：说清确认从哪来
+        r = c.tool("cleanup_execute", plan={"plan_id": "x"}, confirmation_token="")
+        assert r.get("isError")
+        text = r["content"][0]["text"]
+        assert "ConfirmationRequired" not in text
+        assert "存储与清理页" in text
+    finally:
+        c.p.terminate()
