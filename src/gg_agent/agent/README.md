@@ -27,6 +27,10 @@ Agent 只做编排和决策，**不亲自实现任何底层能力**——解压�
   确定性流水线（本地指令），不假装有模型。
 - 工具经 MCP 暴露给内核（`session/new` 的 mcpServers 指向
   `gg-agent mcp <workspace>`）；cleanup 仍是计划+已确认计划。
+- 卸载残留排查：`uninstall_scan`（规则+手动候选）与 `uninstall_inspect`
+  （只看候选目录顶层结构）都是只读工具；侧车 `/api/uninstall/ai-plan`
+  用临时只读会话（`mcp --read-only`、拒绝 fs 写入、权限只放行白名单只读工具）
+  让 AI 给出候选，结果仍须用户确认后走卸载计划/隔离区，AI 不能直接删除。
 - 权限不自批：`session/request_permission` 转前端权限卡片，
   用户批准/拒绝；fs 读写限工作区内，不开放 terminal。
 - 侧车端点：`GET /api/agent/kernels`、`POST /api/agent/sessions`、

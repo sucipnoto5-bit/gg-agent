@@ -1,7 +1,7 @@
 # 侧车业务 API 与 GUI 接线
 
-Python 侧车（`gg_agent.server`）把后端服务层接成了 localhost HTTP API，React 八页
-（Agent / 游戏库 / 获取游戏 / 解压 / 翻译工坊 / 存档 / 存储与清理 / 设置，
+Python 侧车（`gg_agent.server`）把后端服务层接成了 localhost HTTP API，React 七页
+（Agent / 游戏库 / 获取游戏 / 解压 / 翻译工坊 / 存储与清理 / 设置，
 以 `frontend/src/shell/model.ts` 的 `pages` 为准）直接用它。这份文档写端点、安全形状、开发模式怎么跑，以及哪些东西还没接——
 没接的在 API 和 UI 里都明说，不拿占位冒充功能。
 
@@ -33,6 +33,15 @@ Tauri 桌面壳不走这条路：token 由 Rust 侧车启动时生成，前端�
 - 清理和卸载是计划 → 确认 → 执行。计划存在服务端（30 分钟过期），GUI 只能拿
   `plan_id`，改不了计划本体；确认 token 本地生成、一次性、绑定计划哈希，
   用的是既有确认门，没复制逻辑。执行过再重放同一 token 会拿到 409。
+- 卸载范围可含工作区外关联目录（Windows 游戏的 `Documents/My Games`、`Saved Games`、
+  `AppData/Roaming|Local`、`LocalLow`、`ProgramData`、隐藏目录、其他盘同名目录等）。
+  规则探测到或用户/AI 补充的目录都先过 `validate_manual_external_dir`：只接受存在的
+  普通目录，拒绝盘根/公共根/用户主目录/系统目录/工作区及祖先/符号链接或 junction；
+  计划里逐个列出，用户勾选并二次确认后才同批移入隔离区，`.meta` 记 `scope=external`，
+  只有这类条目恢复时才允许回到受控的外部原路径（普通隔离条目仍限工作区四区）。
+- AI 排查残留走只读临时 ACP 会话：只挂只读 MCP 工具（`uninstall_scan` /
+  `uninstall_inspect` 等）、拒绝 fs 写入、权限请求只放行白名单只读工具；AI 返回的
+  路径只是候选，仍要经后端校验、用户勾选和计划确认才会移动，AI 不能直接删除。
 - 隔离区恢复和过期清理（issue #59）走同一套三步形状，确认 token 一次性、
   绑定计划哈希、10 分钟过期，计划单次尝试（失败也重新计划+确认）。
   `purge` 是文件真删的唯一入口：只清超过 30 天保留期的条目，不整块清空
@@ -82,7 +91,9 @@ Tauri 桌面壳不走这条路：token 由 Rust 侧车启动时生成，前端�
 | `POST /api/downloads/qr/start` · `GET /api/downloads/qr/poll?provider=&qr_id=` | 网盘扫码登录（没配 pan-engine 回 501）：出码回 `{id,image,hint}`，`image` 是 PNG dataURL、可能为空；拿 `id` 轮询，`state` 是 `waiting/scanned/confirmed/expired/rejected`，只有 `confirmed` 算登录生效（带回 `account`，不含令牌） |
 | `GET /api/downloads/qr/status` | 验证码挂起列表 `{pending}`（下载途中网盘要验证码时用），不是扫码登录进度 |
 | `POST /api/cleanup/plan|confirm|execute` | 清理中间文件，可勾选子集，进隔离区 |
-| `POST /api/uninstall/plan|confirm|execute` | 卸载游戏，存档在删除面内会拒绝执行 |
+| `POST /api/uninstall/scan` | 只读扫描某游戏的外部关联目录（规则探测：存档/配置/隐藏目录/其他盘，加手动 `manual_paths` 校验），返回候选、拒绝原因、文件数/字节；不删除 |
+| `POST /api/uninstall/ai-plan` | 调用只读临时 ACP 会话分析游戏目录与 Windows 常见数据位置，返回经规则校验的 `ai_candidates`、`rejected` 和说明；仍需用户勾选与卸载计划确认，未接内核 503 |
+| `POST /api/uninstall/plan|confirm|execute` | 卸载游戏：游戏目录 + 明确勾选的外部关联目录 + `include_saves` 时的游戏内存档；外部目录必须来自候选/手动校验；确认后同批移入隔离区（可复原） |
 | `GET /api/quarantine` | 隔离区条目：原路径/原因/时间/大小/所在区、是否过期、能否恢复；孤儿 `.meta` 只报计数 |
 | `POST /api/quarantine/restore/plan|confirm` + `POST /api/quarantine/restore` | 恢复一条：计划→确认→执行，原处已有文件 409 拒绝覆盖（`SafetyError` 原样返回） |
 | `POST /api/quarantine/purge/plan|confirm` + `POST /api/quarantine/purge` | 真删过期条目（可勾选子集）：二次确认+一次性 token+`op_log`，未过期不删 |
@@ -105,6 +116,19 @@ Tauri 桌面壳不走这条路：token 由 Rust 侧车启动时生成，前端�
 
 下载的进度是真字节数。解压的进度只到「第几层、哪个包」——7z 外部进程的百分比
 没接，UI 也就不编百分比。
+
+### 卸载与外部关联目录
+
+存储页不再单独开「存档」页；游戏本体与安装/运行产生的外部数据统一在卸载核对里
+处理。`scan` 只读列出规则探测到的候选（Windows 常见用户目录、`ProgramData`、
+隐藏目录、其他盘同名目录和已登记存档位置），也接受用户粘贴绝对路径或 AI 建议的
+路径；非法路径不会被静默丢弃，而是在 `rejected` 里给出原因。用户在界面逐个勾选
+后才进入计划，计划再经过一次明确的二次确认，执行时整批移入隔离区（可复原）。
+
+需要 AI 帮忙找规则漏掉的残留时，界面先弹确认再调用 `ai-plan`。后端为这次分析开
+临时只读 ACP 会话，MCP 只挂只读工具，AI 返回的 JSON 候选逐条过
+`validate_manual_external_dir` 校验，校验失败的进 `rejected`；通过的也仍只是
+候选，不会自动删除，最终仍走同一条计划 → 确认 → 执行链。
 
 ### 密码库
 
@@ -150,19 +174,20 @@ Windows DPAPI 的真存取、GNOME Keyring 的解锁提示和 `clear` 退出码�
 绝不顺着链接列或删区外文件。
 
 - **列表** `GET /api/quarantine`：每条带 `path`/`id`（隔离区相对路径，
-  恢复计划认这个）、`original`、`reason`、`ts`、`size`、`zone`、
-  `quarantine`、`expired`、`restorable`/`restore_blocked_reason`、
-  `conflict`（原处已有文件）。缺 `.meta`、原路径不在当前工作区四区内
-  （工作区搬过家）的条目 `restorable: false` 并说明原因，不按后缀猜
-  新位置。恢复后留下的孤儿 `.meta` 不进条目列表，只报计数，过保留期
-  由 purge 一并清。
+  恢复计划认这个）、`original`、`scope`（卸载移入的外部关联目录标 `external`）、
+  `reason`、`ts`、`size`、`zone`、`quarantine`、`expired`、
+  `restorable`/`restore_blocked_reason`、`conflict`（原处已有文件）。缺 `.meta`、
+  原路径不在当前工作区四区内（工作区搬过家）且没有 `scope=external` 的条目
+  `restorable: false` 并说明原因，不按后缀猜新位置。恢复后留下的孤儿 `.meta`
+  不进条目列表，只报计数，过保留期由 purge 一并清。
 - **恢复** `restore/plan`（`{"path": ...}`）→ `restore/confirm`
   （`confirmed: true`）→ `POST /api/quarantine/restore`
   （`plan_id` + `confirmation_token`）。执行时复核条目身份没变、
-  原路径仍在四区内且祖先层无链接；原处已有文件（包括断链符号链接）
-  回 409 `restore_conflict`，消息就是 `safety.restore()` 的
-  `SafetyError` 原文「原处已有文件，拒绝覆盖」，不覆盖。成败都写
-  `op_log`（`quarantine_restore`）。
+  原路径仍在四区内且祖先层无链接；`scope=external` 条目按外部恢复校验，拒绝
+  盘根/公共根/系统目录/工作区及包含工作区的祖先，且同样检查链接/文件占位。
+  原处已有文件（包括断链符号链接）回 409 `restore_conflict`，消息就是
+  `safety.restore()` 的 `SafetyError` 原文「原处已有文件，拒绝覆盖」，不覆盖。
+  成败都写 `op_log`（`quarantine_restore`）。
 - **过期清理** `purge/plan`（`{}` 全部过期条目，或 `{"paths": [...]}` 子集）
   → `purge/confirm`（`confirmed: true` + `acknowledge_permanent: true`）
   → `POST /api/quarantine/purge`。只删超过 30 天保留期的条目连同其
