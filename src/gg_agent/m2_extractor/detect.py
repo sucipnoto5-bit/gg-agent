@@ -47,6 +47,7 @@ _SIGNATURES: list[tuple[str, int, bytes]] = [
     # BIN/CUE 的 MODE1/2352：扇区 16 的数据区在 16*2352+16，CD001 在 +1。
     # 认出来只为给出人话降级，扇区剥离还没做（见 docs/archive-formats.md）。
     ("bin", 37649, b"CD001"),
+    ("mds", 0, b"MEDIA DESCRIPTOR"),  # MDF/MDS 的描述文件，数据在同名 .mdf
     ("cab", 0, b"MSCF"),
     ("xp3", 0, b"XP3\r\n \n\x1a\x8b\x67\x01"),
 ]
