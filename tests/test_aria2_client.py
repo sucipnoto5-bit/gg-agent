@@ -115,3 +115,121 @@ def test_download_torrent_rejects_invalid_input(tmp_path):
     for bad in ["not-a-magnet", "magnet:?dn=x", "https://example.com/file.zip"]:
         with pytest.raises(Aria2Error):
             download_torrent(bad, tmp_path, timeout=5)
+
+
+class RangeServer:
+    """支持 Range 且每连接限速的文件服务：多连接提速的真测台（#169）。"""
+
+    def __init__(self, payload: bytes, rate: int):
+        import re
+        import time as _time
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                data = self.server.payload_bytes
+                m = re.match(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
+                start = int(m.group(1)) if m else 0
+                end = int(m.group(2)) if m and m.group(2) else len(data) - 1
+                end = min(end, len(data) - 1)
+                body = data[start : end + 1]
+                self.server.range_starts.append(start)
+                self.send_response(206 if m else 200)
+                self.send_header("Content-Length", str(len(body)))
+                if m:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
+                self.send_header("Accept-Ranges", "bytes")
+                self.end_headers()
+                sent, t0 = 0, _time.time()
+                while sent < len(body):
+                    chunk = body[sent : sent + 65536]
+                    try:
+                        self.wfile.write(chunk)
+                    except BrokenPipeError:
+                        return
+                    sent += len(chunk)
+                    delay = sent / self.server.rate - (_time.time() - t0)
+                    if delay > 0:
+                        _time.sleep(delay)
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd.payload_bytes = payload
+        self.httpd.rate = rate
+        self.httpd.range_starts = []
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}/blob.bin"
+
+    def start(self):
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self.httpd.shutdown()
+
+
+def test_speed_defaults():
+    """提速默认值（#169）：16 连接、1M 分段、磁力 peer 放宽。"""
+    assert aria2_client.DEFAULT_CONNECTIONS == 16
+    assert aria2_client.MIN_SPLIT_SIZE == "1M"
+    opts = aria2_client._bt_options()
+    assert opts["bt-max-peers"] == "100"
+    assert opts["min-split-size"] == "1M"
+    assert opts["max-connection-per-server"] == "16"
+
+
+@needs_aria2
+def test_cancellable_download_keeps_multi_connection(tmp_path):
+    """可取消任务不再强制单连接：限速源下多段并行真提速。"""
+    import time
+
+    payload = b"x" * (4 * 1024 * 1024)
+    svc = RangeServer(payload, rate=512 * 1024)  # 单连接要 8 秒
+    svc.start()
+    try:
+        t0 = time.time()
+        path = aria2_client.download(
+            svc.url, tmp_path, filename="blob.bin", should_cancel=lambda: False
+        )
+        elapsed = time.time() - t0
+        assert path.read_bytes() == payload
+        assert len(set(svc.httpd.range_starts)) > 1  # 真分段，不是单连接装样子
+        assert elapsed < 4  # 多连接并行，远低于单连接 8 秒
+    finally:
+        svc.stop()
+
+
+@needs_aria2
+def test_cancel_multi_connection_resumes_via_control_file(tmp_path):
+    """多连接取消后靠 .aria2 控制文件续传，内容完整不靠 .part 长度猜。"""
+    import hashlib
+
+    from gg_agent.core.cancel import JobCancelled
+
+    payload = bytes(range(256)) * (8 * 1024 * 1024 // 256)
+    svc = RangeServer(payload, rate=1024 * 1024)
+    svc.start()
+    try:
+        state = {"cancel": False}
+
+        def on_progress(done, total):
+            if total and done > total * 0.3:
+                state["cancel"] = True
+
+        with pytest.raises(JobCancelled):
+            aria2_client.download(
+                svc.url,
+                tmp_path,
+                filename="blob.bin",
+                on_progress=on_progress,
+                should_cancel=lambda: state["cancel"],
+            )
+        assert (tmp_path / "blob.bin.part.aria2").exists()  # 位图落盘
+        path = download_url(
+            svc.url,
+            tmp_path / "blob.bin",
+            expected_sha256=hashlib.sha256(payload).hexdigest(),
+            should_cancel=lambda: False,
+        )
+        assert path.read_bytes() == payload
+    finally:
+        svc.stop()

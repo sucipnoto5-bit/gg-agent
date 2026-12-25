@@ -87,8 +87,8 @@ button.frost:hover:not(:disabled) { background: #213352; }
 .drawer { inset: 0 0 0 auto; height: 100dvh; width: min(400px,100vw); border-radius: 20px 0 0 20px; }
 .center-panel { margin: auto; border-radius: var(--radius-panel); width: min(520px, calc(100vw - 26px)); max-height: 85dvh; }
 .panel-content { padding: 22px; min-height: 100%; }
-.panel-content > header, .standalone header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; }
-.panel-content h2, .standalone h1 { margin: 0; font-size: 20px; }
+.panel-content > header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; }
+.panel-content h2 { margin: 0; font-size: 20px; }
 .panel-content h3 { color: rgb(var(--muted)); font-size: 13px; }
 .add-options, .command-list { display: grid; gap: 8px; }
 .add-options button, .command-list button { justify-content: space-between; gap: 14px; text-align: start; overflow-wrap: anywhere; }
@@ -104,8 +104,6 @@ button.frost:hover:not(:disabled) { background: #213352; }
 .task-row .gga-status { flex-shrink: 0; }
 .task-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
 .task-actions > [role="alert"] { flex-basis: 100%; margin: 0; }
-.standalone { grid-area: 1 / 1 / -1 / -1; overflow: auto; padding: 24px; background: var(--glass-bg); }
-.standalone header { justify-content: flex-start; gap: 10px; }
 .detail-body dl { display: grid; grid-template-columns: 84px 1fr; gap: 16px; margin: 30px 0; }
 .launch-panel { margin: 12px 0; padding: 12px; background: var(--text-backdrop); border-radius: var(--radius-control); overflow-wrap: anywhere; }
 .launch-panel h3 { margin: 0 0 6px; font-size: var(--type-heading); }
