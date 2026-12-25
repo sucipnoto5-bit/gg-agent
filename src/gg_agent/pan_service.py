@@ -1512,6 +1512,25 @@ class PanService:
                 return {"status": eng.tg_status()}
             if action == "config":
                 return {"result": eng.tg_config(str(body.get("proxy") or ""))}
+            if action == "set_api":
+                try:
+                    api_id = int(body.get("apiId") or 0)
+                except (TypeError, ValueError):
+                    raise PanServiceError(400, "invalid_api", "api_id 应该是纯数字") from None
+                api_hash = str(body.get("apiHash") or "").strip()
+                if api_id < 0:
+                    raise PanServiceError(400, "invalid_api", "api_id 应该是纯数字")
+                if api_id and (
+                    len(api_hash) != 32
+                    or any(c not in "0123456789abcdefABCDEF" for c in api_hash)
+                ):
+                    raise PanServiceError(
+                        400,
+                        "invalid_api",
+                        "api_hash 应该是 32 位字母数字"
+                        "（在 my.telegram.org → API development tools 复制）",
+                    )
+                return {"status": eng.tg_set_api(api_id, api_hash if api_id else "")}
             if action == "login_qr":
                 return {"state": eng.tg_login_qr()}
             if action == "login_state":

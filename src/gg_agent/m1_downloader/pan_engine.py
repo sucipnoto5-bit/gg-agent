@@ -245,6 +245,10 @@ class PanEngineClient:
     def tg_config(self, proxy: str = ""):
         return self.call("tgConfig", proxy=proxy)
 
+    def tg_set_api(self, api_id: int, api_hash: str):
+        """设置 Telegram 官方 API 凭据；api_id=0 表示改回用引擎内置凭据。"""
+        return self.call("tgSetApi", _timeout=60, apiId=api_id, apiHash=api_hash)
+
     def tg_login_qr(self):
         return self.call("tgLoginQR", _timeout=60)
 

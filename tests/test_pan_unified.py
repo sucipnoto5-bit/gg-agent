@@ -128,6 +128,10 @@ class FakeEngine:
     def tg_status(self):
         return {"loggedIn": False, "hasApi": True}
 
+    def tg_set_api(self, api_id, api_hash):
+        self.tg_api = (api_id, api_hash)
+        return {"hasApi": bool(api_id), "customApi": bool(api_id), "loggedIn": False}
+
     def tg_send_code(self, phone):
         return {"stage": "code", "phone": phone}
 
@@ -369,6 +373,19 @@ def test_aliyun_anonymous_preview_needs_login_for_transfer(svc, monkeypatch):
 def test_tg_methods_forward(svc):
     r = svc.tg({"action": "send_code", "phone": "+8613800138000"})
     assert r["state"]["stage"] == "code"
+
+
+def test_tg_set_api_forward_and_validate(svc):
+    eng = svc._eng
+    r = svc.tg({"action": "set_api", "apiId": 12345, "apiHash": "a" * 32})
+    assert r["status"]["hasApi"] is True and r["status"]["customApi"] is True
+    assert eng.tg_api == (12345, "a" * 32)
+    with pytest.raises(PanServiceError) as ei:
+        svc.tg({"action": "set_api", "apiId": 12345, "apiHash": "not-a-hash"})
+    assert ei.value.code == "invalid_api"
+    with pytest.raises(PanServiceError) as ei:
+        svc.tg({"action": "set_api", "apiId": "abc", "apiHash": "a" * 32})
+    assert ei.value.code == "invalid_api"
 
 
 def test_115_poll_signed_and_timeout_waiting(monkeypatch):
