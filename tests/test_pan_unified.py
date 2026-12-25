@@ -129,6 +129,10 @@ class FakeEngine:
     def tg_status(self):
         return {"loggedIn": False, "hasApi": True}
 
+    def tg_config(self, proxy):
+        self.tg_proxy = proxy
+        return None
+
     def tg_set_api(self, api_id, api_hash):
         self.tg_api = (api_id, api_hash)
         return {"hasApi": bool(api_id), "customApi": bool(api_id), "loggedIn": False}
@@ -231,7 +235,10 @@ class FakeSupervisor:
 
 
 @pytest.fixture()
-def svc(tmp_path):
+def svc(tmp_path, monkeypatch):
+    from gg_agent import pan_service
+
+    monkeypatch.setattr(pan_service, "detect_tg_proxy", lambda timeout=1.5: "")
     eng = FakeEngine()
     ol = FakeOpenList()
     s = PanService(lambda: eng, tmp_path / "ws", openlist=FakeSupervisor(ol))
@@ -374,6 +381,24 @@ def test_aliyun_anonymous_preview_needs_login_for_transfer(svc, monkeypatch):
 def test_tg_methods_forward(svc):
     r = svc.tg({"action": "send_code", "phone": "+8613800138000"})
     assert r["state"]["stage"] == "code"
+
+
+def test_tg_auto_detects_and_applies_local_proxy(svc, monkeypatch):
+    from gg_agent import pan_service
+
+    assert "http://127.0.0.1:7897" in pan_service._tg_proxy_candidates()
+    monkeypatch.setattr(
+        pan_service, "detect_tg_proxy", lambda timeout=1.5: "http://127.0.0.1:7897"
+    )
+    assert svc.tg({"action": "status"})["proxy"] == "http://127.0.0.1:7897"
+    assert svc._eng.tg_proxy == "http://127.0.0.1:7897"
+    r = svc.tg({"action": "config", "proxy": "http://127.0.0.1:9999"})
+    assert r["proxy"] == "http://127.0.0.1:9999" and svc._eng.tg_proxy == "http://127.0.0.1:9999"
+    monkeypatch.setattr(
+        pan_service, "detect_tg_proxy", lambda timeout=1.5: "http://127.0.0.1:1111"
+    )
+    assert svc.tg({"action": "status"})["proxy"] == "http://127.0.0.1:9999"
+    assert svc._eng.tg_proxy == "http://127.0.0.1:9999"
 
 
 def test_tg_set_api_forward_and_validate(svc):
@@ -570,6 +595,17 @@ def test_web_login_only_official_pages(svc):
     assert add["refresh_token"] == "rt-aliyun-123456"
 
 
+def test_oauth_no_relay_page_fallback(svc, monkeypatch):
+    """官方授权链接拿不到时明确报错，绝不退回 OpenList 中转页。"""
+    from gg_agent.m1_downloader import web_login as wl
+
+    monkeypatch.setattr(wl, "_oauth_authorize_url", lambda p, d: "")
+    with pytest.raises(PanServiceError) as exc:
+        svc.web_login_start("gdrive")
+    assert exc.value.status == 502
+    assert "官方授权链接" in exc.value.message
+
+
 def test_web_login_capture_helpers():
     import base64
     import json as _json
@@ -608,6 +644,147 @@ def test_web_login_capture_helpers():
         },
     }
     assert _yidong_auth_from_events([ev], ["yun.139.com", "139.com"]) == raw_auth
+
+
+def test_oauth_direct_official_authorize_url(monkeypatch):
+    import base64
+    import json as _json
+
+    from gg_agent.m1_downloader import web_login as wl
+
+    official = "https://accounts.google.com/o/oauth2/v2/auth?client_id=demo"
+    seen = []
+
+    class Resp:
+        def read(self):
+            return _json.dumps({"text": official}).encode()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_urlopen(req, timeout=0):
+        seen.append(req.full_url)
+        return Resp()
+
+    monkeypatch.setattr(wl.urllib.request, "urlopen", fake_urlopen)
+    assert wl._oauth_authorize_url("googleui", "googleui_go") == official
+    assert seen and "/googleui/requests?" in seen[0]
+    assert "driver_txt=googleui_go" in seen[0] and "server_use=true" in seen[0]
+
+    # 浏览器直接以官方授权页为起始页，不先展示 OpenList 中转页
+    cb = base64.b64encode(_json.dumps({"refresh_token": "rt-direct-123"}).encode()).decode()
+    got = {}
+    monkeypatch.setattr(wl, "_oauth_authorize_url", lambda p, d: official)
+    def fake_launch(self, url=""):
+        seen.append(url)
+        return 12345
+
+    def fake_snap(port, js):
+        return [_json.dumps({"href": "https://api.oplist.org/", "hash": "#" + cb, "tas": []})]
+
+    monkeypatch.setattr(wl.WebLoginSession, "_launch", fake_launch)
+    monkeypatch.setattr(wl, "_eval_on_all_pages", fake_snap)
+    monkeypatch.setattr(wl, "_pick_page_ws", lambda port, urls: "")
+    sess = wl.WebLoginSession("gdrive", lambda p, c: (got.update(c), {"loggedIn": True})[1])
+    sess.start()
+    snap = {}
+    for _ in range(60):
+        snap = sess.snapshot()
+        if snap["state"] in ("confirmed", "failed", "expired"):
+            break
+        import time
+
+        time.sleep(0.05)
+    assert snap["state"] == "confirmed", snap
+    assert got["refresh_token"] == "rt-direct-123"
+    assert official in seen
+
+
+def test_oauth_callback_intercepted_in_browser(monkeypatch):
+    import base64
+    import json as _json
+    import time
+    import urllib.error
+
+    from gg_agent.m1_downloader import web_login as wl
+
+    official = "https://accounts.google.com/o/oauth2/v2/auth?client_id=demo"
+    cb = base64.b64encode(_json.dumps({"refresh_token": "rt-cdp-123"}).encode()).decode()
+    calls = []
+    got = {}
+
+    class Resp:
+        def read(self):
+            return b""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_exchange(prefix, driver, code):
+        calls.append(("exchange", prefix, driver, code))
+        return "rt-cdp-123", ""
+
+    class FakeCDP:
+        def __init__(self, ws_url, timeout=10.0):
+            self.events = []
+
+        def call(self, method, params=None, timeout=10.0):
+            calls.append((method, params or {}))
+            if method == "Runtime.evaluate":
+                self.events.append(
+                    {
+                        "method": "Fetch.requestPaused",
+                        "params": {
+                            "requestId": "req-1",
+                            "request": {
+                                "url": "https://api.oplist.org/googleui/callback?code=CODE_CDP"
+                            },
+                        },
+                    }
+                )
+            return {}
+
+        def drain_events(self):
+            out, self.events = self.events, []
+            return out
+
+        def close(self):
+            pass
+
+    class FakeOpener:
+        def open(self, req, timeout=0):
+            loc = "https://api.oplist.org/#" + cb
+            raise urllib.error.HTTPError(req.full_url, 302, "Found", {"Location": loc}, Resp())
+
+    monkeypatch.setattr(wl, "_oauth_authorize_url", lambda p, d: official)
+    monkeypatch.setattr(wl, "_oauth_exchange_code", fake_exchange)
+    monkeypatch.setattr(wl.WebLoginSession, "_launch", lambda self, url="": 12345)
+    monkeypatch.setattr(wl, "_pick_page_ws", lambda port, urls: "ws://127.0.0.1:12345/devtools/page/1")
+    monkeypatch.setattr(wl, "_CDP", FakeCDP)
+    monkeypatch.setattr(wl, "_eval_on_all_pages", lambda port, js: [])
+    monkeypatch.setattr(wl.urllib.request, "build_opener", lambda *a, **k: FakeOpener())
+    assert wl._oauth_exchange_code("googleui", "googleui_go", "CODE_CDP") == ("rt-cdp-123", "")
+
+    sess = wl.WebLoginSession("gdrive", lambda p, c: (got.update(c), {"loggedIn": True})[1])
+    sess.start()
+    snap = {}
+    for _ in range(40):
+        snap = sess.snapshot()
+        if snap["state"] in ("confirmed", "failed", "expired"):
+            break
+        time.sleep(0.05)
+    assert snap["state"] == "confirmed", snap
+    assert got["refresh_token"] == "rt-cdp-123"
+    assert ("exchange", "googleui", "googleui_go", "CODE_CDP") in calls
+    fulfilled = [item[1] for item in calls if item[0] == "Fetch.fulfillRequest"]
+    assert fulfilled and fulfilled[0]["responseCode"] == 200
+    assert not any(item[0] == "Page.navigate" for item in calls)
 
 
 def test_web_login_apply_new_providers(svc):

@@ -896,6 +896,7 @@ export interface PanLoginMode {
   driver?: string;
   oauth_url?: string;
   oauth_label?: string;
+  auto_open?: boolean;
   fields?: PanLoginField[];
 }
 

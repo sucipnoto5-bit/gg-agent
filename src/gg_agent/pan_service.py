@@ -13,9 +13,13 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import re
+import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
 import webbrowser
 from pathlib import Path
@@ -40,6 +44,64 @@ _OAUTH_TOKEN_URLS = {
     "dropbox": "https://api.oplist.org/",
 }
 
+# pan-engine 是独立 Go 进程，不继承浏览器/系统的代理开关；
+# 自动探测本机常见代理端口并验证能连通 Telegram，再下发给引擎。
+_TG_PROXY_PORTS = (7897, 7890, 10809, 2080, 7891, 8888, 33210, 1080)
+
+
+def _tg_proxy_candidates() -> list[str]:
+    out: list[str] = []
+
+    def add(v: str) -> None:
+        v = v.strip()
+        if v and v.startswith(("http://", "https://")) and v not in out:
+            out.append(v)
+
+    for key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        add(os.environ.get(key) or "")
+    if sys.platform == "win32":
+        with contextlib.suppress(Exception):
+            import winreg
+
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+            ) as key:
+                enabled = winreg.QueryValueEx(key, "ProxyEnable")[0]
+                server = str(winreg.QueryValueEx(key, "ProxyServer")[0] or "")
+            if enabled:
+                for part in server.split(";"):
+                    if "=" in part:
+                        scheme, host = part.split("=", 1)
+                        add(f"{scheme.strip()}://{host.strip()}")
+                    elif part.strip():
+                        add(f"http://{part.strip()}")
+    for port in _TG_PROXY_PORTS:
+        add(f"http://127.0.0.1:{port}")
+    return out
+
+
+def detect_tg_proxy(timeout: float = 1.5) -> str:
+    """返回一个实测能连通 Telegram 的本机代理地址；没有则返回空串。"""
+    for proxy in _tg_proxy_candidates():
+        try:
+            opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+            )
+            with opener.open(
+                urllib.request.Request(
+                    "https://api.telegram.org/getMe", headers={"User-Agent": "Mozilla/5.0"}
+                ),
+                timeout=timeout,
+            ):
+                return proxy
+        except urllib.error.HTTPError:
+            # 404/401 说明 CONNECT 隧道已打通 Telegram 官方 API
+            return proxy
+        except Exception:
+            continue
+    return ""
+
 
 class PanServiceError(RuntimeError):
     def __init__(self, status: int, code: str, message: str, details: dict | None = None):
@@ -63,6 +125,7 @@ class PanService:
         self._web_logins: dict[str, object] = {}
         self._eng_checked: dict[str, dict] = {}
         self._eng_checking: set[str] = set()
+        self._tg_proxy: str | None = None  # None=待自动探测，""=无可用代理
         self._lock = threading.Lock()
 
     # ------------------------------------------------------------------
@@ -420,14 +483,26 @@ class PanService:
         spec = WEB_LOGIN_SPECS.get(provider)
         if spec:
             self._cleanup_web_logins()
-            sess = WebLoginSession(provider, self._apply_web_login)
+            start_url = spec["url"]
+            if spec.get("kind") == "oauth_tool":
+                from gg_agent.m1_downloader.web_login import _oauth_authorize_url
+
+                start_url = _oauth_authorize_url(
+                    str(spec.get("oauth_prefix") or ""),
+                    str(spec.get("oauth_driver") or ""),
+                )
+                if not start_url:
+                    raise PanServiceError(
+                        502, "oauth_url_failed", "暂时拿不到官方授权链接，请稍后重试"
+                    )
+            sess = WebLoginSession(provider, self._apply_web_login, start_url)
             with self._lock:
                 self._web_logins[sess.id] = sess
             sess.start()
             return {
                 "session": sess.id,
                 "provider": provider,
-                "url": spec["url"],
+                "url": start_url,
                 "label": spec["label"],
                 "state": "starting",
             }
@@ -1516,14 +1591,25 @@ class PanService:
     # ------------------------------------------------------------------
     # Telegram（映射引擎 tg* 协议）
     # ------------------------------------------------------------------
+    def _ensure_tg_proxy(self, eng) -> str:
+        if self._tg_proxy is None:
+            self._tg_proxy = detect_tg_proxy()
+            if self._tg_proxy:
+                with contextlib.suppress(Exception):
+                    eng.tg_config(self._tg_proxy)
+        return self._tg_proxy or ""
+
     def tg(self, body: dict) -> dict:
         action = str(body.get("action") or "status")
         try:
             eng = self._engine()
             if action == "status":
-                return {"status": eng.tg_status()}
+                return {"status": eng.tg_status(), "proxy": self._ensure_tg_proxy(eng)}
             if action == "config":
-                return {"result": eng.tg_config(str(body.get("proxy") or ""))}
+                proxy = str(body.get("proxy") or "").strip()
+                self._tg_proxy = proxy
+                return {"result": eng.tg_config(proxy), "proxy": proxy}
+            self._ensure_tg_proxy(eng)
             if action == "set_api":
                 try:
                     api_id = int(body.get("apiId") or 0)

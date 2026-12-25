@@ -86,8 +86,12 @@ PAN_PROVIDERS: list[dict] = [
         "login_modes": [
             {
                 "kind": "qr",
-                "label": "浏览器授权 / 扫码登录",
-                "hint": "点击下方「在浏览器打开授权页」完成授权（国内可能需开代理），也可手机扫码",
+                "label": "网页授权登录（推荐）",
+                "hint": (
+                    "自动打开 PikPak 官方授权页，登录并点「授权」后自动回传"
+                    "（国内需开代理），无需扫码或手填凭据"
+                ),
+                "auto_open": True,
             },
         ],
         "capabilities": {"login": True, "check": True, "download": True, "transfer": True},

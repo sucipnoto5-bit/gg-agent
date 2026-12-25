@@ -132,7 +132,7 @@ WEB_LOGIN_SPECS: dict[str, dict] = {
     },
     "gdrive": {
         "label": "网页登录（推荐）",
-        "hint": "打开 OpenList 官方授权页并跳转 Google 官方登录，授权后自动回传 refresh_token",
+        "hint": "直接打开 Google 官方登录页，授权后自动回传 refresh_token",
         "url": "https://api.oplist.org/",
         "kind": "oauth_tool",
         "oauth_prefix": "googleui",
@@ -141,7 +141,7 @@ WEB_LOGIN_SPECS: dict[str, dict] = {
     },
     "onedrive": {
         "label": "网页登录（推荐）",
-        "hint": "打开 OpenList 官方授权页并跳转微软官方登录，授权后自动回传 refresh_token",
+        "hint": "直接打开微软官方登录页，授权后自动回传 refresh_token",
         "url": "https://api.oplist.org/",
         "kind": "oauth_tool",
         "oauth_prefix": "onedrive",
@@ -150,7 +150,7 @@ WEB_LOGIN_SPECS: dict[str, dict] = {
     },
     "dropbox": {
         "label": "网页登录（推荐）",
-        "hint": "打开 OpenList 官方授权页并跳转 Dropbox 官方登录，授权后自动回传 refresh_token",
+        "hint": "直接打开 Dropbox 官方登录页，授权后自动回传 refresh_token",
         "url": "https://api.oplist.org/",
         "kind": "oauth_tool",
         "oauth_prefix": "dropboxs",
@@ -430,6 +430,114 @@ def _eval_on_page(port: int, preferred_urls: list[str], js: str, timeout: float 
         cdp.close()
 
 
+def _eval_on_all_pages(port: int, js: str, timeout: float = 6.0) -> list:
+    """在所有打开的浏览器标签页上执行 JS（授权回调可能落在任意标签页）。"""
+    try:
+        targets = _http_json(f"http://127.0.0.1:{port}/json/list", timeout=2.0) or []
+    except Exception:
+        return []
+    out: list = []
+    for t in targets:
+        if t.get("type") != "page" or not t.get("webSocketDebuggerUrl"):
+            continue
+        if not str(t.get("url") or "").startswith(("http://", "https://")):
+            continue
+        cdp = _CDP(str(t["webSocketDebuggerUrl"]), timeout=timeout)
+        try:
+            r = cdp.call(
+                "Runtime.evaluate",
+                {"expression": js, "returnByValue": True},
+                timeout=timeout,
+            )
+            val = (r.get("result") or {}).get("value")
+            if val:
+                out.append(val)
+        except Exception:
+            continue
+        finally:
+            cdp.close()
+    return out
+
+
+def _oauth_authorize_url(prefix: str, driver: str) -> str:
+    """纯后台 HTTP 换取官方授权链接，浏览器不必先打开任何中转页面。
+
+    只请求公开的 /requests 接口拿一个 authorize URL，不涉及用户凭据；
+    客户端 ID/密钥与回调地址仍由 OpenList 在线 API 服务端持有。
+    """
+    if not prefix or not driver:
+        return ""
+    q = urllib.parse.urlencode(
+        {
+            "client_uid": "",
+            "client_key": "",
+            "driver_txt": driver,
+            "server_use": "true",
+        }
+    )
+    for attempt in range(2):
+        for host in ("https://api.oplist.org", "https://api.oplist.org.cn"):
+            try:
+                req = urllib.request.Request(
+                    f"{host}/{prefix}/requests?{q}",
+                    headers={"User-Agent": "Mozilla/5.0"},
+                )
+                with urllib.request.urlopen(req, timeout=8) as r:
+                    data = json.loads(r.read().decode("utf-8", "replace"))
+                url = str(data.get("text") or "")
+                if url.startswith("https://"):
+                    return url
+            except Exception:
+                continue
+        if attempt == 0:
+            time.sleep(0.6)
+    return ""
+
+
+def _oauth_exchange_code(prefix: str, driver: str, code: str) -> tuple[str, str]:
+    """后台用授权码换 refresh_token，浏览器完全不访问回调站点。返回 (token, error)。"""
+    if not prefix or not code:
+        return "", "缺少授权码"
+    q = urllib.parse.urlencode({"code": code, "server_use": "true", "driver_txt": driver})
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: N802
+            return None
+
+    opener = urllib.request.build_opener(_NoRedirect)
+    last_err = ""
+    for host in ("https://api.oplist.org", "https://api.oplist.org.cn"):
+        try:
+            req = urllib.request.Request(
+                f"{host}/{prefix}/callback?{q}",
+                headers={"User-Agent": "Mozilla/5.0"},
+            )
+            try:
+                with opener.open(req, timeout=10) as r:
+                    body = r.read().decode("utf-8", "replace")
+                try:
+                    data = json.loads(body)
+                except json.JSONDecodeError:
+                    data = {}
+                rt = str(data.get("refresh_token") or "")
+                err = str(data.get("message_err") or "")
+                if rt or err:
+                    return rt, err
+            except urllib.error.HTTPError as e:
+                if e.code in (301, 302, 303, 307, 308):
+                    loc = str(e.headers.get("Location") or "")
+                    data = _decode_callback_hash(loc.split("#", 1)[1] if "#" in loc else "")
+                    rt = str(data.get("refresh_token") or "")
+                    err = str(data.get("message_err") or "")
+                    if rt or err:
+                        return rt, err
+                else:
+                    last_err = f"HTTP {e.code}"
+        except Exception as e:
+            last_err = str(e)
+    return "", last_err or "授权码换票失败"
+
+
 def _real_click(
     port: int, preferred_urls: list[str], js_find_rect: str, timeout: float = 8.0
 ) -> bool:
@@ -632,11 +740,12 @@ def _form_snapshot_js(fields: dict) -> str:
 
 
 class WebLoginSession:
-    def __init__(self, provider: str, apply_cb):
+    def __init__(self, provider: str, apply_cb, start_url: str = ""):
         spec = WEB_LOGIN_SPECS[provider]
         self.provider = provider
         self.spec = spec
         self.apply_cb = apply_cb
+        self.start_url = start_url
         self.id = os.urandom(8).hex()
         self.state = "starting"
         self.message = ""
@@ -707,7 +816,7 @@ class WebLoginSession:
             with contextlib.suppress(Exception):
                 tmpdir.cleanup()
 
-    def _launch(self) -> int:
+    def _launch(self, start_url: str = "") -> int:
         exe = find_browser()
         if not exe:
             raise WebLoginError("未找到可用的浏览器（Edge / Chrome），请安装后重试")
@@ -726,7 +835,7 @@ class WebLoginSession:
             "--disable-background-networking",
             "--disable-features=msEdgeFirstRunExperience,msEdgeSyncPromo,EdgeSyncPromo,Translate",
             "--window-size=1220,960",
-            str(self.spec["url"]),
+            str(start_url or self.spec["url"]),
         ]
         kwargs: dict = {}
         if sys.platform == "win32":
@@ -842,11 +951,140 @@ class WebLoginSession:
         finally:
             cdp.close()
 
-    def _run_oauth_tool(self, port: int) -> None:
+    def _run_oauth_tool(self, port: int, direct: bool = False) -> None:
+        """direct=True 时在浏览器里拦截回调请求，浏览器全程不访问 OpenList 站点。"""
         spec = self.spec
         prefix = str(spec.get("oauth_prefix") or "")
         driver = str(spec.get("oauth_driver") or "")
-        self._set("waiting", "已打开 OpenList 官方授权页，正在跳转官方登录…")
+        js_snap = """(() => {
+          const tas = Array.from(document.querySelectorAll('textarea'))
+            .map(e => (e.value || '').trim());
+          return JSON.stringify({href: location.href, hash: location.hash || '', tas});
+        })()"""
+        local_done_html = (
+            "<!doctype html><meta charset='utf-8'><title>授权完成</title>"
+            "<body style='font-family:sans-serif;padding:48px'>"
+            "<h2>授权完成，可以关闭此页面回到 GG-Agent</h2></body>"
+        ).encode()
+        local_done_b64 = base64.b64encode(local_done_html).decode()
+
+        def apply_refresh_token(rt: str) -> None:
+            try:
+                account = self.apply_cb(self.provider, {"refresh_token": rt}) or {}
+            except Exception as e:
+                self._set("failed", f"授权成功但回填登录态失败：{e}")
+                return
+            self._set(
+                "confirmed",
+                "授权成功，已自动回传 refresh_token 并校验登录态",
+                account if isinstance(account, dict) else {},
+            )
+
+        if direct:
+            self._set("waiting", "已打开官方登录页，请登录并同意授权，完成后自动回传")
+            cdp: _CDP | None = None
+            deadline = time.monotonic() + SESSION_TIMEOUT
+            try:
+                while time.monotonic() < deadline and not self._cancelled:
+                    time.sleep(0.5)
+                    if cdp is None:
+                        ws = _pick_page_ws(port, [])
+                        if ws:
+                            cdp = _CDP(ws, timeout=6)
+                            with contextlib.suppress(Exception):
+                                cdp.call(
+                                    "Fetch.enable",
+                                    {
+                                        "patterns": [
+                                            {
+                                                "urlPattern": "*api.oplist.org*",
+                                                "requestStage": "Request",
+                                            },
+                                            {
+                                                "urlPattern": "*api.oplist.org.cn*",
+                                                "requestStage": "Request",
+                                            },
+                                        ]
+                                    },
+                                    timeout=6,
+                                )
+                    if cdp is not None:
+                        try:
+                            cdp.call(
+                                "Runtime.evaluate",
+                                {"expression": "1", "returnByValue": True},
+                                timeout=2,
+                            )
+                        except Exception:
+                            with contextlib.suppress(Exception):
+                                cdp.close()
+                            cdp = None
+                    for ev in (cdp.drain_events() if cdp is not None else []):
+                        if ev.get("method") != "Fetch.requestPaused":
+                            continue
+                        params = ev.get("params") or {}
+                        rid = params.get("requestId") or ""
+                        url = str((params.get("request") or {}).get("url") or "")
+                        if "api.oplist.org" not in url:
+                            with contextlib.suppress(Exception):
+                                cdp.call("Fetch.continueRequest", {"requestId": rid}, timeout=3)
+                            continue
+                        # 在回调请求发出前直接截下，回一个本地完成页，浏览器不访问中转站点
+                        with contextlib.suppress(Exception):
+                            cdp.call(
+                                "Fetch.fulfillRequest",
+                                {
+                                    "requestId": rid,
+                                    "responseCode": 200,
+                                    "responseHeaders": [
+                                        {
+                                            "name": "Content-Type",
+                                            "value": "text/html; charset=utf-8",
+                                        }
+                                    ],
+                                    "body": local_done_b64,
+                                },
+                                timeout=5,
+                            )
+                        q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+                        code = (q.get("code") or [""])[0]
+                        err = (q.get("error_description") or q.get("error") or [""])[0]
+                        if err:
+                            self._set("failed", f"授权未完成：{urllib.parse.unquote(err)}")
+                            return
+                        if not code:
+                            continue
+                        rt, ex_err = _oauth_exchange_code(prefix, driver, code)
+                        if ex_err or not rt:
+                            reason = ex_err or "未返回 refresh_token"
+                            self._set("failed", f"授权码换票失败：{reason}")
+                            return
+                        apply_refresh_token(rt)
+                        return
+                    # 兜底：若回调落在其他标签页或 Fetch 拦截未生效，仍可从页面 hash 读回结果
+                    for raw in _eval_on_all_pages(port, js_snap):
+                        if not raw:
+                            continue
+                        with contextlib.suppress(Exception):
+                            snap = json.loads(raw)
+                        if not isinstance(snap, dict):
+                            continue
+                        rt, e = _oauth_tool_refresh_token(snap)
+                        if e:
+                            self._set("failed", f"授权未完成：{e}")
+                            return
+                        if rt:
+                            apply_refresh_token(rt)
+                            return
+            finally:
+                if cdp is not None:
+                    cdp.close()
+            if not self._cancelled:
+                self._set("expired", "等待网页授权超时，请重试")
+            return
+
+        # 兜底：后台拿不到授权链接时，退回 OpenList 授权页让页面代跳
+        self._set("waiting", "正在打开官方授权页…")
         deadline = time.monotonic() + 20
         last_err = ""
         auth_url = ""
@@ -891,14 +1129,9 @@ class WebLoginSession:
             self._set("failed", f"打开官方授权页失败{('：' + last_err) if last_err else ''}")
             return
         self._set("waiting", "已打开官方授权页，请在浏览器里登录并同意授权，完成后会自动回传")
-        js_snap = """(() => {
-          const tas = Array.from(document.querySelectorAll('textarea'))
-            .map(e => (e.value || '').trim());
-          return JSON.stringify({href: location.href, hash: location.hash || '', tas});
-        })()"""
         deadline = time.monotonic() + SESSION_TIMEOUT
         while time.monotonic() < deadline and not self._cancelled:
-            time.sleep(1.2)
+            time.sleep(1.0)
             if self._cancelled:
                 break
             raw = None
@@ -918,16 +1151,7 @@ class WebLoginSession:
                 return
             if not rt:
                 continue
-            try:
-                account = self.apply_cb(self.provider, {"refresh_token": rt}) or {}
-            except Exception as e:
-                self._set("failed", f"授权成功但回填登录态失败：{e}")
-                return
-            self._set(
-                "confirmed",
-                "授权成功，已自动回传 refresh_token 并校验登录态",
-                account if isinstance(account, dict) else {},
-            )
+            apply_refresh_token(rt)
             return
         if not self._cancelled:
             self._set("expired", "等待网页授权超时，请重试")
@@ -1086,10 +1310,19 @@ class WebLoginSession:
 
     def _run(self) -> None:
         try:
-            port = self._launch()
             kind = self.spec.get("kind")
+            start_url = self.start_url
+            if kind == "oauth_tool" and not start_url:
+                start_url = _oauth_authorize_url(
+                    str(self.spec.get("oauth_prefix") or ""),
+                    str(self.spec.get("oauth_driver") or ""),
+                )
+                if not start_url:
+                    self._set("failed", "暂时拿不到官方授权链接，请稍后重试")
+                    return
+            port = self._launch(start_url)
             if kind == "oauth_tool":
-                self._run_oauth_tool(port)
+                self._run_oauth_tool(port, direct=bool(start_url))
                 return
             if kind == "form_fields":
                 self._run_form_fields(port)
@@ -1106,33 +1339,12 @@ class WebLoginSession:
             )
             browser_cdp = _CDP(str(browser_ws), timeout=8) if browser_ws else None
             last_err = ""
-            if self.spec.get("kind") == "oauth_tool":
-                self._set(
-                    "waiting",
-                    "已打开授权页面，请在浏览器里完成网盘登录/授权，完成后会自动回传",
-                )
-                self._prepare_oauth_tool(port)
             deadline = time.monotonic() + SESSION_TIMEOUT
             while time.monotonic() < deadline and not self._cancelled:
                 time.sleep(1.5)
                 if self._cancelled:
                     break
                 try:
-                    if self.spec.get("kind") == "oauth_tool":
-                        rt = self._read_oauth_refresh_token(port)
-                        if rt:
-                            try:
-                                account = self.apply_cb(self.provider, {"refresh_token": rt}) or {}
-                            except Exception as e:
-                                last_err = str(e)
-                                continue
-                            self._set(
-                                "confirmed",
-                                "授权成功，已自动回传 refresh_token 并校验登录态",
-                                account if isinstance(account, dict) else {},
-                            )
-                            break
-                        continue
                     cookies: list[dict] = []
                     if browser_cdp is not None:
                         try:

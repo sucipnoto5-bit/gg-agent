@@ -738,6 +738,10 @@ function ProviderModal({
       if (!r.image && (r.link || r.link2)) {
         setQrState("oauth");
       }
+      if (mode?.auto_open && (r.link || r.link2)) {
+        setQrState("oauth");
+        void api.panOpenExternal(r.link || r.link2!).catch((e) => setError(errorText(e)));
+      }
       timerRef.current = window.setInterval(() => {
         api
           .panQrPoll(provider.id, r.id)
@@ -878,15 +882,27 @@ function ProviderModal({
               <p className="muted">{mode.hint}</p>
               {!qr && (
                 <button className="primary" disabled={busy} onClick={startQr}>
-                  {busy ? "正在获取二维码…" : `获取${provider.name}登录二维码`}
+                  {busy
+                    ? mode.auto_open
+                      ? "正在打开官方授权页…"
+                      : "正在获取二维码…"
+                    : mode.auto_open
+                      ? `网页登录 ${provider.name}`
+                      : `获取${provider.name}登录二维码`}
                 </button>
               )}
               {qr && (
                 <>
-                  {qr.image && <img src={qr.image} alt="扫码登录二维码" width={220} height={220} />}
+                  {!mode.auto_open && qr.image && (
+                    <img src={qr.image} alt="扫码登录二维码" width={220} height={220} />
+                  )}
                   {qr.link && (
-                    <button className="primary" onClick={() => api.panOpenExternal(qr.link!).catch((e) => setError(errorText(e)))}>
-                      <ExternalLink size={15} /> 在浏览器打开授权页（点我跳转）
+                    <button
+                      className={mode.auto_open ? "small-btn" : "primary"}
+                      onClick={() => api.panOpenExternal(qr.link!).catch((e) => setError(errorText(e)))}
+                    >
+                      <ExternalLink size={15} />
+                      {mode.auto_open ? "重新打开授权页" : "在浏览器打开授权页（点我跳转）"}
                     </button>
                   )}
                   {qr.link2 && qr.link2 !== qr.link && (
@@ -899,7 +915,10 @@ function ProviderModal({
                   )}
                   <p>
                     {qrState === "waiting" && "正在等待扫码…"}
-                    {qrState === "oauth" && "已打开本机授权监听，请在浏览器或手机扫码完成授权，页面会自动更新…"}
+                    {qrState === "oauth" &&
+                      (mode.auto_open
+                        ? "已打开官方授权页，请在浏览器登录并点「授权」，完成后会自动回传…"
+                        : "已打开本机授权监听，请在浏览器或手机扫码完成授权，页面会自动更新…")}
                     {qrState === "scanned" && "已扫码，请在手机上点「确认登录」。"}
                     {qrState === "confirmed" && "已登录成功！"}
                     {qrState === "expired" && "二维码已过期，请重新出码。"}
@@ -1213,7 +1232,10 @@ function TelegramModal({ onClose }: { onClose: () => void }) {
   const refresh = useCallback(() => {
     api
       .panTg({ action: "status" })
-      .then((r) => setStatus((r.status as TgStatus) || {}))
+      .then((r) => {
+        setStatus((r.status as TgStatus) || {});
+        if (r.proxy) setProxy((prev) => prev || String(r.proxy));
+      })
       .catch((e) => setErr(errorText(e)))
       .finally(() => setStatusLoaded(true));
   }, []);
@@ -1317,10 +1339,10 @@ function TelegramModal({ onClose }: { onClose: () => void }) {
     <Panel title="Telegram 登录与频道文件" center wide onClose={onClose}>
       <div className="pan-modal-body">
         <details className="download-advanced">
-          <summary>网络代理设置（连接不上 Telegram 时配置）</summary>
+          <summary>网络代理设置（已自动探测本机代理，一般无需填写）</summary>
           <div className="row">
-            <input placeholder="例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080" value={proxy} onChange={(e) => setProxy(e.target.value)} />
-            <button className="small-btn" disabled={busy} onClick={() => call({ action: "config", proxy }).then(() => setMsg("代理配置已提交"))}>
+            <input placeholder="例如 http://127.0.0.1:7897" value={proxy} onChange={(e) => setProxy(e.target.value)} />
+            <button className="small-btn" disabled={busy} onClick={() => call({ action: "config", proxy }).then((r) => setMsg(r ? `代理已生效：${r.proxy || "直连"}` : "代理配置已提交"))}>
               保存代理
             </button>
           </div>
