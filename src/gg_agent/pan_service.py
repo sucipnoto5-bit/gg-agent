@@ -934,6 +934,9 @@ class PanService:
                 "isDir": bool(e.get("isDir")),
                 "size": e.get("size", 0) if e.get("size", 0) is not None else 0,
                 "path": str(e.get("path") or e.get("name") or ""),
+                # 夸克引擎按「条目完全一致」回查文件信息；丢掉 modTime 会让
+                # 子目录里的文件提交下载时报「找不到这个文件的信息，请重新解析」。
+                "modTime": int(e.get("modTime") or 0),
             }
             for e in entries
         ]
@@ -1083,6 +1086,9 @@ class PanService:
                     "path": str(
                         e.get("path") or f"{name}/{e.get('name')}" if name else str(e.get("name"))
                     ),
+                    # 必须原样透传：夸克引擎用整条 Entry（含 modTime/path）回查缓存，
+                    # 少字段就会「找不到这个文件的信息，请重新解析」。
+                    "modTime": int(e.get("modTime") or 0),
                 }
                 for e in items
             ]

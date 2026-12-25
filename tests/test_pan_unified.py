@@ -97,6 +97,7 @@ class FakeEngine:
                 "isDir": False,
                 "size": 12,
                 "path": "补丁/readme.txt",
+                "modTime": 1700000123,
             }
         ]
 
@@ -386,6 +387,14 @@ def test_tg_set_api_forward_and_validate(svc):
     with pytest.raises(PanServiceError) as ei:
         svc.tg({"action": "set_api", "apiId": "abc", "apiHash": "a" * 32})
     assert ei.value.code == "invalid_api"
+
+
+def test_engine_dir_entries_keep_modtime_for_quark_download_match(svc):
+    opened = svc.share_open("https://pan.quark.cn/s/qk123")
+    sub = svc.share_list_dir(opened["sessionKey"], "d1", "补丁")
+    assert sub["entries"][0]["id"] == "f2"
+    assert sub["entries"][0]["modTime"] == 1700000123
+    assert sub["entries"][0]["path"] == "补丁/readme.txt"
 
 
 def test_115_poll_signed_and_timeout_waiting(monkeypatch):
