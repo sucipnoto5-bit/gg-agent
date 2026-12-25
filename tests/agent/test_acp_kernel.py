@@ -212,3 +212,32 @@ def test_mcp_servers_env_carries_pythonpath(tmp_path):
     env = {e["name"]: e["value"] for e in servers[0]["env"]}
     assert "PYTHONPATH" in env
     assert (Path(env["PYTHONPATH"].split(os.pathsep)[0]) / "gg_agent").is_dir()
+
+
+def test_mcp_servers_read_only_flag(tmp_path):
+    from gg_agent.agent.acp import mcp_servers_for
+
+    servers = mcp_servers_for(tmp_path, read_only=True)
+    assert servers[0]["args"][-1] == "--read-only"
+
+
+def test_acp_analyze_uninstall_is_read_only_and_cleans_session(tmp_path):
+    game = tmp_path / "ws" / "games" / "DemoGame"
+    game.mkdir(parents=True)
+    (game / "game.exe").write_bytes(b"MZ")
+    ext = tmp_path / "External" / "DemoGame"
+    ext.mkdir(parents=True)
+    (ext / "save.dat").write_bytes(b"x")
+    env = {**mock_env(), "GG_AGENT_MOCK_AI_PATH": str(ext)}
+    manager = AgentSessionManager(tmp_path / "ws", env=env)
+    try:
+        result = manager.analyze_uninstall("DemoGame", str(game), [])
+        assert result["kernel"] == "custom"
+        assert str(ext) in result["text"]
+        assert manager.sessions == {}
+        session = manager.create(read_only=True)
+        manager.prompt(session.id, "写文件")
+        wait_for(lambda: session.status == "idle" and "写文件结果" in session_text(session))
+        assert "失败" in session_text(session)
+    finally:
+        manager.close_all()

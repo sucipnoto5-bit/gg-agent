@@ -84,7 +84,7 @@ def test_mcp_tools_list_has_descriptions_and_annotations(tmp_path):
     c = Client(tmp_path / "ws")
     try:
         tools = {t["name"]: t for t in c.call("tools/list")["result"]["tools"]}
-        assert len(tools) == 12
+        assert len(tools) == 14
         # 描述不再是 "GG-Agent <name>" 占位
         for t in tools.values():
             assert not t["description"].startswith("GG-Agent ")
@@ -98,6 +98,68 @@ def test_mcp_tools_list_has_descriptions_and_annotations(tmp_path):
         cx = tools["cleanup_execute"]
         assert cx["annotations"]["destructiveHint"] is True
         assert cx["inputSchema"]["properties"]["confirmation_token"]["description"]
+        us = tools["uninstall_scan"]
+        assert us["annotations"]["readOnlyHint"] is True
+        assert "manual_paths" in us["inputSchema"]["properties"]
+        ui = tools["uninstall_inspect"]
+        assert ui["annotations"]["readOnlyHint"] is True
+        assert ui["inputSchema"]["required"] == ["game_name", "path"]
+    finally:
+        c.p.terminate()
+
+
+def test_mcp_read_only_filter_hides_write_tools(tmp_path):
+    from gg_agent.agent.mcp_server import READ_ONLY_TOOLS, handle
+    from gg_agent.agent.tools import ToolRegistry, Workspace
+
+    reg = ToolRegistry(Workspace(tmp_path / "ws"))
+    listed = handle(
+        reg,
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+        READ_ONLY_TOOLS,
+    )
+    names = {t["name"] for t in listed["result"]["tools"]}
+    assert {"uninstall_scan", "uninstall_inspect", "library_games"} <= names
+    assert not ({"download", "extract", "deploy", "save_backup", "cleanup_execute"} & names)
+    denied = handle(
+        reg,
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "download", "arguments": {"text": "http://x"}},
+        },
+        READ_ONLY_TOOLS,
+    )
+    assert "error" in denied or denied["result"].get("isError")
+
+
+def test_mcp_uninstall_scan_and_inspect(tmp_path):
+    ws = tmp_path / "ws"
+    game = ws / "games" / "McpGame"
+    game.mkdir(parents=True)
+    (game / "game.exe").write_bytes(b"MZ")
+    ext = tmp_path / "External" / "McpGame"
+    ext.mkdir(parents=True)
+    (ext / "slot.dat").write_bytes(b"x")
+    c = Client(ws)
+    try:
+        scan = json.loads(
+            c.tool("uninstall_scan", game_name="McpGame", manual_paths=[str(ext)])["content"][0][
+                "text"
+            ]
+        )
+        assert any(item["path"] == str(ext.resolve()) for item in scan["candidates"])
+        inspected = json.loads(
+            c.tool("uninstall_inspect", game_name="McpGame", path=str(ext))["content"][0]["text"]
+        )
+        assert inspected["entries"][0]["name"] == "slot.dat"
+        rejected = json.loads(
+            c.tool("uninstall_scan", game_name="McpGame", manual_paths=[str(tmp_path)])["content"][
+                0
+            ]["text"]
+        )
+        assert rejected["rejected"]
     finally:
         c.p.terminate()
 

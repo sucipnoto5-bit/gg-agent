@@ -73,6 +73,29 @@ describe("工作台原语", () => {
     expect(controls.onConfirm).not.toHaveBeenCalled();
   });
 
+  it("卸载确认允许明确勾选游戏内存档，并列出外部关联目录", () => {
+    const scope: UninstallPlan = {
+      ...uninstall,
+      include_saves: true,
+      external_items: [{
+        path: "D:/GameData",
+        absolute_path: "D:/GameData",
+        kind: "external",
+        reason: "规则探测",
+        hidden: true,
+        file_count: 3,
+        size_bytes: 2048,
+      }],
+    };
+    const html = render(<SafetyConfirmModal kind="uninstall" scope={scope} onConfirm={vi.fn()} onClose={vi.fn()} />);
+    expect(html).not.toContain("存档仍在卸载范围内");
+    expect(html).toContain("将随游戏一并移入隔离区的游戏内存档");
+    expect(html).toContain("D:/GameData");
+    expect(html).toContain("（隐藏目录）");
+    expect(html).toContain("确认卸载");
+    expect(html).toContain('type="checkbox"');
+  });
+
   it("隔离区恢复与过期清理沿用同一确认框，文案写清动作和后果", () => {
     const plan = {
       plan_id: "q1", items: [{ path: "extracted/.quarantine/2026-12-22/a.txt", size: 1024, zone: "downloads" as const }],

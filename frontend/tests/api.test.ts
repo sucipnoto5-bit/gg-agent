@@ -54,6 +54,33 @@ describe("侧车契约", () => {
       ]);
   });
 
+  it("卸载扫描、AI 分析和外部目录计划按约定提交参数", async () => {
+    const fetchMock = vi.fn(async (_path: string, _init: RequestInit) => Response.json({}));
+    vi.stubGlobal("fetch", fetchMock);
+    const manual = [{ path: "/外部/存档", kind: "ai", reason: "AI 建议" }];
+    await api.uninstallScan("games/夏日", manual);
+    await api.uninstallAiPlan("games/夏日", manual);
+    await api.uninstallPlan("games/夏日", ["/外部/存档"], {
+      manual_paths: manual,
+      include_saves: true,
+    });
+    expect(fetchMock.mock.calls.map(([path, init]) => [path, init.method, JSON.parse(String(init.body))]))
+      .toEqual([
+        ["/api/uninstall/scan", "POST", { game: "games/夏日", manual_paths: manual }],
+        ["/api/uninstall/ai-plan", "POST", { game: "games/夏日", manual_paths: manual }],
+        [
+          "/api/uninstall/plan",
+          "POST",
+          {
+            game: "games/夏日",
+            external_paths: ["/外部/存档"],
+            manual_paths: manual,
+            include_saves: true,
+          },
+        ],
+      ]);
+  });
+
   it("启动前体检只读，发游戏路径；预演部署路径时才带 target_path", async () => {
     const fetchMock = vi.fn(async (_path: string, _init: RequestInit) => Response.json({}));
     vi.stubGlobal("fetch", fetchMock);

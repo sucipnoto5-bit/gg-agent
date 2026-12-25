@@ -11,9 +11,12 @@ session/new 时把 mcpServers 记下来，prompt 含「MCP」时回显其形状�
 """
 
 import json
+import os
+import re
 import sys
 import threading
 import time
+from pathlib import Path
 
 # ACP 是 UTF-8 JSON-RPC；Windows 管道默认 cp1252，中文 chunk 会炸
 for _stream in (sys.stdin, sys.stdout):
@@ -67,10 +70,32 @@ def chunk(session_id, text):
     )
 
 
+def _uninstall_ai_payload(text):
+    env_path = os.environ.get("GG_AGENT_MOCK_AI_PATH", "").strip()
+    paths = []
+    if env_path:
+        paths.append({"path": env_path, "reason": "mock AI 指定的目录"})
+    else:
+        game_dir = re.search(r"^game_dir:\s*(.+)$", text, re.M)
+        game_name = re.search(r"^game_name:\s*(.+)$", text, re.M)
+        if game_dir and game_name:
+            candidate = (
+                Path(game_dir.group(1).strip()).resolve().parents[2]
+                / "AiFound"
+                / game_name.group(1).strip()
+            )
+            paths.append({"path": str(candidate), "reason": "mock AI 推断的目录"})
+    return json.dumps({"candidates": paths, "notes": "mock analysis"}, ensure_ascii=False)
+
+
 def handle_prompt(rid, params):
     session_id = params.get("sessionId")
     text = "".join(p.get("text", "") for p in params.get("prompt", []) if p.get("type") == "text")
     _cancelled.clear()
+    if "uninstall-analysis" in text:
+        chunk(session_id, _uninstall_ai_payload(text))
+        send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+        return
     if "慢" in text:
         chunk(session_id, "开始慢任务…")
         _cancelled.wait(30)
