@@ -140,6 +140,20 @@ class FakeEngine:
     def tg_send_code(self, phone):
         return {"stage": "code", "phone": phone}
 
+    def tg_open(self, url):
+        self.tg_seq = getattr(self, "tg_seq", 0) + 1
+        return {"sessionId": "tgs-%d" % self.tg_seq, "url": url}
+
+    def tg_scan(self, session_id, kind="file", limit=200):
+        return {"items": []}
+
+    def tg_close(self, session_id):
+        self.tg_closed = getattr(self, "tg_closed", [])
+        self.tg_closed.append(session_id)
+
+    def tg_logout(self):
+        self.tg_logged_out = True
+
 
 class FakeOpenList:
     def __init__(self):
@@ -896,3 +910,239 @@ def test_oauth_local_callback_exchanges_code(monkeypatch):
     # 没填 Client ID 直接报错
     with pytest.raises(ol.OAuthLoginError):
         ol.OAuthLoginSession("_mock", apply, "")
+
+
+def test_oauth_local_callback_rejects_bad_state_and_duplicate(monkeypatch):
+    """本地回调须防 state 伪造与并发重放：首个合法回调生效，重复回调不覆盖。"""
+    import http.server
+    import json
+    import re
+    import threading
+    import time
+    import urllib.parse
+    import urllib.request
+
+    from gg_agent.m1_downloader import oauth_login as ol
+
+    posted = []
+
+    class Provider(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            loc = q["redirect_uri"][0] + "?" + urllib.parse.urlencode(
+                {"code": "CODE_OK", "state": q["state"][0]}
+            )
+            self.send_response(302)
+            self.send_header("Location", loc)
+            self.end_headers()
+
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length", "0"))
+            data = urllib.parse.parse_qs(self.rfile.read(n).decode())
+            posted.append(data["code"][0])
+            out = json.dumps({"refresh_token": "rt-secure"}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def log_message(self, *args):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{port}"
+    monkeypatch.setitem(
+        ol.OAUTH_SPECS,
+        "_mock2",
+        {
+            "label": "m",
+            "hint": "h",
+            "authorize": base + "/authorize",
+            "token": base + "/token",
+            "scope": "x",
+            "extra_auth": {},
+            "needs_secret": False,
+            "client_help": "",
+        },
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: N802
+            return None
+
+    auth_opener = urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({}))
+    auth_urls = []
+
+    def fake_open(url):
+        auth_urls.append(url)
+        with contextlib.suppress(Exception):
+            auth_opener.open(url, timeout=5).read()
+
+    monkeypatch.setattr(ol.webbrowser, "open", fake_open)
+    got = {}
+    sess = ol.OAuthLoginSession("_mock2", lambda p, c: (got.update(c), {"loggedIn": True})[1], "cid")
+    sess.start()
+    for _ in range(60):
+        if auth_urls:
+            break
+        time.sleep(0.05)
+    assert auth_urls
+    st = urllib.parse.parse_qs(urllib.parse.urlparse(auth_urls[0]).query)["state"][0]
+    cb = sess.redirect_uri
+    with opener.open(cb + "?code=EVIL&state=forged", timeout=5) as r:
+        assert "未完成" in r.read().decode()
+        assert r.headers.get("Cache-Control") == "no-store"
+    with opener.open(cb + "?" + urllib.parse.urlencode({"code": "CODE_OK", "state": st}), timeout=5) as r:
+        assert "授权完成" in r.read().decode()
+    with opener.open(cb + "?" + urllib.parse.urlencode({"code": "CODE_DUP", "state": st}), timeout=5) as r:
+        assert "未完成" in r.read().decode()
+    snap = {}
+    for _ in range(60):
+        snap = sess.snapshot()
+        if snap["state"] in ("confirmed", "failed", "expired"):
+            break
+        time.sleep(0.05)
+    srv.shutdown()
+    assert snap["state"] == "confirmed", snap
+    assert posted == ["CODE_OK"]
+    assert got["refresh_token"] == "rt-secure"
+
+
+def test_oauth_cdp_intercept_passes_through_non_callback_requests(monkeypatch):
+    """CDP 拦截只截 OAuth 回调；授权页自己的 /requests 必须放行。"""
+    from gg_agent.m1_downloader import web_login as wl
+
+    calls = []
+    got = {}
+
+    class FakeCDP:
+        def __init__(self, ws_url, timeout=10.0):
+            self.events = []
+            self._step = 0
+
+        def call(self, method, params=None, timeout=10.0):
+            calls.append((method, params or {}))
+            if method == "Runtime.evaluate":
+                self._step += 1
+                if self._step == 1:
+                    self.events.append(
+                        {
+                            "method": "Fetch.requestPaused",
+                            "params": {
+                                "requestId": "req-req",
+                                "request": {
+                                    "url": "https://api.oplist.org/googleui/requests?server_use=true"
+                                },
+                            },
+                        }
+                    )
+                elif self._step == 2:
+                    self.events.append(
+                        {
+                            "method": "Fetch.requestPaused",
+                            "params": {
+                                "requestId": "req-cb",
+                                "request": {
+                                    "url": "https://api.oplist.org/googleui/callback?code=CODE_OK"
+                                },
+                            },
+                        }
+                    )
+            return {}
+
+        def drain_events(self):
+            out, self.events = self.events, []
+            return out
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(wl, "_pick_page_ws", lambda port, urls: "ws://127.0.0.1:1/page")
+    monkeypatch.setattr(wl, "_CDP", FakeCDP)
+    monkeypatch.setattr(wl, "_eval_on_all_pages", lambda port, js: [])
+    monkeypatch.setattr(
+        wl, "_oauth_exchange_code", lambda p, d, c: (got.update({"code": c}), ("rt-ok", ""))[1]
+    )
+    sess = wl.WebLoginSession("gdrive", lambda p, c: {"loggedIn": True})
+    sess._run_oauth_tool(12345, direct=True)
+    assert sess.snapshot()["state"] == "confirmed"
+    assert got["code"] == "CODE_OK"
+    continued = [p for m, p in calls if m == "Fetch.continueRequest"]
+    fulfilled = [p for m, p in calls if m == "Fetch.fulfillRequest"]
+    assert [p["requestId"] for p in continued] == ["req-req"]
+    assert [p["requestId"] for p in fulfilled] == ["req-cb"]
+    assert any(h.get("name") == "Cache-Control" for h in fulfilled[0]["responseHeaders"])
+
+
+def test_tg_proxy_retry_after_cooldown(svc, monkeypatch):
+    from gg_agent import pan_service
+
+    probes = []
+
+    def fake_detect(timeout=1.5):
+        probes.append(1)
+        return "http://127.0.0.1:7897" if len(probes) >= 2 else ""
+
+    monkeypatch.setattr(pan_service, "detect_tg_proxy", fake_detect)
+    assert svc.tg({"action": "status"})["proxy"] == ""
+    assert svc.tg({"action": "status"})["proxy"] == "" and len(probes) == 1
+    # 冷却期过后允许重新发现用户中途开启的代理
+    svc._tg_proxy_last_probe -= pan_service.TG_PROXY_RETRY_COOLDOWN + 1
+    assert svc.tg({"action": "status"})["proxy"] == "http://127.0.0.1:7897"
+    assert svc._eng.tg_proxy == "http://127.0.0.1:7897" and len(probes) == 2
+    # 手动设为直连时尊重用户选择，冷却期内不自动覆盖
+    svc.tg({"action": "config", "proxy": ""})
+    assert svc.tg({"action": "status"})["proxy"] == "" and len(probes) == 2
+
+
+def test_tg_open_closes_previous_session_and_logout(svc, monkeypatch):
+    from gg_agent import pan_service
+
+    monkeypatch.setattr(pan_service, "detect_tg_proxy", lambda timeout=1.5: "")
+    first = svc.tg({"action": "open", "url": "https://t.me/c/1/2"})
+    second = svc.tg({"action": "open", "url": "https://t.me/c/1/3"})
+    assert first["opened"]["sessionId"] == "tgs-1"
+    assert second["opened"]["sessionId"] == "tgs-2"
+    assert svc._eng.tg_closed == ["tgs-1"]
+    svc.tg({"action": "logout"})
+    assert svc._eng.tg_closed == ["tgs-1", "tgs-2"]
+    assert svc._eng.tg_logged_out is True
+
+
+def test_download_openlist_batch_normalizes_refreshed_url(svc, monkeypatch, tmp_path):
+    import urllib.error
+
+    from gg_agent.m1_downloader import fallback
+
+    svc.ws_root = tmp_path / "ws"
+    urls = []
+
+    class FakeOL:
+        base_url = "http://127.0.0.1:15244"
+
+        def get(self, full):
+            return {"raw_url": "http://127.0.0.1:15244/dl/expired", "name": "game.zip"}
+
+        def raw_url(self, full):
+            return "/dl/fresh-token"
+
+    monkeypatch.setattr(svc.ol, "client", lambda: FakeOL())
+
+    def fake_download(url, dest, on_progress=None, should_cancel=None):
+        urls.append(url)
+        if len(urls) == 1:
+            raise urllib.error.HTTPError(url, 401, "Unauthorized", {}, None)
+        dest.write_bytes(b"ok")
+        return dest
+
+    monkeypatch.setattr(fallback, "direct_download", fake_download)
+    paths = svc.download_openlist_batch("/__pan_share__/s", ["game.zip"], "share")
+    assert urls == [
+        "http://127.0.0.1:15244/dl/expired",
+        "http://127.0.0.1:15244/dl/fresh-token",
+    ]
+    assert paths[0].read_bytes() == b"ok"

@@ -36,6 +36,8 @@ from gg_agent.m1_downloader.pan_providers import (
 SESSION_TTL = 30 * 60
 PERSONAL_MOUNT_PREFIX = "/__pan__/"
 SHARE_MOUNT_PREFIX = "/__pan_share__/"
+# 代理自动探测失败后冷却一段时间再试，避免用户中途开了代理却永远不被重新发现
+TG_PROXY_RETRY_COOLDOWN = 45.0
 
 _OAUTH_TOKEN_URLS = {
     "aliyun": "https://api.oplist.org/",
@@ -126,6 +128,9 @@ class PanService:
         self._eng_checked: dict[str, dict] = {}
         self._eng_checking: set[str] = set()
         self._tg_proxy: str | None = None  # None=待自动探测，""=无可用代理
+        self._tg_proxy_lock = threading.Lock()
+        self._tg_proxy_last_probe: float = 0.0
+        self._tg_open_session: str = ""
         self._lock = threading.Lock()
 
     # ------------------------------------------------------------------
@@ -169,13 +174,17 @@ class PanService:
         return key
 
     def _get_session(self, key: str) -> dict:
+        now = time.time()
         with self._lock:
             s = self._sessions.get(key or "")
-        if not s or time.time() - s["created_at"] > SESSION_TTL:
+            if s and now - s["created_at"] <= SESSION_TTL:
+                s["created_at"] = now
+            else:
+                s = None
+        if not s:
             raise PanServiceError(
                 404, "share_session_expired", "分享会话已过期，请重新解析分享链接"
             )
-        s["created_at"] = time.time()
         return s
 
     # ------------------------------------------------------------------
@@ -1289,7 +1298,10 @@ class PanService:
             if not token:
                 raise PanServiceError(401, "login_required", "转存到阿里云盘需要先登录阿里云盘")
             uc = extra.AliyunClient(token)
-            did, parent_id = uc.ensure_dir_path(target_dir)
+            try:
+                did, parent_id = uc.ensure_dir_path(target_dir)
+            except Exception as e:
+                raise PanServiceError(502, "pan_save_failed", f"阿里云盘目标目录不可用：{e}") from e
             saved = []
             errs = []
             for e in entries:
@@ -1502,8 +1514,10 @@ class PanService:
                     import urllib.error as _ue
 
                     if isinstance(e, _ue.HTTPError) and e.code in (401, 403) and attempt < 3:
-                        fresh = ol.raw_url(full)
-                        if fresh != url:
+                        fresh = str(ol.raw_url(full) or "")
+                        if fresh.startswith("/"):
+                            fresh = ol.base_url + fresh
+                        if fresh and fresh != url:
                             url = fresh
                             continue
                     raise
@@ -1592,12 +1606,20 @@ class PanService:
     # Telegram（映射引擎 tg* 协议）
     # ------------------------------------------------------------------
     def _ensure_tg_proxy(self, eng) -> str:
-        if self._tg_proxy is None:
-            self._tg_proxy = detect_tg_proxy()
-            if self._tg_proxy:
-                with contextlib.suppress(Exception):
-                    eng.tg_config(self._tg_proxy)
-        return self._tg_proxy or ""
+        """单飞探测本机 Telegram 代理；首次未找到时按冷却时间重试，避免永久缓存空结果。"""
+        with self._tg_proxy_lock:
+            now = time.monotonic()
+            if self._tg_proxy is None or (
+                not self._tg_proxy
+                and self._tg_proxy_last_probe
+                and now - self._tg_proxy_last_probe >= TG_PROXY_RETRY_COOLDOWN
+            ):
+                self._tg_proxy_last_probe = now
+                self._tg_proxy = detect_tg_proxy()
+                if self._tg_proxy:
+                    with contextlib.suppress(Exception):
+                        eng.tg_config(self._tg_proxy)
+            return self._tg_proxy or ""
 
     def tg(self, body: dict) -> dict:
         action = str(body.get("action") or "status")
@@ -1607,7 +1629,9 @@ class PanService:
                 return {"status": eng.tg_status(), "proxy": self._ensure_tg_proxy(eng)}
             if action == "config":
                 proxy = str(body.get("proxy") or "").strip()
-                self._tg_proxy = proxy
+                with self._tg_proxy_lock:
+                    self._tg_proxy = proxy
+                    self._tg_proxy_last_probe = time.monotonic()
                 return {"result": eng.tg_config(proxy), "proxy": proxy}
             self._ensure_tg_proxy(eng)
             if action == "set_api":
@@ -1651,6 +1675,10 @@ class PanService:
                 return {"ok": True}
             if action == "logout":
                 eng.tg_logout()
+                if self._tg_open_session:
+                    with contextlib.suppress(Exception):
+                        eng.tg_close(self._tg_open_session)
+                    self._tg_open_session = ""
                 return {"ok": True}
             if action == "open":
                 url = str(body.get("url") or "").strip()
@@ -1660,6 +1688,13 @@ class PanService:
                 session_id = str(opened.get("sessionId") or "")
                 kind = str(body.get("kind") or "file")
                 scanned = eng.tg_scan(session_id, kind=kind, limit=200) if session_id else {}
+                # 只关闭上一次解析留下的会话：本次会话还带着 sessionId 供下载使用。
+                if session_id and session_id != self._tg_open_session:
+                    prev = self._tg_open_session
+                    if prev:
+                        with contextlib.suppress(Exception):
+                            eng.tg_close(prev)
+                    self._tg_open_session = session_id
                 return {"opened": opened, "scan": scanned}
             if action == "download":
                 ids = [str(x) for x in (body.get("ids") or [])]

@@ -104,3 +104,34 @@ def test_start_qr_timeout_is_configurable_and_reported(monkeypatch):
         assert "startQR 超时（0.2s）" in str(e.value)
     finally:
         c.close()
+
+
+def test_call_timeout_does_not_leak_pending(tmp_path):
+    """超时请求要从 _pending 清掉，迟到的回复不会永久堆积。"""
+    script = tmp_path / "silent_engine.py"
+    script.write_text("import sys, time\ntime.sleep(5)\n", encoding="utf-8")
+    c = PanEngineClient([sys.executable, str(script)], timeout=0.2)
+    try:
+        with pytest.raises(PanEngineError) as e:
+            c.call("ping")
+        assert e.value.code == "timeout"
+        assert not c._pending
+    finally:
+        c.close()
+
+
+def test_on_event_runs_without_holding_cond_lock():
+    """on_event 回调在锁外执行，避免回调里访问客户端状态造成自锁死。"""
+    seen = []
+    c = PanEngineClient(MOCK, on_event=lambda ev: seen.append(_cond_probe(c, ev)))
+    try:
+        shares = c.detect("https://pan.quark.cn/s/demo")
+        c.download(shares[0], "/tmp/x")
+        assert seen and all(seen)
+    finally:
+        c.close()
+
+
+def _cond_probe(client, ev):
+    with client._cond:
+        return bool(ev.get("event"))

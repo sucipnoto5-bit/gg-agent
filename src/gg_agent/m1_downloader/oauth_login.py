@@ -132,8 +132,11 @@ class OAuthLoginSession:
         self._server: http.server.ThreadingHTTPServer | None = None
         self._verifier, self._challenge = _pkce_pair()
         self._state_token = secrets.token_urlsafe(16)
-        self._code: str | None = None
-        self._error: str = ""
+        # 回调结果由 HTTP 线程写入、授权线程消费；只接受首个合法回调，
+        # 杜绝并发回调互相覆盖 code/error 或 state 伪造请求污染成功状态。
+        self._result: dict | None = None
+        self._callback_seen = False
+        self._done = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True, name=f"oauth-{provider}")
 
     # ---- 对外接口（与 WebLoginSession 对齐）----
@@ -157,7 +160,18 @@ class OAuthLoginSession:
             if self.state in ("starting", "waiting"):
                 self.state = "cancelled"
                 self.message = "已取消授权"
+        self._done.set()
         self._stop_server()
+
+    def _record_callback(self, outcome: dict) -> bool:
+        """记录首个合法回调结果；返回本次回调是否被采纳。"""
+        with self._lock:
+            if self._callback_seen or self._cancelled:
+                return False
+            self._callback_seen = True
+            self._result = outcome
+        self._done.set()
+        return True
 
     # ---- 内部 ----
     def _set(self, state: str, message: str = "", account: dict | None = None) -> None:
@@ -207,15 +221,17 @@ class OAuthLoginSession:
                 desc = (q.get("error_description") or [""])[0]
                 st = (q.get("state") or [""])[0]
                 code = (q.get("code") or [""])[0]
-                if err:
-                    session._error = f"授权被拒绝：{err} {desc}".strip()
-                elif st != session._state_token:
-                    session._error = "回调 state 不匹配，已忽略该回调"
+                if not secrets.compare_digest(st, session._state_token):
+                    # 伪造/串台回调直接忽略，不能让它提前终结正在进行的授权
+                    outcome = None
+                elif err:
+                    outcome = {"error": f"授权被拒绝：{err} {desc}".strip()}
                 elif code:
-                    session._code = code
+                    outcome = {"code": code}
                 else:
-                    session._error = "回调里没有拿到授权码 code"
-                ok = bool(session._code)
+                    outcome = {"error": "回调里没有拿到授权码 code"}
+                accepted = bool(outcome and session._record_callback(outcome))
+                ok = accepted and bool(outcome.get("code"))
                 html = (
                     "<html><meta charset='utf-8'><body style='font-family:sans-serif;padding:40px'>"
                     + (
@@ -227,6 +243,7 @@ class OAuthLoginSession:
                 ).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
                 self.send_header("Content-Length", str(len(html)))
                 self.end_headers()
                 with contextlib.suppress(Exception):
@@ -280,25 +297,29 @@ class OAuthLoginSession:
                 webbrowser.open(auth_url)
             deadline = time.monotonic() + SESSION_TIMEOUT
             while time.monotonic() < deadline and not self._cancelled:
-                time.sleep(0.4)
-                if self._code:
-                    code = self._code
-                    self._code = None
-                    try:
-                        rt = self._exchange_code(code)
-                        account = self.apply_cb(self.provider, {"refresh_token": rt}) or {}
-                    except Exception as e:
-                        self._set("failed", f"授权回调处理失败：{e}")
-                        return
-                    self._set(
-                        "confirmed",
-                        "授权成功，已通过本地回调换回 refresh_token 并校验登录态",
-                        account if isinstance(account, dict) else {},
-                    )
+                self._done.wait(min(0.4, max(0.0, deadline - time.monotonic())))
+                with self._lock:
+                    outcome = self._result
+                    self._result = None
+                    self._done.clear()
+                if not outcome:
+                    continue
+                code = outcome.get("code")
+                if not code:
+                    self._set("failed", str(outcome.get("error") or "回调里没有拿到授权码 code"))
                     return
-                if self._error:
-                    self._set("failed", self._error)
+                try:
+                    rt = self._exchange_code(code)
+                    account = self.apply_cb(self.provider, {"refresh_token": rt}) or {}
+                except Exception as e:
+                    self._set("failed", f"授权回调处理失败：{e}")
                     return
+                self._set(
+                    "confirmed",
+                    "授权成功，已通过本地回调换回 refresh_token 并校验登录态",
+                    account if isinstance(account, dict) else {},
+                )
+                return
             if not self._cancelled:
                 self._set("expired", "等待官方授权超时，请重试")
         except OAuthLoginError as e:

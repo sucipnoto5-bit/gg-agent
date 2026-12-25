@@ -1025,7 +1025,17 @@ class WebLoginSession:
                         params = ev.get("params") or {}
                         rid = params.get("requestId") or ""
                         url = str((params.get("request") or {}).get("url") or "")
-                        if "api.oplist.org" not in url:
+                        parsed = urllib.parse.urlparse(url)
+                        q = urllib.parse.parse_qs(parsed.query)
+                        code = (q.get("code") or [""])[0]
+                        err = (q.get("error_description") or q.get("error") or [""])[0]
+                        # 只截 OAuth 回调；/requests 等授权页自身请求必须放行，
+                        # 否则拿授权链接的接口会被本地「授权完成」页顶掉。
+                        is_callback = (
+                            "api.oplist.org" in url
+                            and (parsed.path.rstrip("/").lower().endswith("/callback") or bool(code or err))
+                        )
+                        if not is_callback:
                             with contextlib.suppress(Exception):
                                 cdp.call("Fetch.continueRequest", {"requestId": rid}, timeout=3)
                             continue
@@ -1040,15 +1050,16 @@ class WebLoginSession:
                                         {
                                             "name": "Content-Type",
                                             "value": "text/html; charset=utf-8",
-                                        }
+                                        },
+                                        {
+                                            "name": "Cache-Control",
+                                            "value": "no-store",
+                                        },
                                     ],
                                     "body": local_done_b64,
                                 },
                                 timeout=5,
                             )
-                        q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
-                        code = (q.get("code") or [""])[0]
-                        err = (q.get("error_description") or q.get("error") or [""])[0]
                         if err:
                             self._set("failed", f"授权未完成：{urllib.parse.unquote(err)}")
                             return

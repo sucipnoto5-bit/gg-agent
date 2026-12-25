@@ -671,6 +671,12 @@ function ProviderModal({
     setBusy(true);
     stopTimer();
     stopWebTimer();
+    // 重复发起登录时先收掉上一次的浏览器会话，避免残留进程与回调抢占
+    if (webSessionRef.current) {
+      const prev = webSessionRef.current;
+      webSessionRef.current = "";
+      void api.panWebLoginCancel(prev).catch(() => undefined);
+    }
     try {
       const r = await api.panWebLoginStart(provider.id, clientId.trim(), clientSecret.trim());
       webSessionRef.current = r.session;
@@ -681,10 +687,12 @@ function ProviderModal({
           ? `已打开官方授权页，回调地址：${r.redirectUri}，授权完成后会自动回传…`
           : "已打开浏览器，请在弹出的网页中登录…",
       });
+      let pollFailures = 0;
       webTimerRef.current = window.setInterval(() => {
         api
           .panWebLoginPoll(r.session)
           .then((st) => {
+            pollFailures = 0;
             if (st.state === "confirmed") {
               stopWebTimer();
               webSessionRef.current = "";
@@ -702,6 +710,9 @@ function ProviderModal({
             }
           })
           .catch((e) => {
+            // 单次轮询抖动不应中断 5 分钟授权窗口，连续失败才提示
+            pollFailures += 1;
+            if (pollFailures < 3) return;
             stopWebTimer();
             webSessionRef.current = "";
             setWebLogin(null);

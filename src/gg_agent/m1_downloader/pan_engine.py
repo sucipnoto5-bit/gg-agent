@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 import json
 import os
@@ -74,17 +75,23 @@ class PanEngineClient:
                 msg = json.loads(line)
             except json.JSONDecodeError:
                 continue  # 引擎杂音行不能杀掉读线程
+            callbacks = []
             with self._cond:
                 if "event" in msg:
                     self.events.append(msg)
                     if self.on_event:
-                        self.on_event(msg)
+                        callbacks.append(msg)
                 else:
                     self._pending[msg["id"]] = msg
                 self._cond.notify_all()
+            # on_event 在锁外执行：回调里若再调用本客户端不会自锁死。
+            for ev in callbacks:
+                with contextlib.suppress(Exception):
+                    self.on_event(ev)
         # stdout EOF：立即唤醒所有等待者，不让它们干等到超时才报错。
         with self._cond:
             self._closed = True
+            self._pending.clear()
             self._cond.notify_all()
 
     def call(self, method: str, _timeout: float | None = None, _on_wait=None, **params):
@@ -99,11 +106,14 @@ class PanEngineClient:
         with self._write_lock:
             if self.proc.poll() is not None:
                 raise PanEngineError("pan-engine 进程已退出，请重启应用", "engine_exited")
-            self.proc.stdin.write(
-                json.dumps({"id": rid, "method": method, "params": params}, ensure_ascii=False)
-                + "\n"
-            )
-            self.proc.stdin.flush()
+            try:
+                self.proc.stdin.write(
+                    json.dumps({"id": rid, "method": method, "params": params}, ensure_ascii=False)
+                    + "\n"
+                )
+                self.proc.stdin.flush()
+            except (OSError, ValueError) as e:
+                raise PanEngineError(f"pan-engine 写入失败，进程可能已退出：{e}", "engine_exited") from e
         deadline = time.monotonic() + timeout
         with self._cond:
             while rid not in self._pending and not self._closed:
@@ -122,6 +132,8 @@ class PanEngineClient:
                 "pan-engine 进程已退出（stdout 关闭），下次操作将自动重启引擎", "engine_exited"
             )
         if rid not in self._pending:
+            with self._cond:
+                self._pending.pop(rid, None)  # 迟到的回复无人认领，别永久堆积
             hint = (
                 "（123 网盘出码实测需 1–2 分钟，已等满上限；可重试或检查网络）"
                 if method == "startQR"
