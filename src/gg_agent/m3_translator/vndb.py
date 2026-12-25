@@ -20,6 +20,11 @@ patch/official 为 Boolean，languages 为 [{lang,mtl}]，vns 为
 注意 languages/producers 裸请求在真实 Kana 上是 400，必须带子字段；
 旧 RELEASE_FIELDS 因此对真实 API 从未成功返回过 release 列表。
 mtl=true 是「该语言机翻」的结构化证据；mtl=false 不证明人工翻译。
+patch=true 指「这条 release 本身是补丁发行」（如汉化补丁/18+ 补丁），
+不是「本体有补丁」；前端展示口径与此一致，别写成有/无补丁。
+发行版推断优先用 extlinks 的结构化证据（steam/dlsite/dmm 等 name，
+2026-12-24 真实查询复核：steam/steamdb/itch 等 name 形态如实），
+标题关键词兜底；extlinks 互相冲突时不硬选，回退标题并记录证据。
 """
 
 from __future__ import annotations
@@ -134,6 +139,7 @@ class ReleaseInfo:
     minage: int | None = None
     edition_kind: EditionKind = EditionKind.UNKNOWN
     edition_confidence: float = 0.0
+    edition_evidence: str = ""  # 推断依据（extlinks name/标题关键词/冲突说明）
     # 以下为 VNDB 结构化字段（2026-12-23 实证）；缺失给 None/空，不冒充 False
     patch: bool | None = None
     official: bool | None = None
@@ -160,6 +166,7 @@ class ReleaseInfo:
             "edition_label": self.edition_kind.label,
             "edition_source": "inferred" if inferred else "unknown",
             "edition_confidence": self.edition_confidence,
+            "edition_evidence": self.edition_evidence,
             "patch": self.patch,
             "official": self.official,
             "mtl_languages": list(self.mtl_languages),
@@ -169,13 +176,59 @@ class ReleaseInfo:
         }
 
 
-def infer_edition_kind(title: str, alttitle: str = "") -> tuple[EditionKind, float]:
-    """从 release 标题推断发行版形态。认不出回 unknown，不猜。"""
+# extlinks.name → 发行版形态。只收形态明确的下载/Steam 商店；
+# getchu/melonjp/toranoana/playasia 这类零售站卖实体也卖下载，
+# 证据不够硬，不进表（宁可 unknown 也不错标发行版）。
+_EXTLINK_EDITION: dict[str, tuple[EditionKind, float]] = {
+    "steam": (EditionKind.STEAM, 0.95),
+    "steamdb": (EditionKind.STEAM, 0.9),
+    "dlsite": (EditionKind.DOWNLOAD, 0.9),
+    "dmm": (EditionKind.DOWNLOAD, 0.9),
+    "getchudl": (EditionKind.DOWNLOAD, 0.9),
+    "gyutto": (EditionKind.DOWNLOAD, 0.9),
+    "booth": (EditionKind.DOWNLOAD, 0.9),
+    "itch": (EditionKind.DOWNLOAD, 0.9),
+    "gog": (EditionKind.DOWNLOAD, 0.9),
+    "johren": (EditionKind.DOWNLOAD, 0.9),
+    "freegame": (EditionKind.DOWNLOAD, 0.9),
+    "denpa": (EditionKind.DOWNLOAD, 0.9),
+    "kagura": (EditionKind.DOWNLOAD, 0.9),
+    "jastusa": (EditionKind.DOWNLOAD, 0.9),
+    "mg": (EditionKind.DOWNLOAD, 0.9),
+}
+
+
+def infer_edition_kind(
+    title: str, alttitle: str = "", extlinks: object = ()
+) -> tuple[EditionKind, float, str]:
+    """推断发行版形态，返回 (形态, 置信度, 证据)。认不出回 unknown，不猜。
+
+    extlinks 结构化证据优先于标题关键词；多个 extlinks 指向不同形态
+    （同一 release 挂了 Steam 又挂 DLsite）时不硬选，回退标题判定，
+    证据里写明冲突。
+    """
+    names: list[str] = []
+    if isinstance(extlinks, (list, tuple)):
+        for e in extlinks:
+            name = e.get("name") if isinstance(e, dict) else e
+            if isinstance(name, str) and name.lower() in _EXTLINK_EDITION:
+                names.append(name.lower())
+    kinds = {_EXTLINK_EDITION[n][0] for n in names}
+    if len(kinds) == 1:
+        kind = kinds.pop()
+        confidence = max(_EXTLINK_EDITION[n][1] for n in names)
+        return kind, confidence, "extlinks:" + "/".join(sorted(set(names)))
     text = f"{title} {alttitle}"
     for kind, pattern, confidence in _EDITION_TITLE_PATTERNS:
-        if pattern.search(text):
-            return kind, confidence
-    return EditionKind.UNKNOWN, 0.0
+        m = pattern.search(text)
+        if m:
+            evidence = f"标题:{m.group(0)}"
+            if len(kinds) > 1:
+                evidence += "（extlinks 冲突:" + "/".join(sorted(set(names))) + "）"
+            return kind, confidence, evidence
+    if len(kinds) > 1:
+        return EditionKind.UNKNOWN, 0.0, "extlinks 冲突:" + "/".join(sorted(set(names)))
+    return EditionKind.UNKNOWN, 0.0, ""
 
 
 def _producer_names(raw: object) -> tuple[str, ...]:
@@ -219,8 +272,10 @@ def _bool_or_none(raw: object) -> bool | None:
 def parse_release(raw: dict, vn_id: str = "") -> ReleaseInfo:
     title = str(raw.get("title") or "")
     alttitle = str(raw.get("alttitle") or "")
-    kind, confidence = infer_edition_kind(title, alttitle)
+    kind, confidence, evidence = infer_edition_kind(title, alttitle, raw.get("extlinks"))
     minage = raw.get("minage")
+    if isinstance(minage, bool):  # bool 是 int 子类，True 不能当 minage=1
+        minage = None
     languages, mtl_languages = _language_fields(raw.get("languages"))
     # rtype 按目标 vn 挑：一条 release 可关联多个 vn，拿 vns[0] 会张冠李戴
     rtype = ""
@@ -251,6 +306,7 @@ def parse_release(raw: dict, vn_id: str = "") -> ReleaseInfo:
         minage=int(minage) if isinstance(minage, (int, float)) else None,
         edition_kind=kind,
         edition_confidence=confidence,
+        edition_evidence=evidence,
         patch=_bool_or_none(raw.get("patch")),
         official=_bool_or_none(raw.get("official")),
         mtl_languages=mtl_languages,
@@ -340,6 +396,8 @@ def rank_candidates(query: str, raw_results: list[dict]) -> list[VnCandidate]:
         if not isinstance(raw, dict) or not raw.get("id"):
             continue
         rating = raw.get("rating")
+        if isinstance(rating, bool):
+            rating = None
         candidates.append(
             VnCandidate(
                 id=str(raw["id"]),

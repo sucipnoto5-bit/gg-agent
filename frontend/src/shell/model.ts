@@ -276,20 +276,24 @@ export function vndbPlatformName(code: string): string {
   return names[code] ?? code;
 }
 
-// 发行版形态是本地推断的，必须标「本地推断」；patch/official 未知就不说。
+// 发行版形态是本地推断的，必须标「本地推断」并给证据；patch 指这条
+// release 本身是补丁发行（不是本体有无补丁），false 不说「无补丁」；
+// patch/official 未知就不说。rtype 是完整度（试玩/部分/完整）。
 export function vndbReleaseLine(release: VndbRelease): string {
   const parts = [release.title || release.alttitle || release.id];
   if (release.alttitle && release.alttitle !== release.title) parts.push(release.alttitle);
   parts.push(release.edition_source === "inferred"
-    ? `${release.edition_label}（本地推断）` : release.edition_label);
+    ? `${release.edition_label}（本地推断${release.edition_evidence ? `：${release.edition_evidence}` : ""}）`
+    : release.edition_label);
+  const rtype = { trial: "试玩版", partial: "部分内容", complete: "完整版" }[release.rtype];
+  if (rtype) parts.push(rtype);
   if (release.released) parts.push(release.released);
   if (release.platforms.length) parts.push(release.platforms.map(vndbPlatformName).join("/"));
   if (release.languages.length) parts.push(`语言：${release.languages.map(vndbLanguageName).join("/")}`);
   if (release.mtl_languages.length) {
     parts.push(`其中机翻：${release.mtl_languages.map(vndbLanguageName).join("/")}`);
   }
-  if (release.patch === true) parts.push("有补丁");
-  else if (release.patch === false) parts.push("无补丁");
+  if (release.patch === true) parts.push("补丁发行（非完整本体）");
   if (release.official === true) parts.push("官方");
   else if (release.official === false) parts.push("非官方");
   return parts.join(" · ");

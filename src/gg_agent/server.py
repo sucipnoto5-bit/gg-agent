@@ -3758,7 +3758,8 @@ class SidecarApp:
                 patch_type=patch.get("patch_type"),
                 editions=tuple(patch.get("editions") or []),
                 source="manual" if patch.get("manual") else "declared",
-                confidence=1.0,
+                # 自报 patch_type 不是人工确认：declared 封顶 0.8，manual 才 1.0
+                confidence=1.0 if patch.get("manual") else 0.8,
                 evidence="patch_type/editions 字段",
             )
         else:
