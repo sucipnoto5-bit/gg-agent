@@ -6,8 +6,6 @@ storage 要带工作区与各区实际路径、所在盘余量；workspaces/chec
 """
 
 import json
-import os
-import stat
 import threading
 import urllib.error
 import urllib.request
@@ -40,14 +38,19 @@ class Client:
 
 @pytest.fixture()
 def sidecar(tmp_path, monkeypatch):
-    # 假 xdg-open：记下参数，不真开窗口
-    bindir = tmp_path / "bin"
-    bindir.mkdir()
+    # 假打开器：跨平台用 Python 子进程记参数（Windows CreateProcess 会优先命中
+    # 系统目录的真 explorer，单靠改 PATH 里的 xdg-open 拦不住，也不该真弹窗）。
+    import sys
+
+    fake = tmp_path / "fake_opener.py"
+    fake.write_text(
+        "import sys\nopen(sys.argv[1], 'a', encoding='utf-8').write(sys.argv[2] + '\\n')\n"
+    )
     log = tmp_path / "open.log"
-    fake = bindir / "xdg-open"
-    fake.write_text(f'#!/bin/sh\necho "$@" >> "{log}"\n')
-    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
-    monkeypatch.setenv("PATH", f"{bindir}:{os.environ['PATH']}")
+    monkeypatch.setattr(
+        "gg_agent.server._open_folder_command",
+        lambda p: [sys.executable, str(fake), str(log), str(p)],
+    )
     root = tmp_path / "ws"
     (root / "downloads").mkdir(parents=True)
     (root / "downloads" / "game.zip").write_bytes(b"x" * 1234)
