@@ -101,6 +101,8 @@ export default function App() {
   const [refreshKey, setRefreshKey] = useState(0);
   const [retryCount, setRetryCount] = useState(0);
   const stopStream = useRef<(() => void) | null>(null);
+  const [booted, setBooted] = useState(false);
+  const [bootGrace, setBootGrace] = useState(true);
 
   const generation = useRef(0);
   const connect = useCallback(async () => {
@@ -116,6 +118,8 @@ export default function App() {
       setConn("connected");
       setConnDetail("");
       setRetryCount(0);
+      setBooted(true);
+      setBootGrace(false);
     } catch (e) {
       if (current !== generation.current) return;
       setStatus(null);
@@ -196,22 +200,31 @@ export default function App() {
   }, [conn, stream]);
 
   // 连接失败自动重连并计数（密钥已自动注入，unauthorized 也能自愈）；
-  // 连上后计数清零，不让用户守着点。
+  // 连上后计数清零，不让用户守着点。首次打开还没连上时用更短的间隔重试，
+  // 配合下方启动宽限期，避免后台还在启动就闪“后台没有启动成功”。
+  useEffect(() => {
+    const timer = window.setTimeout(() => setBootGrace(false), 6000);
+    return () => window.clearTimeout(timer);
+  }, []);
+
   useEffect(() => {
     if (conn !== "unreachable" && conn !== "unauthorized") return;
     const timer = window.setInterval(() => {
       setRetryCount((n) => n + 1);
       void connect();
-    }, 5000);
+    }, booted ? 5000 : 1500);
     return () => window.clearInterval(timer);
-  }, [conn, connect]);
+  }, [conn, connect, booted]);
 
   // 连接卡文案统一走 connectionGuide（issue #99/#108/#122）：标题与下一步
   // 说人话；原始报错只进诊断信息，不直接怼在用户脸上。
-  const guide = connectionGuide(conn, runtime, retryCount);
+  // 首次启动 6 秒内没连上先保持“正在连接本地服务…”，给后台留启动时间。
+  const graceActive = conn === "unreachable" && !booted && bootGrace;
+  const shownConn = graceActive ? "checking" : conn;
+  const guide = connectionGuide(shownConn, runtime, retryCount);
   const connection = <section className="card connect-card">
     <h2>{guide.title}</h2>
-    {conn !== "checking" && <>
+    {shownConn !== "checking" && <>
       <p>{guide.detail}</p>
       {guide.hint && <p className="muted">{guide.hint}</p>}
       <button onClick={connect}>重试连接</button>
