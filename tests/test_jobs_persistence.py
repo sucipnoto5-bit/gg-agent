@@ -109,11 +109,19 @@ def subscribe(c: Client):
 
 
 class PayloadServer:
-    """真 HTTP 文件服务器：可慢速滴流（取消用）、支持 Range（续传用）。"""
+    """真 HTTP 文件服务器：可慢速滴流（取消用）、支持 Range（续传用）。
+
+    slow 模式下每条连接写出第一块（8KB）后阻塞在 gate 上，直到测试发完
+    取消请求再释放 gate。这样无论 aria2 开几条连接、滴流计时多快，取消
+    事件置位前服务端最多只放出 N*8KB（远小于 8MB），下载不可能抢跑成
+    done（门禁③同根因 flake：CI 多次在 job 已 done 后才断言 cancelled）。
+    """
 
     def __init__(self, payload: bytes):
         self.payload = payload
         self.slow = True
+        self.gate = threading.Event()
+        self.stream_started = threading.Event()
         outer = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -143,12 +151,16 @@ class PayloadServer:
                 try:
                     if outer.slow:
                         for i in range(0, len(body), 8192):
+                            if i >= 8192 and not outer.gate.is_set():
+                                outer.stream_started.set()
+                                if not outer.gate.wait(timeout=15):
+                                    return
                             self.wfile.write(body[i : i + 8192])
                             self.wfile.flush()
                             time.sleep(0.05)
                     else:
                         self.wfile.write(body)
-                except (BrokenPipeError, ConnectionError):
+                except (BrokenPipeError, ConnectionError, OSError):
                     pass
 
         self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -156,6 +168,7 @@ class PayloadServer:
         self.url = f"http://127.0.0.1:{self.srv.server_address[1]}/pack.zip"
 
     def close(self):
+        self.gate.set()
         self.srv.shutdown()
 
 
@@ -169,21 +182,25 @@ def test_download_cancel_keeps_part_then_retry_resumes(api):
         assert code == 202, data
         job_id = data["job"]["id"]
         part = ws / "downloads" / "pack.zip.part"
+        assert server.stream_started.wait(timeout=10), "下载没开始流式传输"
         deadline = time.time() + 10
-        while not (part.exists() and part.stat().st_size > 0):
-            assert time.time() < deadline, "下载没开始写 .part"
+        while not part.exists():
+            assert time.time() < deadline, "下载没创建 .part"
             time.sleep(0.05)
-        # 进行中计数（/api/status）
+        # 进行中计数（/api/status）：服务端仍被 gate 挡住，任务必在途
         assert c.get("/api/status")[1]["jobs"]["active"] == 1
 
         code, data = c.post(f"/api/jobs/{job_id}/cancel")
         assert code in (200, 202), data
+        # cancel_job 已同步置位取消事件；释放闸门让下载器在下一检查点命中取消
+        server.gate.set()
         job = c.wait_job(job_id)
         assert job["status"] == "cancelled", job
         assert job["cancel_requested"] is True
-        # .part 保留；多连接分段写时 .part 是全长稀疏文件（#169），
-        # 进度看控制文件位图，不能再拿文件长度当已下字节数
-        assert part.exists() and 0 < part.stat().st_size <= len(payload)
+        # .part 保留；多连接稀疏写（#169）或取消早于客户端整块落盘时，
+        # st_size 可能接近全长或为 0，进度看控制文件位图/重试续传，
+        # 这里只断言 .part 存在且逻辑大小未超出原文件长度
+        assert part.exists() and part.stat().st_size <= len(payload)
         assert not (ws / "downloads" / "pack.zip").exists()
         assert job["result"]["part"] == "downloads/pack.zip.part"
         tasks = c.get("/api/downloads")[1]["tasks"]
@@ -209,6 +226,7 @@ def test_download_cancel_keeps_part_then_retry_resumes(api):
         tasks = c.get("/api/downloads")[1]["tasks"]
         assert len(tasks) == 1 and tasks[0]["status"] == "done"
     finally:
+        server.gate.set()
         stop.set()
         server.close()
 
