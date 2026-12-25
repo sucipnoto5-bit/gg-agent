@@ -73,7 +73,7 @@ from gg_agent.m1_downloader.fallback import (
     health_check,
     safe_filename,
 )
-from gg_agent.m1_downloader.pan_providers import QR_PROVIDERS, pan_providers
+from gg_agent.m1_downloader.pan_providers import QR_PROVIDERS
 from gg_agent.m2_extractor import diagnose as extract_diag
 from gg_agent.m2_extractor.nested import check_volumes
 from gg_agent.m2_extractor.password_harvest import harvest_passwords
@@ -261,6 +261,7 @@ class SidecarApp:
         self.reg = ToolRegistry(workspace, scheduler=self.scheduler)
         self.uninstall_gate = UninstallGate()
         self._pan_cmd = pan_cmd
+        self._pan_lock = threading.Lock()
         # 凭证后端可注入只是为了测试（FakeCrypto/假 secret-tool）；生产
         # 默认 DPAPI/Secret Service，不可用时密码库端点 503，绝不降级明文。
         self._crypto = crypto
@@ -280,6 +281,7 @@ class SidecarApp:
             self._builtin = {}
             self._builtin_error = str(e)
         self._pan = None
+        self._pan_service = None
         # 多工作区（issue #60）：最近列表落本机配置；workspace_config
         # 不给就纯内存（测试/嵌入），生产入口 main() 传默认配置路径。
         # 启动即 touch 当前工作区：Tauri 壳下次启动读 last 恢复它。
@@ -2533,53 +2535,95 @@ class SidecarApp:
         }
 
     def _pan_client(self):
-        if self._pan is None:
-            from gg_agent.m1_downloader.pan_engine import PanEngineClient
+        # 引擎进程若已退出（崩溃/被杀/被关），自动丢弃旧实例并重新拉起，
+        # 避免一次异常后所有登录/下载请求永远失败直到用户重启应用。
+        # 必须加锁：启动时 accounts / engine/tasks 会并发进来，不加锁会同时
+        # 拉起两个引擎进程抢同一个数据目录锁，互相把对方顶死。
+        with self._pan_lock:
+            if self._pan is not None:
+                dead = False
+                try:
+                    dead = self._pan.proc.poll() is not None or getattr(self._pan, "_closed", False)
+                except Exception:
+                    dead = True
+                if dead:
+                    with contextlib.suppress(Exception):
+                        self._pan.proc.terminate()
+                    self._pan = None
+            if self._pan is None:
+                from gg_agent.m1_downloader.pan_engine import PanEngineClient
 
-            self._pan = PanEngineClient(
-                self._pan_cmd, on_event=lambda msg: publish_event("pan", msg)
+                self._pan = PanEngineClient(
+                    self._pan_cmd, on_event=lambda msg: publish_event("pan", msg)
+                )
+            return self._pan
+
+    def close_pan(self) -> None:
+        with self._pan_lock:
+            if self._pan is not None:
+                with contextlib.suppress(Exception):
+                    self._pan.close()
+                with contextlib.suppress(Exception):
+                    if self._pan.proc.poll() is None:
+                        self._pan.proc.terminate()
+                self._pan = None
+
+    def _pan_svc(self):
+        from gg_agent.m1_downloader.openlist_client import OpenListSupervisor
+        from gg_agent.pan_service import PanService
+
+        if self._pan_service is None:
+            self._pan_service = PanService(
+                engine_getter=self._pan_client if self._pan_cmd else None,
+                workspace_root=self.ws.root,
+                openlist=OpenListSupervisor(),
             )
-        return self._pan
+        self._pan_service.ws_root = self.ws.root
+        return self._pan_service
+
+    def _pan_call(self, fn, *args, **kwargs):
+        from gg_agent.m1_downloader.openlist_client import OpenListError
+        from gg_agent.m1_downloader.pan_engine import PanEngineError
+        from gg_agent.m1_downloader.pan_extra import ExtraPanError
+        from gg_agent.pan_service import PanServiceError
+
+        try:
+            return fn(*args, **kwargs)
+        except PanServiceError as e:
+            raise ApiError(e.status, e.code, str(e), e.details) from e
+        except OpenListError as e:
+            raise ApiError(502, "pan_engine_error", f"OpenList 通道错误：{e}") from e
+        except ExtraPanError as e:
+            raise ApiError(502, "pan_engine_error", str(e)) from e
+        except PanEngineError as e:
+            raise ApiError(502, "pan_engine_error", str(e)) from e
 
     def pan_providers(self) -> dict:
-        """网盘清单（#123/#124）：登录入口按 OpenList 驱动生成。"""
-        return {
-            "providers": pan_providers(
-                pan_engine_configured=bool(self._pan_cmd),
-            )
-        }
+        """网盘清单：每家带真实登录模式、表单 schema 与能力位。"""
+        return self._pan_call(self._pan_svc().providers, bool(self._pan_cmd))
+
+    def pan_accounts(self, query: dict) -> dict:
+        refresh = str((query.get("refresh") or ["0"])[0]) == "1"
+        return self._pan_call(self._pan_svc().accounts, bool(self._pan_cmd), refresh)
 
     def qr_start(self, provider: str) -> dict:
-        """网盘扫码登录出码（#91/#40）：image 是 dataURL，前端直接塞 <img>；
-        扫码进度拿返回的 id 问 qr_poll。首钩/换号都走这条通道，不用人去引擎 GUI。"""
+        """扫码/OAuth 出码（引擎网盘 + 115 官方扫码）。"""
         if provider not in QR_PROVIDERS:
             raise _bad(
                 "provider_not_qr",
                 f"{provider} 不走扫码登录：免登录的贴链接直接下，"
-                "其余经 OpenList 中转接入（见网盘清单），不放假按钮。",
+                "其余用 Cookie/Token 或账号密码登录。",
             )
-        if not self._pan_cmd:
+        if not self._pan_cmd and provider != "115":
             raise ApiError(
                 501,
                 "pan_engine_not_configured",
                 "未配置 pan-engine（GG_AGENT_PAN_ENGINE），扫码登录不可用。",
             )
-        from gg_agent.m1_downloader.pan_engine import PanEngineError
-
-        try:
-            return self._pan_client().start_qr(provider)
-        except PanEngineError as e:
-            raise ApiError(502, "pan_engine_error", str(e)) from e
+        return self._pan_call(self._pan_svc().qr_start, provider)
 
     def qr_poll(self, provider: str, qr_id: str) -> dict:
-        """查一次扫码结果：state 是 waiting/scanned/confirmed/expired/rejected，
-        confirmed 才是登录生效（引擎这时已存好账号，带回 account）。"""
-        if not self._pan_cmd:
-            raise ApiError(
-                501,
-                "pan_engine_not_configured",
-                "未配置 pan-engine（GG_AGENT_PAN_ENGINE），扫码登录不可用。",
-            )
+        """查一次扫码结果：state 是 waiting/scanned/confirmed/expired/rejected。"""
         if (
             not provider
             or not qr_id
@@ -2588,12 +2632,207 @@ class SidecarApp:
             or any(ord(c) < 32 for c in provider + qr_id)
         ):
             raise _bad("invalid_qr", "provider 和 qr_id 都要带")
-        from gg_agent.m1_downloader.pan_engine import PanEngineError
+        if not self._pan_cmd and provider != "115":
+            raise ApiError(
+                501,
+                "pan_engine_not_configured",
+                "未配置 pan-engine（GG_AGENT_PAN_ENGINE），扫码登录不可用。",
+            )
+        return self._pan_call(self._pan_svc().qr_poll, provider, qr_id)
 
+    def pan_login_token(self, body: dict) -> dict:
+        return self._pan_call(
+            self._pan_svc().login_token,
+            str(body.get("provider") or ""),
+            str(body.get("token") or ""),
+        )
+
+    def pan_login_form(self, body: dict) -> dict:
+        fields = body.get("fields") if isinstance(body.get("fields"), dict) else body
+        return self._pan_call(self._pan_svc().login_form, str(body.get("provider") or ""), fields)
+
+    def pan_web_login_start(self, body: dict) -> dict:
+        return self._pan_call(
+            self._pan_svc().web_login_start,
+            str(body.get("provider") or ""),
+            str(body.get("clientId") or body.get("client_id") or ""),
+            str(body.get("clientSecret") or body.get("client_secret") or ""),
+        )
+
+    def pan_web_login_poll(self, session: str) -> dict:
+        return self._pan_call(self._pan_svc().web_login_poll, str(session or ""))
+
+    def pan_web_login_cancel(self, session: str) -> dict:
+        return self._pan_call(self._pan_svc().web_login_cancel, str(session or ""))
+
+    def pan_logout(self, body: dict) -> dict:
+        return self._pan_call(self._pan_svc().logout, str(body.get("provider") or ""))
+
+    def pan_open_external(self, body: dict) -> dict:
+        return self._pan_call(self._pan_svc().open_external, str(body.get("url") or ""))
+
+    def pan_share_open(self, body: dict) -> dict:
+        return self._pan_call(
+            self._pan_svc().share_open,
+            str(body.get("text") or ""),
+            str(body.get("pwd") or body.get("password") or ""),
+        )
+
+    def pan_share_list_dir(self, body: dict) -> dict:
+        return self._pan_call(
+            self._pan_svc().share_list_dir,
+            str(body.get("sessionKey") or body.get("session_key") or ""),
+            str(body.get("dirId") or body.get("dir_id") or ""),
+            str(body.get("name") or ""),
+        )
+
+    def pan_share_save(self, body: dict) -> dict:
+        entries = body.get("entries") if isinstance(body.get("entries"), list) else []
+        return self._pan_call(
+            self._pan_svc().share_save,
+            str(body.get("sessionKey") or body.get("session_key") or ""),
+            entries,
+            str(body.get("targetDir") or body.get("target_dir") or "/GG-Agent转存"),
+        )
+
+    def pan_engine_tasks(self) -> dict:
+        return self._pan_call(self._pan_svc().engine_tasks)
+
+    def pan_drive_list(self, query: dict) -> dict:
+        provider = str((query.get("provider") or [""])[0])
+        path = str((query.get("path") or [""])[0])
+        refresh = str((query.get("refresh") or ["0"])[0]) == "1"
+        return self._pan_call(self._pan_svc().drive_list, provider, path, refresh)
+
+    def pan_tg(self, body: dict) -> dict:
+        return self._pan_call(self._pan_svc().tg, body)
+
+    def pan_share_download(self, body: dict) -> dict:
+        from gg_agent.pan_service import PanServiceError
+
+        svc = self._pan_svc()
+        key = str(body.get("sessionKey") or body.get("session_key") or "")
+        entries = body.get("entries") if isinstance(body.get("entries"), list) else []
+        expected = body.get("expected_sha256") or None
         try:
-            return self._pan_client().poll_qr(provider, qr_id)
-        except PanEngineError as e:
-            raise ApiError(502, "pan_engine_error", str(e)) from e
+            s = svc._get_session(key)
+        except PanServiceError as e:
+            raise ApiError(e.status, e.code, str(e), e.details) from e
+
+        route = s.get("route")
+        if route == "engine":
+            return {
+                "route": "engine",
+                **self._pan_call(svc.submit_engine_download, key, entries),
+            }
+        if route == "direct":
+            url = str(s.get("directUrl") or "")
+            if not url:
+                raise _bad("invalid_link", "直链分享会话缺少地址")
+            return {
+                "route": "direct",
+                "job": self.download_job({"text": url, "expected_sha256": expected}),
+            }
+        if route in ("openlist", "aliyun", "uc"):
+            if not entries:
+                raise _bad("invalid_items", "请先勾选要下载的文件")
+            job = self._new_job("download", f"分享下载 {len(entries)} 项", params={"route": route})
+            should_cancel = self._should_cancel(job)
+
+            def work():
+                last = [0.0]
+
+                def progress(done, total):
+                    now = time.time()
+                    if now - last[0] < 0.25 and done != total:
+                        return
+                    last[0] = now
+                    self._update_job(
+                        job,
+                        progress=(done / total) if total else None,
+                        message=f"已下 {done} 字节" + (f" / {total}" if total else ""),
+                    )
+
+                if route == "openlist":
+                    mount = str(s.get("mount") or "")
+                    rels = [
+                        str(e.get("relPath") or e.get("path") or e.get("name") or "")
+                        for e in entries
+                    ]
+                    rels = [r for r in rels if r]
+                    files = self._pan_call(
+                        svc.download_openlist_batch,
+                        mount,
+                        rels,
+                        f"{s.get('provider', 'pan')}_{s.get('title', '分享')[:24]}",
+                        on_progress=progress,
+                        should_cancel=should_cancel,
+                    )
+                elif route == "uc":
+                    files = self._pan_call(
+                        svc.uc_download_batch,
+                        key,
+                        entries,
+                        on_progress=progress,
+                        should_cancel=should_cancel,
+                    )
+                else:
+                    files = self._pan_call(
+                        svc.aliyun_download_batch,
+                        key,
+                        entries,
+                        on_progress=progress,
+                        should_cancel=should_cancel,
+                    )
+                return {
+                    "route": route,
+                    "files": [self.rel(Path(f)) for f in files],
+                    "count": len(files),
+                }
+
+            self._run_job(job, work)
+            return {"route": route, "job": job}
+        raise _bad("invalid_link", "该分享暂不支持直接下载，请先转存或使用浏览器打开")
+
+    def pan_drive_download(self, body: dict) -> dict:
+        provider = str(body.get("provider") or "")
+        entries = body.get("entries") if isinstance(body.get("entries"), list) else []
+        files = [e for e in entries if not e.get("isDir")]
+        if not files:
+            raise _bad("invalid_items", "请勾选要下载的文件（文件夹可先进入后再勾选）")
+        svc = self._pan_svc()
+        mount = f"/__pan__/{provider}"
+        rels = [str(e.get("path") or e.get("name") or "") for e in files]
+        job = self._new_job("download", f"网盘文件下载 {len(files)} 项", params={"route": "drive"})
+
+        should_cancel = self._should_cancel(job)
+
+        def work():
+            last = [0.0]
+
+            def progress(done, total):
+                now = time.time()
+                if now - last[0] < 0.25 and done != total:
+                    return
+                last[0] = now
+                self._update_job(job, progress=(done / total) if total else None)
+
+            paths = self._pan_call(
+                svc.download_openlist_batch,
+                mount,
+                rels,
+                f"{provider}_网盘文件",
+                on_progress=progress,
+                should_cancel=should_cancel,
+            )
+            return {
+                "route": "drive",
+                "files": [self.rel(Path(f)) for f in paths],
+                "count": len(paths),
+            }
+
+        self._run_job(job, work)
+        return {"route": "drive", "job": job}
 
     def qr_status(self) -> dict:
         """验证码挂起列表（pendingCaptchas）：下载途中网盘要验证码时用。
@@ -2626,15 +2865,33 @@ class SidecarApp:
         if found.get("magnet"):
             return self._magnet_job(found["magnet"][0], retry_of=retry_of)
         if found["pan"] and not found["direct"]:
-            if not self._pan_cmd:
-                raise ApiError(
-                    501,
-                    "pan_engine_not_configured",
-                    "识别到网盘链接，但这台机器没配置 pan-engine（GG_AGENT_PAN_ENGINE）。"
-                    "不假装入队：配置引擎后重试，或手动下到 downloads 区再解压。",
-                    {"pan": found["pan"]},
+            # pan-engine 原生支持的 5 家走引擎队列；其余网盘（阿里/UC/天翼/115/GDrive/Dropbox 等）
+            # 不能被引擎误判报 pan_no_share，交给统一网盘服务解析下载。
+            native_engine = re.search(
+                r"(pan\.quark\.cn|pan\.baidu\.com|123pan\.com|123865\.com|123912\.com|mega\.nz|mega\.co\.nz|mypikpak\.com|pikpak\.com)",
+                text,
+                re.I,
+            )
+            if native_engine:
+                if not self._pan_cmd:
+                    raise ApiError(
+                        501,
+                        "pan_engine_not_configured",
+                        "识别到网盘链接，但这台机器没配置 pan-engine（GG_AGENT_PAN_ENGINE）。"
+                        "不假装入队：配置引擎后重试，或手动下到 downloads 区再解压。",
+                        {"pan": found["pan"]},
+                    )
+                return self._pan_job(text, retry_of=retry_of)
+            return self._smart_pan_job(text, retry_of=retry_of)
+        # GDrive / Dropbox 公开分享等可能不在 _PAN_HOST 或已归 direct：优先检查是否为特殊分享直链
+        if found.get("direct") and not found.get("magnet"):
+            from gg_agent.m1_downloader.pan_extra import public_direct_urls
+
+            special = public_direct_urls(text)
+            if special and re.search(r"(drive\.google\.com|dropbox\.com)", text, re.I):
+                return self.download_job(
+                    {"text": special[0], "expected_sha256": expected}, retry_of=retry_of
                 )
-            return self._pan_job(text, retry_of=retry_of)
         if not found["direct"]:
             raise _bad("no_link_found", "没识别到链接：贴磁力、直链或网盘分享链接再点下载")
         url = found["direct"][0]
@@ -2806,6 +3063,35 @@ class SidecarApp:
         except RuntimeError as e:
             raise ApiError(502, "telegram_resolve_failed", str(e)) from e
         return self.download_job({"text": found["url"]}, retry_of=retry_of)
+
+    def _smart_pan_job(self, text: str, retry_of: str | None = None) -> dict:
+        """非引擎分享链接一键下载：先解析出文件列表，再按来源路由提交下载。
+
+        只自动下载文件（目录型分享请在前端「解析分享」里预览勾选，避免误下一整包大文件）。
+        """
+        svc = self._pan_svc()
+        res = self._pan_call(svc.share_open, text, "")
+        if res.get("needPassword"):
+            raise ApiError(
+                422,
+                "invalid_password",
+                "该分享需要提取码，请在「解析分享」输入框填入提取码后点解析下载",
+            )
+        if res.get("needLogin") or not res.get("canDownload"):
+            raise ApiError(
+                409,
+                "invalid_config",
+                res.get("downloadNote") or "该网盘分享需要先登录对应账号后才能下载",
+            )
+        entries = [e for e in (res.get("entries") or []) if not e.get("isDir")]
+        if not entries:
+            raise _bad(
+                "no_link_found",
+                "分享根目录里没有可直接下载的文件（如只有文件夹请点「解析分享」进去选）",
+            )
+        return self.pan_share_download({"sessionKey": res["sessionKey"], "entries": entries}).get(
+            "job", {"route": res.get("route"), "status": "submitted"}
+        )
 
     def _pan_job(self, text: str, retry_of: str | None = None) -> dict:
         # 分享文案含提取码，不落库（红线7）：params 只记路线，
@@ -3883,6 +4169,18 @@ def _search_not_configured():
 
 def _pan_cmd_from_env() -> list[str] | None:
     raw = os.environ.get("GG_AGENT_PAN_ENGINE", "").strip()
+    if not raw:
+        # 桌面壳双击启动时不会显式注入 GG_AGENT_PAN_ENGINE；从本机配置读
+        # pan_engine_cmd（%APPDATA%/gg-agent/settings.json），避免扫码按钮
+        # 直接报 pan_engine_not_configured、二维码弹不出来。
+        cfg = default_config_path().parent / "settings.json"
+        if cfg.is_file():
+            try:
+                raw = str(
+                    json.loads(cfg.read_text(encoding="utf-8")).get("pan_engine_cmd") or ""
+                ).strip()
+            except (OSError, ValueError):
+                raw = ""
     return shlex.split(raw) if raw else None
 
 
@@ -4171,6 +4469,67 @@ def make_server(
                         ),
                     ),
                     ("GET", "/api/downloads/pan-providers"): lambda: (200, app.pan_providers()),
+                    ("GET", "/api/pan/providers"): lambda: (200, app.pan_providers()),
+                    ("GET", "/api/pan/accounts"): lambda: (200, app.pan_accounts(query)),
+                    ("POST", "/api/pan/qr/start"): lambda: (
+                        200,
+                        app.qr_start(str(body.get("provider") or "baidu")),
+                    ),
+                    ("POST", "/api/pan/qr/poll"): lambda: (
+                        200,
+                        app.qr_poll(
+                            str(body.get("provider") or ""),
+                            str(body.get("qr_id") or body.get("qrId") or ""),
+                        ),
+                    ),
+                    ("GET", "/api/pan/qr/poll"): lambda: (
+                        200,
+                        app.qr_poll(
+                            str((query.get("provider") or [""])[0]),
+                            str((query.get("qr_id") or [""])[0]),
+                        ),
+                    ),
+                    ("POST", "/api/pan/login/token"): lambda: (200, app.pan_login_token(body)),
+                    ("POST", "/api/pan/login/form"): lambda: (200, app.pan_login_form(body)),
+                    ("POST", "/api/pan/web-login/start"): lambda: (
+                        200,
+                        app.pan_web_login_start(body),
+                    ),
+                    ("POST", "/api/pan/web-login/poll"): lambda: (
+                        200,
+                        app.pan_web_login_poll(
+                            str(body.get("session") or body.get("sessionId") or "")
+                        ),
+                    ),
+                    ("GET", "/api/pan/web-login/poll"): lambda: (
+                        200,
+                        app.pan_web_login_poll(str((query.get("session") or [""])[0])),
+                    ),
+                    ("POST", "/api/pan/web-login/cancel"): lambda: (
+                        200,
+                        app.pan_web_login_cancel(
+                            str(body.get("session") or body.get("sessionId") or "")
+                        ),
+                    ),
+                    ("POST", "/api/pan/logout"): lambda: (200, app.pan_logout(body)),
+                    ("POST", "/api/pan/open-external"): lambda: (200, app.pan_open_external(body)),
+                    ("POST", "/api/pan/share/open"): lambda: (200, app.pan_share_open(body)),
+                    ("POST", "/api/pan/share/list_dir"): lambda: (
+                        200,
+                        app.pan_share_list_dir(body),
+                    ),
+                    ("POST", "/api/pan/share/download"): lambda: (
+                        202,
+                        app.pan_share_download(body),
+                    ),
+                    ("POST", "/api/pan/share/save"): lambda: (200, app.pan_share_save(body)),
+                    ("GET", "/api/pan/engine/tasks"): lambda: (200, app.pan_engine_tasks()),
+                    ("GET", "/api/pan/drive/list"): lambda: (200, app.pan_drive_list(query)),
+                    ("POST", "/api/pan/drive/download"): lambda: (
+                        202,
+                        app.pan_drive_download(body),
+                    ),
+                    ("POST", "/api/pan/tg"): lambda: (200, app.pan_tg(body)),
                     ("POST", "/api/cleanup/plan"): lambda: (200, app.cleanup_plan(body)),
                     ("POST", "/api/cleanup/confirm"): lambda: (200, app.cleanup_confirm(body)),
                     ("POST", "/api/cleanup/execute"): lambda: (200, app.cleanup_execute(body)),
@@ -4296,9 +4655,16 @@ def make_server(
         _close = server.server_close
         _shutdown = server.shutdown
 
+        def _close_pan_service() -> None:
+            app.close_pan()
+            if app._pan_service is not None:
+                with contextlib.suppress(Exception):
+                    app._pan_service.close()
+
         def server_close() -> None:
             app.stop_watcher()
             app._agent.close_all()
+            _close_pan_service()
             _close()
 
         def shutdown() -> None:
@@ -4306,6 +4672,7 @@ def make_server(
             # 把监控线程漏出去：它会继续往全局 SSE 订阅者发 watch 事件。
             app.stop_watcher()
             app._agent.close_all()
+            _close_pan_service()
             _shutdown()
 
         server.server_close = server_close  # type: ignore[method-assign]

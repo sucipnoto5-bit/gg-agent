@@ -1,0 +1,632 @@
+"""统一网盘服务（PanService + server 路由）单元测试。
+
+用内存假引擎和假 OpenList 客户端钉住业务契约：
+- 登录必须真校验通过才报 ok=True，失败必须抛错不伪造登录；
+- 分享链接按真实来源路由（引擎 5 家 → 引擎，阿里/UC/115/OneDrive/GDrive → 各自通道）；
+- 转存调用真实对应接口（saveShare / UC save / 阿里 copy），回报真实数量与失败项；
+- 115 扫码确认后自动写入 OpenList 并回 confirmed。
+"""
+
+from __future__ import annotations
+
+import contextlib
+
+import pytest
+
+from gg_agent.m1_downloader.driver import Share
+from gg_agent.m1_downloader.openlist_client import OpenListError
+from gg_agent.pan_service import PanService, PanServiceError
+
+
+class FakeEngine:
+    def __init__(self):
+        self.accounts_store = {
+            "baidu": {
+                "provider": "baidu",
+                "loggedIn": True,
+                "expired": False,
+                "checked": True,
+                "nickname": "测试度盘号",
+                "isVip": False,
+            }
+        }
+        self.saved_calls = []
+        self.submitted = []
+
+    def accounts(self):
+        return list(self.accounts_store.values())
+
+    def refresh_account(self, provider, force=False):
+        return self.accounts_store.get(provider, {"provider": provider, "loggedIn": False})
+
+    def start_qr(self, provider):
+        return {
+            "id": "qr-1",
+            "image": "data:image/png;base64,AAAA",
+            "hint": "扫码",
+            "provider": provider,
+        }
+
+    def poll_qr(self, provider, qr_id):
+        return {"state": "confirmed", "account": {"provider": provider, "nickname": "扫码昵称"}}
+
+    def login_token(self, provider, token):
+        if token == "bad":
+            raise RuntimeError("BDUSS 无效")
+        return {"provider": provider, "loggedIn": True, "nickname": "Cookie用户"}
+
+    def logout(self, provider):
+        self.accounts_store.pop(provider, None)
+
+    def detect(self, text):
+        if "quark" in text:
+            return [Share("quark", "qk123", "https://pan.quark.cn/s/qk123", "8888")]
+        if "mega.nz" in text:
+            return [Share("mega", "m1", "https://mega.nz/folder/abc#key")]
+        return []
+
+    def open_share(self, link, pwd=""):
+        if pwd == "0000":
+            return {"needPassword": True, "wrongPassword": True}
+        if link["provider"] == "quark" and not pwd and link.get("url") != "nopwd":
+            # 模拟首次没带提取码时需要提取码；但 link 自带 pwd 时会传上
+            pass
+        return {
+            "sessionId": "sid-1",
+            "provider": link["provider"],
+            "providerName": "夸克网盘",
+            "title": "示例游戏合集",
+            "entries": [
+                {
+                    "id": "f1",
+                    "name": "part1.zip",
+                    "isDir": False,
+                    "size": 1024,
+                    "path": "part1.zip",
+                },
+                {"id": "d1", "name": "补丁", "isDir": True, "size": -1, "path": "补丁"},
+            ],
+            "downloadNote": "",
+        }
+
+    def list_dir(self, sid, dir_id):
+        return [
+            {
+                "id": "f2",
+                "name": "readme.txt",
+                "isDir": False,
+                "size": 12,
+                "path": "补丁/readme.txt",
+            }
+        ]
+
+    def add_share_tasks(self, entries, save_dir, sid):
+        self.submitted.append((entries, save_dir, sid))
+        return {"added": [{"id": "t-1", "name": entries[0]["name"]}], "errors": []}
+
+    def save_share(self, sid, entries, dir_path):
+        self.saved_calls.append((sid, entries, dir_path))
+        return {
+            "dir": dir_path,
+            "title": "示例游戏合集",
+            "saved": [{"name": entries[0]["name"], "path": dir_path + "/" + entries[0]["name"]}],
+            "errors": [],
+            "count": len(entries),
+        }
+
+    def tasks(self):
+        return [
+            {
+                "id": "t-1",
+                "name": "part1.zip",
+                "status": "downloading",
+                "downloaded": 10,
+                "size": 100,
+            }
+        ]
+
+    def tg_status(self):
+        return {"loggedIn": False, "hasApi": True}
+
+    def tg_send_code(self, phone):
+        return {"stage": "code", "phone": phone}
+
+
+class FakeOpenList:
+    def __init__(self):
+        self.storages = {}
+        self.next_id = 1
+        self.base_url = "http://127.0.0.1:15244"
+        self.fail_next_list = False
+
+    def list_storages(self):
+        return list(self.storages.values())
+
+    def find_storage(self, mount):
+        for s in self.storages.values():
+            if s["mount_path"] == mount:
+                return s
+        return None
+
+    def get_storage(self, sid):
+        return next(s for s in self.storages.values() if s["id"] == sid)
+
+    def upsert_storage(self, mount, driver, addition, remark=""):
+        import json
+
+        old = self.find_storage(mount)
+        if old:
+            merged = {**json.loads(old["addition"]), **addition}
+            old["addition"] = json.dumps(merged, ensure_ascii=False)
+            old["driver"] = driver
+            return old, False
+        st = {
+            "id": self.next_id,
+            "mount_path": mount,
+            "driver": driver,
+            "addition": json.dumps(addition, ensure_ascii=False),
+            "status": "work",
+            "disabled": False,
+        }
+        self.next_id += 1
+        self.storages[st["id"]] = st
+        return st, True
+
+    def delete_storage(self, sid):
+        self.storages.pop(sid, None)
+
+    def driver_info(self, driver):
+        if driver == "AliyundriveOpen":
+            return {
+                "additional": [
+                    {"name": "refresh_token", "default": "", "type": "string"},
+                    {"name": "use_online_api", "default": "true", "type": "bool"},
+                    {
+                        "name": "api_url_address",
+                        "default": "https://api.oplist.org",
+                        "type": "string",
+                    },
+                    {"name": "callback_concurrency", "default": "1", "type": "number"},
+                ]
+            }
+        return {
+            "additional": [
+                {"name": "use_transcoding_address", "default": "false", "type": "bool"},
+                {"name": "cookie", "default": "", "type": "string"},
+            ]
+        }
+
+    def list(self, path, refresh=False):
+        if self.fail_next_list:
+            raise OpenListError(403, "cookie invalid")
+        if path.startswith("/__pan_share__") or path.startswith("/__pan__/"):
+            return [{"name": "demo.mp4", "is_dir": False, "size": 2048}]
+        return []
+
+    def get(self, path):
+        return {"name": path.split("/")[-1], "raw_url": self.base_url + "/p" + path}
+
+    def raw_url(self, path):
+        return self.get(path)["raw_url"]
+
+    def storage_addition(self, mount):
+        import json
+
+        s = self.find_storage(mount)
+        return json.loads(s["addition"]) if s else {}
+
+
+class FakeSupervisor:
+    def __init__(self, ol):
+        self._ol = ol
+        self.configured = True
+
+    def client(self):
+        return self._ol
+
+
+@pytest.fixture()
+def svc(tmp_path):
+    eng = FakeEngine()
+    ol = FakeOpenList()
+    s = PanService(lambda: eng, tmp_path / "ws", openlist=FakeSupervisor(ol))
+    s._eng = eng
+    s._ol_fake = ol
+    return s
+
+
+def test_accounts_reflect_engine_and_openlist_truth(svc):
+    accs = {a["provider"]: a for a in svc.accounts(True, refresh=False)["accounts"]}
+    assert accs["baidu"]["loggedIn"] is True and accs["baidu"]["nickname"] == "测试度盘号"
+    assert accs["quark"]["loggedIn"] is False
+    assert accs["aliyun"]["loggedIn"] is False
+    assert len(accs) == 15
+
+
+def test_openlist_login_requires_real_root_list(svc):
+    # 正常登录：写存储并真读根目录成功
+    r = svc.login_form("aliyun", {"refresh_token": "rt-valid-123456"})
+    assert r["ok"] is True and r["account"]["loggedIn"] is True
+    add = svc._ol_fake.storage_addition("/__pan__/aliyun")
+    assert add["use_online_api"] is True  # 驱动默认参数已带上，且按 OpenList 要求转成原生 bool
+    assert add["callback_concurrency"] == 1  # number 字段转成数字
+
+    # 坏凭证：list 报错时登录必须失败，不能报 ok=True
+    svc._ol_fake.fail_next_list = True
+    with pytest.raises(PanServiceError) as ei:
+        svc.login_form("uc", {"cookie": "k=v"})
+    assert ei.value.code == "pan_login_failed"
+    assert "failed init storage" not in ei.value.message
+    accs = {a["provider"]: a for a in svc.accounts(True)["accounts"]}
+    assert accs["uc"]["loggedIn"] is False
+    # 失败时不能把坏凭证留在 OpenList 里
+    assert svc._ol_fake.find_storage("/__pan__/uc") is None
+
+    # 退出登录移除存储
+    svc._ol_fake.fail_next_list = False
+    svc.logout("aliyun")
+    assert svc._ol_fake.find_storage("/__pan__/aliyun") is None
+
+
+def test_115_qr_confirm_persists_cookie(svc, monkeypatch):
+    from gg_agent.m1_downloader import pan_extra
+
+    monkeypatch.setattr(
+        pan_extra, "start_115_qr", lambda: {"id": "uid1", "image": "data:image/png;base64,xx"}
+    )
+    monkeypatch.setattr(
+        pan_extra, "poll_115_qr", lambda uid: {"state": "confirmed", "cookie": "UID=1; CID=2"}
+    )
+    qr = svc.qr_start("115")
+    assert qr["id"] == "uid1"
+    polled = svc.qr_poll("115", "uid1")
+    assert polled["state"] == "confirmed"
+    assert "UID=1" in svc._ol_fake.storage_addition("/__pan__/115")["cookie"]
+
+
+def test_engine_share_flow_download_and_save(svc):
+    # detect 返回带 pwd 的 share
+    r = svc.share_open("https://pan.quark.cn/s/qk123", pwd="8888")
+    assert r["route"] == "engine" and len(r["entries"]) == 2
+    assert r["canTransfer"] is True
+
+    sub = svc.share_list_dir(r["sessionKey"], "d1", "补丁")
+    assert sub["entries"][0]["name"] == "readme.txt"
+
+    saved = svc.share_save(r["sessionKey"], [r["entries"][0]], "/我的游戏")
+    assert saved["count"] == 1 and saved["errors"] == []
+    assert svc._eng.saved_calls[-1][2] == "/我的游戏"
+
+    dl = svc.submit_engine_download(r["sessionKey"], [r["entries"][0]])
+    assert dl["state"] == "submitted" and dl["engineTasks"][0]["id"] == "t-1"
+
+
+def test_uc_share_requires_login_then_parses(svc, monkeypatch):
+    from gg_agent.m1_downloader import pan_extra
+
+    res = svc.share_open("https://drive.uc.cn/s/abc123")
+    assert res["route"] == "need_login" and res["needLogin"] is True
+
+    # 写入 UC cookie 后走 UC 解析
+    svc.login_form("uc", {"cookie": "__pus=x; __puus=y"})
+    fake_client = type(
+        "FakeUC",
+        (),
+        {
+            "open_share": lambda self, sid, pwd: {
+                "title": "UC游戏",
+                "stoken": "st",
+                "entries": [
+                    {"id": "u1", "name": "game.zip", "isDir": False, "size": 99, "path": "game.zip"}
+                ],
+                "items": {"u1": {"id": "u1", "name": "game.zip", "pdirFid": "0", "token": "ftok"}},
+            },
+            "save_items": lambda self, sid, st, items, target: {
+                "dir": target,
+                "count": 1,
+                "saved": [{"name": items[0]["name"]}],
+                "errors": [],
+            },
+        },
+    )()
+    monkeypatch.setattr(pan_extra, "UCClient", lambda cookie: fake_client)
+    res2 = svc.share_open("https://drive.uc.cn/s/abc123")
+    assert res2["route"] == "uc" and res2["canDownload"] is True
+    saved = svc.share_save(res2["sessionKey"], res2["entries"], "/UC目录")
+    assert saved["count"] == 1 and saved["dir"] == "/UC目录"
+
+
+def test_aliyun_anonymous_preview_needs_login_for_transfer(svc, monkeypatch):
+    from gg_agent.m1_downloader import pan_extra
+
+    class FakeAli:
+        def __init__(self, access_token=""):
+            self.at = access_token
+
+        def open_share(self, sid, pwd="", parent_file_id="root"):
+            return {
+                "shareToken": "stok",
+                "entries": [
+                    {
+                        "id": "a1",
+                        "name": "setup.exe",
+                        "isDir": False,
+                        "size": 50,
+                        "path": "setup.exe",
+                    }
+                ],
+            }
+
+    monkeypatch.setattr(pan_extra, "AliyunClient", FakeAli)
+    r = svc.share_open("https://www.alipan.com/s/AbCdEf123")
+    assert r["route"] == "aliyun" and r["entries"][0]["name"] == "setup.exe"
+    assert r["canDownload"] is False and r["canTransfer"] is False
+    with pytest.raises(PanServiceError) as ei:
+        svc.share_save(r["sessionKey"], r["entries"], "/GG-Agent转存")
+    assert ei.value.code == "login_required"
+
+
+def test_tg_methods_forward(svc):
+    r = svc.tg({"action": "send_code", "phone": "+8613800138000"})
+    assert r["state"]["stage"] == "code"
+
+
+def test_115_poll_signed_and_timeout_waiting(monkeypatch):
+    from gg_agent.m1_downloader import pan_extra
+
+    calls = {"n": 0}
+
+    def fake_req(method, url, body=None, headers=None, timeout=25, form=False):
+        if url.endswith("/token/"):
+            return {
+                "state": 1,
+                "code": 0,
+                "data": {"uid": "u-test-1", "time": 1710000000, "sign": "sig123"},
+            }, {}
+        if "get/status" in url:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise pan_extra.ExtraPanError("网络请求超时", "timeout")
+            if calls["n"] == 2:
+                return {"state": 1, "code": 0, "data": {"status": 0}}, {}
+            assert "time=1710000000" in url and "sign=sig123" in url and "uid=u-test-1" in url
+            return {"state": 1, "code": 0, "data": {"status": 2}}, {}
+        if "login/qrcode" in url:
+            assert url.endswith("/login/qrcode/"), url
+            assert "/tv/" in url, url
+            assert form and body == {"account": "u-test-1", "app": "tv"}
+            return {
+                "state": 1,
+                "code": 0,
+                "data": {"cookie": {"UID": "u1", "CID": "c1", "SEID": "s1"}},
+            }, {}
+        return {}, {}
+
+    monkeypatch.setattr(pan_extra, "_request", fake_req)
+    monkeypatch.setattr(pan_extra, "_115_get_raw", lambda url: b"\x89PNG\r\n\x1a\nf")
+
+    qr = pan_extra.start_115_qr()
+    assert pan_extra.poll_115_qr(qr["id"])["state"] == "waiting"  # 超时按 waiting
+    assert pan_extra.poll_115_qr(qr["id"])["state"] == "waiting"  # status=0
+    done = pan_extra.poll_115_qr(qr["id"])
+    assert (
+        done["state"] == "confirmed" and "UID=u1" in done["cookie"] and "CID=c1" in done["cookie"]
+    )
+
+
+def test_openlist_ensure_admin_row_idempotent(tmp_path):
+    import sqlite3
+
+    from gg_agent.m1_downloader.openlist_client import _ensure_admin_row
+
+    dbp = tmp_path / "ol.db"
+    conn = sqlite3.connect(str(dbp))
+    conn.execute(
+        "CREATE TABLE x_users (id INTEGER PRIMARY KEY, username TEXT, pwd_hash TEXT, "
+        "pwd_ts INT, salt TEXT, password TEXT, base_path TEXT, role INT, "
+        "disabled INT, permission INT, otp_secret TEXT, sso_id TEXT, authn TEXT, allow_ldap INT)"
+    )
+    conn.execute("INSERT INTO x_users (id, username, role) VALUES (1, 'guest', 1)")
+    conn.commit()
+    conn.close()
+
+    uid1 = _ensure_admin_row(dbp)
+    uid2 = _ensure_admin_row(dbp)
+    assert uid1 is not None and uid2 == uid1
+    c = sqlite3.connect(str(dbp))
+    assert c.execute("SELECT count(*) FROM x_users WHERE role=2").fetchone()[0] == 1
+    c.close()
+
+
+def test_web_login_specs_and_extraction():
+    from gg_agent.m1_downloader.web_login import WEB_LOGIN_SPECS, _credential_from_browser
+
+    provs = {
+        p["id"]: p
+        for p in PanService(None, __import__("pathlib").Path(".")).providers(True)["providers"]
+    }
+    assert provs["115"]["webLogin"]["label"]
+    assert provs["uc"]["webLogin"]
+    assert provs["mega"]["webLogin"] is None
+    assert set(WEB_LOGIN_SPECS) >= {"baidu", "quark", "pan123", "uc", "115", "aliyun"}
+
+    # 115：UID/CID/SEID 齐全才算登录成功
+    cookies = [
+        {"name": "UID", "value": "u1", "domain": ".115.com"},
+        {"name": "CID", "value": "c1", "domain": ".115.com"},
+        {"name": "SEID", "value": "s1", "domain": "115.com"},
+        {"name": "other", "value": "x", "domain": ".example.com"},
+    ]
+    cred = _credential_from_browser(WEB_LOGIN_SPECS["115"], "115", cookies, {})
+    assert cred["cookie"] == "UID=u1; CID=c1; SEID=s1"
+    partial = _credential_from_browser(WEB_LOGIN_SPECS["115"], "115", cookies[:2], {})
+    assert partial == {}
+
+    # 夸克：__puus 或 __pus 任一即可
+    q = [{"name": "__puus", "value": "p1", "domain": ".quark.cn"}]
+    assert "p1" in _credential_from_browser(WEB_LOGIN_SPECS["quark"], "quark", q, {})["token"]
+
+    # 123：从 localStorage 取 authorToken
+    cred123 = _credential_from_browser(
+        WEB_LOGIN_SPECS["pan123"], "pan123", [], {"authorToken": "tok1234567890abcdef"}
+    )
+    assert cred123["token"] == "tok1234567890abcdef"
+
+    # 阿里：从 localStorage 的 JSON 里找 refresh_token
+    import json
+
+    cred_ali = _credential_from_browser(
+        WEB_LOGIN_SPECS["aliyun"],
+        "aliyun",
+        [],
+        {"token": json.dumps({"refresh_token": "rt-1234567890abcdef", "access_token": "a"})},
+    )
+    assert cred_ali["refresh_token"] == "rt-1234567890abcdef"
+
+
+def test_web_login_apply_and_errors(svc):
+    # 网页登录回填：UC 走 OpenList 表单登录
+    acc = svc._apply_web_login("uc", {"cookie": "a=b"})
+    assert acc["loggedIn"] is True
+    assert svc._ol_fake.find_storage("/__pan__/uc") is not None
+
+    with pytest.raises(PanServiceError) as ei:
+        svc.web_login_start("mega")
+    assert ei.value.code == "web_login_unsupported"
+
+    with pytest.raises(PanServiceError) as ei2:
+        svc.web_login_poll("not-exist")
+    assert ei2.value.code == "web_login_expired"
+
+
+def test_engine_accounts_error_surfaces_and_transient_refresh_keeps_login(svc):
+    # 引擎查询失败要报错（前端会重试），不能静默返回空表把已登录说成未登录
+    orig = svc._eng.accounts
+    svc._eng.accounts = lambda: (_ for _ in ()).throw(RuntimeError("引擎重启中"))
+    with pytest.raises(PanServiceError) as ei:
+        svc.accounts(True)
+    assert ei.value.code == "pan_engine_error"
+    svc._eng.accounts = orig
+
+    # 轻校验瞬时返回 loggedIn=False 且未标 expired 时，保留本地已登录状态
+    svc._eng.accounts_store["baidu"]["checked"] = False
+    svc._eng.refresh_account = lambda p, force=False: {
+        "provider": p,
+        "loggedIn": False,
+        "expired": False,
+        "checked": False,
+    }
+    accs = {a["provider"]: a for a in svc.accounts(True)["accounts"]}
+    assert accs["baidu"]["loggedIn"] is True
+
+
+def test_web_login_only_official_pages(svc):
+    from pathlib import Path
+
+    provs = {p["id"]: p for p in PanService(None, Path(".")).providers(True)["providers"]}
+    # 只有直接打开官网登录页的 6 家做网页登录自动回传
+    for pid in ("baidu", "quark", "pan123", "uc", "115", "aliyun"):
+        assert provs[pid]["webLogin"], pid
+    # 走 OAuth 的 3 家：用自有本地回调授权（需填自己的 Client ID），不接第三方授权页
+    for pid in ("gdrive", "onedrive", "dropbox"):
+        wl = provs[pid]["webLogin"]
+        assert wl and wl["needsClient"] is True, pid
+    assert provs["gdrive"]["webLogin"]["needsSecret"] is True
+    assert provs["onedrive"]["webLogin"]["needsSecret"] is False
+    for pid in ("tianyi", "yidong", "xunlei", "pikpak", "mega", "telegram"):
+        assert provs[pid]["webLogin"] is None, pid
+
+    # 手动 refresh_token 表单回填仍可用
+    acc = svc._apply_web_login("aliyun", {"refresh_token": "rt-aliyun-123456"})
+    assert acc["loggedIn"] is True
+    add = svc._ol_fake.storage_addition("/__pan__/aliyun")
+    assert add["refresh_token"] == "rt-aliyun-123456"
+
+
+def test_oauth_local_callback_exchanges_code(monkeypatch):
+    import http.server
+    import json
+    import threading
+    import time
+    import urllib.parse
+    import urllib.request
+
+    from gg_agent.m1_downloader import oauth_login as ol
+
+    class Provider(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            assert q["code_challenge"][0]
+            assert q["code_challenge_method"][0] == "S256"
+            loc = (
+                q["redirect_uri"][0]
+                + "?"
+                + urllib.parse.urlencode({"code": "CODE123", "state": q["state"][0]})
+            )
+            self.send_response(302)
+            self.send_header("Location", loc)
+            self.end_headers()
+
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length", "0"))
+            data = urllib.parse.parse_qs(self.rfile.read(n).decode())
+            assert data["code"][0] == "CODE123"
+            assert data["code_verifier"][0]
+            assert data["redirect_uri"][0].startswith("http://127.0.0.1:")
+            out = json.dumps({"refresh_token": "rt-oauth-test"}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def log_message(self, *args):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{port}"
+    monkeypatch.setitem(
+        ol.OAUTH_SPECS,
+        "_mock",
+        {
+            "label": "m",
+            "hint": "h",
+            "authorize": base + "/authorize",
+            "token": base + "/token",
+            "scope": "x",
+            "extra_auth": {},
+            "needs_secret": False,
+            "client_help": "",
+        },
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def fake_open(url):
+        with contextlib.suppress(Exception):
+            opener.open(url, timeout=5).read()
+
+    monkeypatch.setattr(ol.webbrowser, "open", fake_open)
+    got = {}
+
+    def apply(prov, cred):
+        got.update(cred)
+        return {"loggedIn": True, "nickname": "oauth-user"}
+
+    sess = ol.OAuthLoginSession("_mock", apply, "cid-123")
+    sess.start()
+    snap = {}
+    for _ in range(60):
+        time.sleep(0.15)
+        snap = sess.snapshot()
+        if snap["state"] in ("confirmed", "failed", "expired"):
+            break
+    srv.shutdown()
+    assert snap["state"] == "confirmed", snap
+    assert got["refresh_token"] == "rt-oauth-test"
+    assert sess.redirect_uri.startswith("http://127.0.0.1:")
+
+    # 没填 Client ID 直接报错
+    with pytest.raises(ol.OAuthLoginError):
+        ol.OAuthLoginSession("_mock", apply, "")

@@ -23,7 +23,7 @@ import { combineJobs, clipboardConfirmLine, clipboardErrorText, clipboardScopeLa
   isUserArea, lunaHookLabel, lunaStatusLine,
   taskDetail, taskDisplay, topDirs,
   translateBackendName, translateErrorGuidance } from "./shell/model";
-import { PrelaunchReportView, SafetyConfirmModal, SecretField, TaskStatusBadge, TranslateOverlay } from "./components";
+import { PanHub, PrelaunchReportView, SafetyConfirmModal, SecretField, TaskStatusBadge, TranslateOverlay } from "./components";
 import type {
   CleanupPlan,
   EnginePreview,
@@ -50,41 +50,6 @@ import type {
 } from "./types/api";
 import "./App.css";
 import "./PanLogin.css";
-import baiduIcon from "./assets/pan/baidu.svg";
-import quarkIcon from "./assets/pan/quark.svg";
-import pan123Icon from "./assets/pan/pan123.svg";
-import aliyunIcon from "./assets/pan/aliyun.svg";
-import ucIcon from "./assets/pan/uc.svg";
-import tianyiIcon from "./assets/pan/tianyi.svg";
-import yidongIcon from "./assets/pan/yidong.svg";
-import pan115Icon from "./assets/pan/115.svg";
-import xunleiIcon from "./assets/pan/xunlei.svg";
-import gdriveIcon from "./assets/pan/gdrive.svg";
-import onedriveIcon from "./assets/pan/onedrive.svg";
-import dropboxIcon from "./assets/pan/dropbox.svg";
-import megaIcon from "./assets/pan/mega.svg";
-import pikpakIcon from "./assets/pan/pikpak.svg";
-import telegramIcon from "./assets/pan/telegram.svg";
-
-// 网盘清单（#123/#124）：官方 logo 随包，登录入口按驱动生成。
-// qr=扫码登录获取凭证；none=免登；pending=待接明说（官方 MCP 接入中）。
-const PAN_PROVIDERS = [
-  { id: "baidu", name: "百度网盘", icon: baiduIcon, login: "qr" },
-  { id: "quark", name: "夸克网盘", icon: quarkIcon, login: "qr" },
-  { id: "pan123", name: "123云盘", icon: pan123Icon, login: "qr" },
-  { id: "aliyun", name: "阿里云盘", icon: aliyunIcon, login: "pending" },
-  { id: "uc", name: "UC网盘", icon: ucIcon, login: "pending" },
-  { id: "tianyi", name: "天翼云盘", icon: tianyiIcon, login: "pending" },
-  { id: "yidong", name: "移动云盘", icon: yidongIcon, login: "pending" },
-  { id: "115", name: "115网盘", icon: pan115Icon, login: "pending" },
-  { id: "xunlei", name: "迅雷云盘", icon: xunleiIcon, login: "pending" },
-  { id: "gdrive", name: "Google Drive", icon: gdriveIcon, login: "pending" },
-  { id: "onedrive", name: "OneDrive", icon: onedriveIcon, login: "pending" },
-  { id: "dropbox", name: "Dropbox", icon: dropboxIcon, login: "pending" },
-  { id: "mega", name: "Mega", icon: megaIcon, login: "none" },
-  { id: "pikpak", name: "PikPak", icon: pikpakIcon, login: "pending" },
-  { id: "telegram", name: "Telegram", icon: telegramIcon, login: "telegram" },
-] as const;
 
 function linkKind(text: string): string {
   const t = text.trim();
@@ -92,7 +57,7 @@ function linkKind(text: string): string {
   if (/magnet:\?/i.test(t)) return "识别为磁力链接，点下载即可";
   if (/(t\.me|telegram\.me)\//i.test(t)) return "识别为 Telegram 链接，公开频道点下载即可，私有频道需登录";
   if (/(pan\.quark\.cn|pan\.baidu\.com|123pan|123865|mega\.nz|alipan\.com|drive\.uc\.cn|cloud\.189\.cn|yun\.139\.com|115\.com|pan\.xunlei\.com|drive\.google\.com|onedrive\.live\.com|1drv\.ms|dropbox\.com|pikpak\.com)/i.test(t))
-    return "识别为网盘分享链接，点下载即可";
+    return "识别为网盘分享链接：可直接点「下载」，或用下方「解析分享」预览文件、转存到自己网盘";
   if (/https?:\/\//i.test(t)) return "识别为直链，点下载即可";
   return "贴上磁力、直链或网盘分享链接";
 }
@@ -282,44 +247,6 @@ function DownloadPage({ jobs, onJob, refreshKey, status, initialText }: {
   const [found, setFound] = useState<any>(null);
   const [tasks, setTasks] = useState<any[]>([]);
   const [error, setError] = useState("");
-  const [qr, setQr] = useState<any>(null);
-  const [qrMsg, setQrMsg] = useState("");
-
-  const [panSel, setPanSel] = useState("");
-  const qrTimer = useRef<number | undefined>(undefined);
-  useEffect(() => () => window.clearInterval(qrTimer.current), []);
-  const startQr = async (provider: string) => {
-    window.clearInterval(qrTimer.current);
-    setPanSel(provider);
-    setQrMsg("");
-    setQr(null);
-    try {
-      const r = await api.qrStart(provider);
-      setQr(r);
-      setQrMsg(r.hint || "请用手机扫码登录。");
-      // 扫码进度问 qrPoll 按 state 分支；qrStatus 是验证码挂起列表，
-      // 二维码 id 不在里面，旧逻辑第一次轮询就误报「已了结」清掉二维码。
-      qrTimer.current = window.setInterval(() => {
-        api
-          .qrPoll(provider, r.id)
-          .then((s) => {
-            if (s.state === "scanned") setQrMsg("已扫码，请在手机上确认登录。");
-            else if (s.state === "confirmed") {
-              window.clearInterval(qrTimer.current);
-              setQr(null);
-              setQrMsg(s.account ? `登录成功：${s.account}` : "登录成功，新登录态已生效。");
-            } else if (s.state === "expired" || s.state === "rejected") {
-              window.clearInterval(qrTimer.current);
-              setQr(null);
-              setQrMsg(s.state === "expired" ? "二维码已过期，点图标重新出码。" : "登录被拒绝，点图标重新出码。");
-            }
-          })
-          .catch(() => undefined);
-      }, 3000);
-    } catch (e) {
-      setQrMsg(errorText(e));
-    }
-  };
 
   useEffect(() => {
     api.downloads().then((d) => setTasks(d.tasks)).catch((e) => setError(errorText(e)));
@@ -364,34 +291,7 @@ function DownloadPage({ jobs, onJob, refreshKey, status, initialText }: {
         <ErrorBox error={error} />
         {found && <p className="muted">{found}</p>}
       </section>
-      <section className="card">
-        <h2>网盘与 Telegram 登录</h2>
-        <p className="muted">点图标登录，凭证保存后下次免登。Mega 免登录，贴链接直接下。</p>
-        <div className="pan-row">
-          {PAN_PROVIDERS.map((p) => (
-            <button
-              key={p.id}
-              className="pan-btn"
-              aria-pressed={panSel === p.id}
-              title={p.name}
-              onClick={() => {
-                if (p.login === "qr") void startQr(p.id);
-                else if (p.login === "telegram") { setPanSel(p.id); setQrMsg("Telegram 公开频道免登录，把 t.me 链接贴到上面点下载；私有频道需登录凭证，接入待接。"); }
-                else if (p.login === "none") { setPanSel(p.id); setQrMsg("Mega 免登录，把分享链接贴到上面点下载就行。"); }
-                
-                else { setPanSel(p.id); setQrMsg(`${p.name}登录接入待接，贴分享链接可先试。`); }
-              }}
-            >
-              <img src={p.icon} alt={p.name} />
-              <span>{p.name}</span>
-            </button>
-          ))}
-        </div>
-        {qr && <img src={qr.image} alt="扫码登录" width={220} />}
-        {qr?.hint && <p className="muted">{qr.hint}</p>}
-        {qrMsg && <p className="muted">{qrMsg}</p>}
-        <p className="muted small">目前支持扫码登录的网盘；其他网盘会陆续加入。</p>
-      </section>
+      <PanHub onJob={onJob} initialText={initialText} status={status} refreshKey={refreshKey} />
       <section className="card">
         <h2>任务</h2>
         <JobList jobs={jobs} onJob={onJob} kind="download" />

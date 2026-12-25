@@ -60,6 +60,8 @@ class PanEngineClient:
         self._ids = itertools.count(1)
         self._pending: dict[int, dict] = {}
         self._cond = threading.Condition()
+        self._write_lock = threading.Lock()
+        self._closed = False
         self.events: list[dict] = []
         threading.Thread(target=self._reader, daemon=True).start()
 
@@ -80,6 +82,10 @@ class PanEngineClient:
                 else:
                     self._pending[msg["id"]] = msg
                 self._cond.notify_all()
+        # stdout EOF：立即唤醒所有等待者，不让它们干等到超时才报错。
+        with self._cond:
+            self._closed = True
+            self._cond.notify_all()
 
     def call(self, method: str, _timeout: float | None = None, _on_wait=None, **params):
         """发一个请求等回复。_timeout 覆盖本次超时；startQR 默认走
@@ -90,13 +96,17 @@ class PanEngineClient:
         if timeout is None:
             timeout = self.qr_timeout if method == "startQR" else self.timeout
         rid = next(self._ids)
-        self.proc.stdin.write(
-            json.dumps({"id": rid, "method": method, "params": params}, ensure_ascii=False) + "\n"
-        )
-        self.proc.stdin.flush()
+        with self._write_lock:
+            if self.proc.poll() is not None:
+                raise PanEngineError("pan-engine 进程已退出，请重启应用", "engine_exited")
+            self.proc.stdin.write(
+                json.dumps({"id": rid, "method": method, "params": params}, ensure_ascii=False)
+                + "\n"
+            )
+            self.proc.stdin.flush()
         deadline = time.monotonic() + timeout
         with self._cond:
-            while rid not in self._pending:
+            while rid not in self._pending and not self._closed:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
@@ -105,8 +115,12 @@ class PanEngineClient:
                     slice_s = min(slice_s, self.wait_notice_interval)
                 if self._cond.wait_for(lambda: rid in self._pending, slice_s):
                     break
-                if _on_wait is not None and rid not in self._pending:
+                if _on_wait is not None and rid not in self._pending and not self._closed:
                     _on_wait(timeout - (deadline - time.monotonic()), timeout)
+        if rid not in self._pending and self._closed:
+            raise PanEngineError(
+                "pan-engine 进程已退出（stdout 关闭），下次操作将自动重启引擎", "engine_exited"
+            )
         if rid not in self._pending:
             hint = (
                 "（123 网盘出码实测需 1–2 分钟，已等满上限；可重试或检查网络）"
@@ -181,6 +195,101 @@ class PanEngineClient:
 
     def tasks(self):
         return self.call("listTasks")
+
+    def accounts(self):
+        return self.call("accounts")
+
+    def refresh_account(self, provider: str, force: bool = False):
+        return self.call("refreshAccount", _timeout=45, provider=provider, force=bool(force))
+
+    def login_token(self, provider: str, token: str):
+        return self.call("loginToken", _timeout=45, provider=provider, token=token)
+
+    def logout(self, provider: str):
+        return self.call("logout", provider=provider)
+
+    def open_share(self, link: dict, pwd: str = ""):
+        return self.call("openShare", _timeout=90, link=link, pwd=pwd)
+
+    def list_dir(self, session_id: str, dir_id: str = ""):
+        return self.call("listDir", _timeout=60, sessionId=session_id, dirId=dir_id)
+
+    def add_share_tasks(self, entries: list[dict], save_dir: str, session_id: str) -> dict:
+        return self.call(
+            "addShareTasks",
+            _timeout=120,
+            entries=entries,
+            saveDir=save_dir,
+            sessionId=session_id,
+            repeatBatch="",
+        )
+
+    def save_share(
+        self, session_id: str, entries: list[dict], dir_path: str = "/GG-Agent转存"
+    ) -> dict:
+        return self.call(
+            "saveShare",
+            _timeout=600,
+            sessionId=session_id,
+            dirPath=dir_path,
+            entries=entries,
+        )
+
+    def close_share(self, session_id: str):
+        return self.call("closeShare", sessionId=session_id)
+
+    # ---- Telegram（pan-engine tg* 协议） --------------------------------
+    def tg_status(self):
+        return self.call("tgStatus")
+
+    def tg_config(self, proxy: str = ""):
+        return self.call("tgConfig", proxy=proxy)
+
+    def tg_login_qr(self):
+        return self.call("tgLoginQR", _timeout=60)
+
+    def tg_login_state(self):
+        return self.call("tgLoginState")
+
+    def tg_send_code(self, phone: str):
+        return self.call("tgSendCode", _timeout=60, phone=phone)
+
+    def tg_resend_code(self):
+        return self.call("tgResendCode", _timeout=60)
+
+    def tg_sign_in(self, code: str):
+        return self.call("tgSignIn", _timeout=60, code=code)
+
+    def tg_password(self, password: str):
+        return self.call("tgPassword", _timeout=60, password=password)
+
+    def tg_cancel_login(self):
+        return self.call("tgCancelLogin")
+
+    def tg_logout(self):
+        return self.call("tgLogout")
+
+    def tg_detect(self, text: str):
+        return self.call("tgDetect", text=text)
+
+    def tg_open(self, url: str):
+        return self.call("tgOpen", _timeout=90, url=url)
+
+    def tg_scan(self, session_id: str, kind: str = "file", limit: int = 200):
+        return self.call("tgScan", _timeout=120, sessionId=session_id, kind=kind, limit=limit)
+
+    def tg_download(self, ids: list[str], save_dir: str, session_id: str) -> dict:
+        return self.call(
+            "tgDownload",
+            _timeout=60,
+            ids=ids,
+            saveDir=save_dir,
+            sessionId=session_id,
+            repeatBatch="",
+        )
+
+    def tg_close(self, session_id: str):
+        return self.call("tgClose", sessionId=session_id)
 
     def close(self):
         try:

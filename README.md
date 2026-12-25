@@ -71,8 +71,8 @@
 | 能力 | 状态 | 说明 |
 |---|---|---|
 | 直链下载 | ✅ 已可用 | 装了 aria2c 走 RPC 多连接（默认 8、上限 16），没装自动回退标准库 Range 断点续传；SHA256 校验、真实字节进度（SSE 推送）。磁力/BT 目前只有库函数，侧车端点还没接线，不冒充 GUI 能下 |
-| 网盘下载（pan-engine） | ✅ 已可用* | 夸克全链路真机实测（识别、入队、续传、校验）；百度扫码登录+转存入队+下载启动已验证（免费档限速，大文件完整下载待补）；123 入队正常（受平台免费流量限制）；Mega 识别通过。*需自行配置外部引擎，见下 |
-| OpenList 渠道 | ✅ 已接入* | 经用户自装的 OpenList 实例枚举与下载（迅雷/UC/115 等驱动在 OpenList 侧登录，凭证不进 GG-Agent）；本地实例枚举/下载/完整性验过，各网盘真账号待逐个实测。*需配置 `GG_AGENT_OPENLIST_URL` + token |
+| 网盘下载（pan-engine） | ✅ 已可用* | 夸克全链路真机实测（识别、入队、续传、校验）；百度扫码登录+转存入队+下载启动已验证（免费档限速，大文件完整下载待补）；123 登录入队已验；Mega 免登、PikPak 原生授权。*需自行配置外部引擎，见下 |
+| 网盘扩展与网页/OAuth 登录 | ✅ 已接入 | 三通道并存：pan-engine 直连 + 本地托管 OpenList 桥接（阿里/UC/天翼/移动/115/迅雷/Google Drive/OneDrive/Dropbox，OpenList 独立进程绑 127.0.0.1、凭证留在其侧）+ Telegram。6 家官网网页登录自动回传凭证、3 家（Google/OneDrive/Dropbox）自有本地 OAuth PKCE 回调；支持分享解析、转存到自己网盘与目录浏览下载。夸克/123 已真机登录验证，其余渠道逐家真账号效果待实测 |
 | 监控目录 | ✅ 已可用 | 手动下载落进 downloads 区后，完成判定（稳定计时+临时后缀黑名单）通过才发 SSE 提示，不会把没下完的文件当成品 |
 | 智能解压 | ✅ 已可用 | 魔数认格式不信后缀、嵌套包、分卷完整性与改名修复、CP932 日文文件名、图种/自解压/NSIS/裸分卷等形态识别、损坏包逐文件救援、路径穿越与符号链接拦截；可选 py7zr 进程内后端（密码不上命令行，是否进安装包未定） |
 | 解压密码库 | ✅ 已可用 | GUI 可添加/列表/显示/删除/可读性检查，自动试候选密码，密码只在内存里过手；内置字典已接线且首批社区通用密码已随 2026-12-22 拍板落地（内容与来源逐项标注在 assets/pwd_dict/README.md，配套 endpoints.json 可配共享库端点、默认不配置即零网络请求）。Windows DPAPI / Linux 系统钥匙串真机存取待验，没凭证后端时拒绝明文保存 |
@@ -86,7 +86,7 @@
 | 引擎检测 | ✅ 已可用 | Unity / RPG Maker / Kirikiri / Ren'Py 等，认不出就说认不出 |
 | LunaTranslator 翻译 | 🧪 实验中 | 配置已对齐上游真实 schema 并合并，真游戏出中文待 Windows 真机收口 |
 | Ollama 本地翻译 | 🧪 实验中 | 日文→中文真机跑通过，完整工作流还在接 |
-| 迅雷 / UC / 115 等网盘 | 🧪 待实测 | 经 OpenList 渠道接入（见上），驱动在 OpenList 侧；各网盘真账号登录与下载待逐个实测，不先把图标画上 |
+| 迅雷 / UC / 115 等网盘 | 🧪 已接驱动、逐家实测中 | 经本地托管 OpenList 桥接接入（官方 SVG logo 随包），不再显示「待接」；各网盘真账号登录与下载效果逐个实测回填 |
 | 在线搜汉化资源 | 📋 规划中 | 还没有资源站数据源，API 如实返回 501，不假装有源 |
 | 存档与数据修改（M4） | 📋 规划中 | 只读解析与备份优先，写数据不会在没备份时上线 |
 | Windows / Linux 安装包 | 📋 规划中 | Linux PyInstaller 试打包跑通过，正式打包与签名还没做 |
@@ -121,7 +121,7 @@ uv run python scripts/dev.py
 
 打开 http://127.0.0.1:1420 就能用，不用填任何密钥。本地连接 token 每次启动自动随机生成，同时传给侧车和前端代理、由代理在服务端注入，浏览器里没有、也不打印；它只是防止本机其他网页乱连后台。桌面安装包版同样自动生成传递。端点、安全形状和还没接的东西，[docs/sidecar-api.md](docs/sidecar-api.md) 写得很细。
 
-网盘下载是可选外挂：配置 `GG_AGENT_PAN_ENGINE` 指向你自己的 pan-engine 进程（见 [渠道规划](docs/channel-roadmap.md)）才会启用；或配置 `GG_AGENT_OPENLIST_URL` + `GG_AGENT_OPENLIST_TOKEN` 连你自装的 [OpenList](https://github.com/OpenListTeam/OpenList) 实例。都没配置时网盘链接会明确报错，不会假装入队。Tauri 桌面壳在 macOS 上跑通过调试包（spawn 侧车、读端口/token、退出收子进程），Windows 真机窗口启动还在收口；开发模式（浏览器 + 侧车）不需要 Rust。
+网盘走三通道（见 [渠道规划](docs/channel-roadmap.md)）：pan-engine 直连（配置 `GG_AGENT_PAN_ENGINE`，桌面壳也可读 `settings.json` 的 `pan_engine_cmd`）；本地托管 [OpenList](https://github.com/OpenListTeam/OpenList) 桥接（本机已有 `openlist.exe` 时按需拉起、只绑 `127.0.0.1`，凭证存在 OpenList 侧；设 `GG_AGENT_OPENLIST_URL` + `GG_AGENT_OPENLIST_TOKEN` 时连外部实例）；Telegram 公开频道免登直下。未就绪通道会明确报错，不会假装入队。Tauri 桌面壳在 macOS 上跑通过调试包（spawn 侧车、读端口/token、退出收子进程），Windows 真机窗口启动还在收口；开发模式（浏览器 + 侧车）不需要 Rust。
 
 ## 给 AI Agent 用（MCP）
 

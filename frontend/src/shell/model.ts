@@ -157,8 +157,30 @@ export function taskActions(job: Job): { cancel: boolean; retry: boolean } {
   };
 }
 
+
+// 网盘挂载目录路径工具（供网盘文件浏览面包屑与上级跳转复用）
+export function openlistJoin(dir: string, name: string): string {
+  const base = dir.endsWith("/") ? dir.slice(0, -1) : dir;
+  return `${base}/${name}`;
+}
+export function openlistParent(path: string): string {
+  const clean = path.replace(/\/+$/, "");
+  const idx = clean.lastIndexOf("/");
+  return idx <= 0 ? "/" : clean.slice(0, idx);
+}
+export function openlistCrumbs(path: string): Array<{ name: string; path: string }> {
+  const parts = path.split("/").filter(Boolean);
+  const out = [{ name: "根目录", path: "/" }];
+  let cur = "";
+  for (const p of parts) {
+    cur += `/${p}`;
+    out.push({ name: p, path: cur });
+  }
+  return out;
+}
+
 export function taskKindLabel(kind: string): string {
-  const labels: Record<string, string> = { extract: "解压", download: "下载", "volume-verify": "分卷校验" };
+  const labels: Record<string, string> = { extract: "解压", download: "下载", "volume-verify": "分卷校验", openlist: "网盘", pan: "网盘" };
   return labels[kind] ?? "任务";
 }
 

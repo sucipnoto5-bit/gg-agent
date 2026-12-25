@@ -55,6 +55,17 @@ def health_check(url: str, timeout: float = 10) -> dict:
     return {"ok": False, "error": last}
 
 
+_LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _is_local_url(url: str) -> bool:
+    try:
+        host = (urllib.parse.urlparse(url).hostname or "").lower()
+    except Exception:
+        return False
+    return host in ("127.0.0.1", "localhost", "::1")
+
+
 def direct_download(
     url: str,
     dest: str | Path,
@@ -79,9 +90,13 @@ def direct_download(
     part = dest.with_name(dest.name + ".part")
     have = part.stat().st_size if part.exists() else 0
     headers = {"Range": f"bytes={have}-"} if have else {}
-    req = urllib.request.Request(encode_non_ascii_url(url), headers=headers)
+    target_url = encode_non_ascii_url(url)
+    req = urllib.request.Request(target_url, headers=headers)
     try:
-        resp = urllib.request.urlopen(req, timeout=timeout)
+        if _is_local_url(target_url):
+            resp = _LOCAL_OPENER.open(req, timeout=timeout)
+        else:
+            resp = urllib.request.urlopen(req, timeout=timeout)
     except urllib.error.HTTPError as e:
         if e.code != 416:  # .part 已是完整文件时服务器回 416，不该当失败
             raise

@@ -23,6 +23,13 @@
 .pan-btn:disabled { opacity: 0.55; cursor: default; }
 .download-advanced { margin-top: 10px; }
 .download-advanced summary { cursor: pointer; color: rgb(var(--muted)); font-size: 0.85rem; }
+.pan-error { margin: 8px 0; padding: 8px 10px; border: 1px solid rgb(235 90 90 / .45);
+  border-radius: var(--radius-control); background: rgb(235 90 90 / .08);
+  color: rgb(230 110 110); font-size: .86rem; line-height: 1.5; }
+.qr-dialog { display: flex; flex-direction: column; align-items: center; gap: 10px;
+  padding: 14px 8px 6px; text-align: center; }
+.qr-dialog img { border: 1px solid rgb(var(--line) / .6); border-radius: 12px;
+  background: #fff; padding: 8px; }
 
 @media (max-width: 560px) {
   .pan-row { grid-template-columns: repeat(auto-fill, minmax(62px, 1fr)); gap: 6px; }
@@ -30,3 +37,99 @@
   .pan-btn img { width: 25px; height: 25px; }
   .pan-btn span { font-size: 0.66rem; }
 }
+
+/* PanHub：多网盘统一登录、校验、下载源与转存面板 */
+.panhub-head { justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.panhub-head h2 { margin: 0; }
+.panhub-head .small-btn { margin-left: auto; }
+.small-btn { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; font-size: .82rem;
+  border: var(--hairline); border-radius: var(--radius-control); background: transparent; color: inherit; cursor: pointer; }
+.small-btn:hover:not(:disabled) { border-color: rgb(var(--accent) / .6); }
+.small-btn:disabled { opacity: .55; cursor: default; }
+.small-btn.danger { color: rgb(230 110 110); border-color: rgb(235 90 90 / .35); }
+
+.panhub-item { position: relative; height: 82px; }
+.pan-icon-wrap { position: relative; display: inline-flex; }
+.pan-status-dot { position: absolute; right: -5px; top: -3px; width: 11px; height: 11px; border-radius: 50%;
+  border: 2px solid rgb(var(--raised)); }
+.dot-ok { background: #22c55e; }
+.dot-warn { background: #ef4444; }
+.dot-free { background: #3b82f6; }
+.dot-muted { background: #94a3b8; }
+.pan-substatus { font-size: .62rem; color: rgb(var(--muted)); max-width: 96%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.panhub-share-box { margin-top: 14px; padding: 12px; border: var(--hairline); border-radius: 12px;
+  background: rgb(var(--raised) / .45); }
+.panhub-share-box h3 { margin: 0 0 6px; font-size: 1rem; }
+.panhub-share-box textarea { width: 100%; margin-top: 6px; box-sizing: border-box; }
+.panhub-share-actions { margin-top: 8px; flex-wrap: wrap; }
+.pwd-input { flex: 0 1 220px; min-width: 150px; }
+.target-dir-input { flex: 1 1 220px; min-width: 180px; }
+
+.panhub-hint { margin: 10px 0; padding: 10px 12px; border-radius: var(--radius-control); font-size: .88rem; line-height: 1.55; }
+.panhub-hint.warn { border: 1px solid rgb(234 179 8 / .4); background: rgb(234 179 8 / .08); }
+.panhub-hint.ok { border: 1px solid rgb(34 197 94 / .35); background: rgb(34 197 94 / .07); }
+
+.panhub-result { margin-top: 12px; }
+.panhub-result-head { gap: 10px; flex-wrap: wrap; }
+.pan-badge { font-size: .74rem; padding: 2px 8px; border-radius: 999px; background: rgb(var(--accent) / .12); color: rgb(var(--accent)); }
+.panhub-breadcrumb { font-size: .84rem; margin: 6px 0; flex-wrap: wrap; }
+.link-btn { display: inline-flex; align-items: center; gap: 4px; border: none; background: none; padding: 2px 0;
+  color: rgb(var(--accent)); cursor: pointer; font: inherit; }
+.link-btn:hover { text-decoration: underline; }
+
+.panhub-table-wrap { max-height: 300px; overflow: auto; border: var(--hairline); border-radius: 10px; margin: 8px 0; }
+.panhub-table { width: 100%; border-collapse: collapse; font-size: .86rem; }
+.panhub-table th, .panhub-table td { padding: 7px 9px; text-align: left; border-bottom: 1px solid rgb(var(--line) / .25); }
+.panhub-table th { position: sticky; top: 0; background: rgb(var(--raised)); z-index: 1; }
+.pan-file-cell { overflow-wrap: anywhere; }
+.panhub-op-row { margin-top: 8px; flex-wrap: wrap; gap: 8px; }
+.panhub-op-row button { display: inline-flex; align-items: center; gap: 6px; }
+
+.panhub-ok { display: flex; align-items: flex-start; gap: 6px; margin: 10px 0 0; color: #22c55e; font-size: .88rem; line-height: 1.5; }
+.panhub-save-report { margin-top: 10px; padding: 10px 12px; border-radius: 10px; font-size: .85rem; }
+.panhub-save-report.ok { background: rgb(34 197 94 / .08); border: 1px solid rgb(34 197 94 / .3); }
+.panhub-save-report.has-err { background: rgb(234 179 8 / .08); border: 1px solid rgb(234 179 8 / .35); }
+.panhub-save-report ul { margin: 6px 0 0; padding-left: 20px; max-height: 150px; overflow: auto; }
+.panhub-save-report .err-list { color: rgb(235 110 110); }
+.panhub-engine-queue { margin-top: 14px; }
+.panhub-engine-queue summary { cursor: pointer; font-weight: 600; font-size: .9rem; margin-bottom: 6px; }
+.pan-err-inline { color: rgb(235 110 110); font-size: .8rem; }
+
+.pan-modal-body { display: flex; flex-direction: column; gap: 10px; width: min(680px, 88vw); max-height: 78vh; overflow: auto; padding-right: 4px; }
+.pan-account-card { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap;
+  padding: 12px; border-radius: 12px; border: var(--hairline); background: rgb(var(--raised) / .6); }
+.pan-account-card.is-on { border-color: rgb(34 197 94 / .4); }
+.pan-account-card.is-exp { border-color: rgb(239 68 68 / .45); }
+.pan-mode-tabs { gap: 6px; flex-wrap: wrap; }
+.pan-mode-tabs .small-btn.active { border-color: rgb(var(--accent)); background: rgb(var(--accent) / .12); color: rgb(var(--accent)); }
+.pan-form-col { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.pan-form-col input, .pan-form-col textarea { width: 100%; box-sizing: border-box; }
+.pan-form-col .row input { flex: 1; width: auto; }
+.pan-form-col button.primary { align-self: flex-start; margin-top: 4px; }
+.pan-field-item { display: flex; flex-direction: column; gap: 3px; margin-top: 4px; }
+.pan-field-item label { font-size: .86rem; font-weight: 600; }
+.pan-req { color: #ef4444; }
+.pan-drive-browser { padding: 10px; border: var(--hairline); border-radius: 10px; display: flex; flex-direction: column; gap: 8px; }
+.pan-drive-browser .panhub-table { font-size: .82rem; }
+
+.wide-panel.center-panel { width: min(760px, calc(100vw - 26px)); }
+.wide-panel .panel-content { min-width: 0; }
+.pan-modal-body { width: 100%; box-sizing: border-box; overflow-x: hidden; overflow-wrap: anywhere; }
+.pan-modal-body > * { min-width: 0; max-width: 100%; }
+.pan-account-card { min-width: 0; }
+.pan-account-card > div:first-child { min-width: 0; flex: 1 1 260px; }
+.pan-account-card p { margin: 4px 0 0; overflow-wrap: anywhere; }
+.pan-form-col { min-width: 0; }
+
+.pan-web-login { padding: 12px; border-radius: 12px; border: 1px solid rgb(var(--accent) / .35); background: rgb(var(--accent) / .07); display: flex; flex-direction: column; gap: 8px; }
+.pan-web-login-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.pan-web-login-row button { flex: 0 0 auto; }
+.pan-web-login-status { margin: 0; font-size: .82rem; color: rgb(var(--accent)); }
+
+.pan-advanced-login { margin-top: 10px; border-radius: 10px; border: var(--hairline); padding: 8px 12px; }
+.pan-advanced-login > summary { cursor: pointer; font-size: .84rem; color: rgb(var(--muted)); }
+.pan-advanced-login[open] > summary { margin-bottom: 8px; }
+
+.pan-oauth-client { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.pan-oauth-client input { width: 100%; box-sizing: border-box; }
