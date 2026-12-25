@@ -9,6 +9,7 @@ import {
   passwordGuidance,
   request,
   setToken,
+  storageLocationErrorText,
   SidecarError,
   SidecarUnreachable,
 } from "../src/api";
@@ -376,5 +377,21 @@ describe("密码库客户端", () => {
     expect(passwordGuidance(new SidecarError(409, { code: "extracted_exists", message: "x" })))
       .toBeNull();
     expect(passwordGuidance(new Error("boom"))).toBeNull();
+  });
+
+  it("存储位置三个业务码给人话下一步，不裸露 [code]、不诱导盲目重试（#148/#93 五桶）", () => {
+    const mk = (code: string, message: string) =>
+      new SidecarError(422, { code, message, details: {} });
+    const bad = storageLocationErrorText(mk("invalid_workspace_path", "必须是绝对路径"));
+    expect(bad).toContain("请改填目标盘上已建好的绝对目录");
+    const openFail = storageLocationErrorText(mk("open_location_failed", "打不开文件管理器：x"));
+    expect(openFail).toContain("复制路径");
+    const unknown = storageLocationErrorText(mk("unknown_zone", "只能打开工作区或四区"));
+    expect(unknown).toContain("上方列出的分区");
+    for (const s of [bad, openFail, unknown]) {
+      expect(s).not.toMatch(/\[[a-z_]+\]/);
+      expect(s).not.toContain("重试");
+    }
+    expect(storageLocationErrorText(mk("other_error", "别的问题"))).toBe("[other_error] 别的问题");
   });
 });
