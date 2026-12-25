@@ -39,8 +39,8 @@ def test_pan_providers_status_honest():
     assert rows["mega"]["ready"] is True
     assert rows["aliyun"]["ready"] is False and "官方 MCP" in rows["aliyun"]["note"]
     assert rows["pikpak"]["ready"] is False
-    assert rows["xunlei"]["login"] == "web" and rows["xunlei"]["ready"] is False
-    assert "独立登录" in rows["xunlei"]["note"]
+    assert rows["xunlei"]["login"] == "pending" and rows["xunlei"]["ready"] is False
+    assert "待接" in rows["xunlei"]["note"]
 
 
 def test_detect_magnet_and_pan(tmp_path):

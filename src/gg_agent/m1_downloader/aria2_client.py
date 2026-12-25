@@ -1,6 +1,6 @@
 """aria2 RPC 接入：直链多连接下载 + BT/磁力（#37 第二、三项）。
 
-架构定位：aria2 是直链保底引擎——装了就走多连接（默认 8 连接，上限 16），
+架构定位：aria2 是直链保底引擎——装了就走多连接（默认 16 连接，上限 16，min-split-size=1M），
 没装自动退回标准库单连接（direct_download），调用方行为不变。
 
 RPC 会话按次起停：每次下载拉起一个 aria2c --enable-rpc 进程（随机端口；
@@ -35,6 +35,14 @@ from pathlib import Path
 
 from gg_agent.core.safety import sha256_file
 from gg_agent.m1_downloader.fallback import direct_download, safe_filename
+
+# 提速参数（#169 对标）：贴链接下载主链路速度优先。aria2 默认
+# min-split-size=20M，大文件切不开、连接闲置；压到 1M 后 16 连接真并行。
+# 可取消任务同样多连接：进度以 tellStatus completedLength 为准（稀疏
+# .part 全长不冒充进度），取消后靠 .part.aria2 控制文件续传。
+DEFAULT_CONNECTIONS = 16
+MIN_SPLIT_SIZE = "1M"
+BT_MAX_PEERS = 100
 
 
 class Aria2Error(RuntimeError):
@@ -72,9 +80,12 @@ def download_url(
     保留供排查（标准库留 .part，aria2 留原名，见各自实现）。
     """
     dest = Path(dest)
-    # 已有 .part（取消/中断留下的）走标准库 Range 续传：aria2 无控制文件时
-    # 对已有 .part 的续传语义不稳（视服务器 Range 实现而定），不冒险。
-    if aria2_available() and not dest.with_name(dest.name + ".part").exists():
+    # 已有 .part 且带 aria2 控制文件（多连接取消留下的）：aria2 按控制
+    # 文件位图续传，稀疏空洞不会被当成已下内容。只有 .part 没有控制
+    # 文件（标准库路径留下的顺序前缀）才走标准库 Range 续传。
+    part = dest.with_name(dest.name + ".part")
+    aria2_resume = part.exists() and part.with_name(part.name + ".aria2").exists()
+    if aria2_available() and (aria2_resume or not part.exists()):
         return download(
             url,
             dest.parent,
@@ -100,7 +111,7 @@ def download(
     *,
     filename: str | None = None,
     expected_sha256: str | None = None,
-    connections: int = 8,
+    connections: int = DEFAULT_CONNECTIONS,
     on_progress=None,
     timeout: float | None = None,
     should_cancel=None,
@@ -113,10 +124,9 @@ def download(
     if not aria2_available():
         raise Aria2Error("aria2c 不在 PATH 上")
     connections = _clamp_connections(connections)
-    if should_cancel is not None:
-        # 可取消的任务单连接顺序写 .part：多连接分段写会让 .part 一开始
-        # 就是全长（稀疏），取消保留的进度与续传语义都失真。
-        connections = 1
+    # 可取消任务保留多连接（#169）：旧实现强制单连接，限速源下慢一个
+    # 数量级。取消时 _wait_complete 先 pause 落控制文件，续传走 aria2
+    # 位图，不靠 .part 长度猜进度。
     dest_dir = Path(dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
     out = safe_filename(filename or _url_filename(url))
@@ -232,6 +242,17 @@ def _clamp_connections(connections: int) -> int:
     return max(1, min(16, int(connections)))
 
 
+def _bt_options() -> dict:
+    """磁力/BT 同理提速：peer 上限放宽，web seed 走多连接分段。"""
+    return {
+        "seed-time": "0",
+        "bt-max-peers": str(BT_MAX_PEERS),
+        "max-connection-per-server": str(DEFAULT_CONNECTIONS),
+        "split": str(DEFAULT_CONNECTIONS),
+        "min-split-size": MIN_SPLIT_SIZE,
+    }
+
+
 def _rpc_add(proc, port, secret, url, out, connections, bt=False, torrent_b64=None):
     """等 RPC 就绪后提交下载，返回 gid。连接被拒等下一轮，进程死了如实报错。"""
     deadline = time.time() + 30
@@ -243,15 +264,16 @@ def _rpc_add(proc, port, secret, url, out, connections, bt=False, torrent_b64=No
             if bt:
                 if torrent_b64:  # 本地 .torrent：内容走 addTorrent（base64）
                     result = _rpc_call(
-                        port, secret, "aria2.addTorrent", [torrent_b64, {"seed-time": "0"}]
+                        port, secret, "aria2.addTorrent", [torrent_b64, _bt_options()]
                     )
                 else:
-                    result = _rpc_call(port, secret, "aria2.addUri", [[url], {"seed-time": "0"}])
+                    result = _rpc_call(port, secret, "aria2.addUri", [[url], _bt_options()])
             else:
                 options = {
                     "out": out,
                     "max-connection-per-server": str(connections),
                     "split": str(connections),
+                    "min-split-size": MIN_SPLIT_SIZE,
                     "continue": "true",
                     "allow-overwrite": "true",  # .part 续传需要
                     "auto-file-renaming": "false",
@@ -279,6 +301,10 @@ def _wait_complete(proc, port, secret, gid, on_progress, timeout, should_cancel=
         if should_cancel is not None and should_cancel():
             from gg_agent.core.cancel import JobCancelled
 
+            # 先 pause 让 aria2 把分段位图落进 .aria2 控制文件，再抛取消；
+            # 否则 shutdown 后稀疏 .part 无位图，续传只能从头来。
+            with contextlib.suppress(Exception):
+                _rpc_call(port, secret, "aria2.pause", [pending])
             raise JobCancelled()
         if proc.poll() is not None:
             raise Aria2Error(f"aria2c 进程意外退出 rc={proc.returncode}")
@@ -305,7 +331,9 @@ def _wait_complete(proc, port, secret, gid, on_progress, timeout, should_cancel=
                 return st
             seen.update(nxt)  # 元数据完 → 内容下载在后续 gid，切过去继续等
             pending = nxt[0]
-        time.sleep(0.05)  # 取消检查要够密，慢速源下也不能等下完才发现
+        # 轮询别太密：tellStatus 在 aria2 单线程事件循环里处理，50ms 一次
+        # 实测把 16 连接吞吐拖慢约 2.5 倍（#169）；250ms 取消仍够及时。
+        time.sleep(0.25)
     raise Aria2Error(f"aria2 下载超时（{timeout}s）")
 
 
@@ -331,13 +359,16 @@ def _shutdown(proc: subprocess.Popen, port: int, secret: str, conf: Path) -> Non
     留给系统临时目录回收（不走 .unlink，secret 文件本就不该进恢复区）。
     """
     with contextlib.suppress(Exception):
-        _rpc_call(port, secret, "aria2.shutdown", [])
+        # forceShutdown 后进程实测还要约 4 秒才退出（#169），小文件下载
+        # 本身还没收尾久。任务已完成或已 pause 落控制文件，只给短宽限
+        # 就 terminate，不陪它慢慢收尾。
+        _rpc_call(port, secret, "aria2.forceShutdown", [])
     with contextlib.suppress(Exception):
-        proc.wait(timeout=5)
+        proc.wait(timeout=0.3)
     if proc.poll() is None:
         proc.terminate()
         with contextlib.suppress(Exception):
-            proc.wait(timeout=5)
+            proc.wait(timeout=0.3)
     if proc.poll() is None:
         proc.kill()
         with contextlib.suppress(Exception):

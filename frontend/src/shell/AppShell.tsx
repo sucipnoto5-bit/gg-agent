@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  Activity, Archive, ArrowDownToLine, Bot, ChevronRight, Eye, EyeOff, HardDrive,
-  Languages, Library, PanelLeft, Plus, Search, Settings2, ShieldCheck, Sparkles,
+  Archive, ArrowDownToLine, Bot, ChevronRight, Eye, EyeOff, HardDrive,
+  Languages, Library, PanelLeft, Plus, Search, Settings2, ShieldCheck,
 } from "lucide-react";
 import type { Game, Job, SidecarStatus } from "../types/api";
 import { Appearance, AmbientBackground, useWallpaper, wallStyle } from "./Appearance";
@@ -12,28 +12,6 @@ import { pages, preferenceKey, readPreferences, visiblePages, type Drawer, type 
 import "./shell.css";
 
 const navigation = [Bot, Library, ArrowDownToLine, Archive, Languages, ShieldCheck, HardDrive, Settings2];
-
-// 助手窗口和主窗口加载的是同一份页面，靠 #assistant 区分；同一文档内改 hash 也要跟着切。
-function useStandalone() {
-  const [value, setValue] = useState(window.location.hash === "#assistant");
-  useEffect(() => {
-    const sync = () => setValue(window.location.hash === "#assistant");
-    window.addEventListener("hashchange", sync);
-    return () => window.removeEventListener("hashchange", sync);
-  }, []);
-  return value;
-}
-
-async function openAssistant() {
-  if ("__TAURI_INTERNALS__" in window) {
-    const { invoke } = await import("@tauri-apps/api/core");
-    await invoke("open_assistant");
-  } else {
-    const popup = window.open("#assistant", "gga-assistant", "popup,width=500,height=730");
-    if (!popup) throw new Error();
-    popup.focus();
-  }
-}
 
 interface ShellProps {
   status: SidecarStatus | null;
@@ -56,9 +34,8 @@ export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob,
   const [selectedTone, setSelectedTone] = useState<string | null>(null);
   const [warning, setWarning] = useState("");
   const [wall, setWall] = useWallpaper();
-  const standalone = useStandalone();
   const session = useAgentSession();
-  const library = useLibrary(connected && !standalone, refresh);
+  const library = useLibrary(connected, refresh);
   const content = useRef<HTMLElement>(null);
   const rail = visiblePages(prefs);
   const privacy = prefs.privacy;
@@ -88,28 +65,22 @@ export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob,
       if (e.key === preferenceKey) { setPrefs(readPreferences()); close(); }
     };
     const key = (e: KeyboardEvent) => {
-      if (!standalone && !privacy && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && !document.querySelector("dialog[open]")) {
+      if (!privacy && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && !document.querySelector("dialog[open]")) {
         e.preventDefault(); setDrawer("search");
       }
     };
     window.addEventListener("storage", sync);
     window.addEventListener("keydown", key);
     return () => { window.removeEventListener("storage", sync); window.removeEventListener("keydown", key); };
-  }, [privacy, standalone]);
+  }, [privacy]);
   if (!connected && (drawer === "tasks" || drawer === "add" || drawer === "workspace" || selected)) close();
-  function launchAssistant() {
-    openAssistant().catch(() => setWarning("无法打开独立窗口，请允许此窗口弹出或在任务面板查看进度。"));
-  }
   const showTools = connected && !privacy;
   return <div data-gga="" data-theme={prefs.theme} data-accent={prefs.accent}
     data-power={prefs.power ? "save" : "normal"} data-motion={prefs.motion ? "full" : "reduced"}
     data-privacy={privacy ? "on" : "off"} data-compact={prefs.compact} data-wall={prefs.wallpaper}
     className="workbench" style={wallStyle(prefs, wall)}>
     <AmbientBackground tone={privacy ? null : tone ?? selectedTone} prefs={prefs} wall={wall} />
-    {standalone ? <main className="standalone" aria-label="独立助手窗口">
-      {!connected ? connection : privacy ? <p>隐私模式已开启，当前对话和任务已隐藏。</p> :
-        <AgentWorkspace session={session} jobs={jobs} onJob={updateJob} visible />}
-    </main> : <>
+    <>
       <nav className="rail" aria-label="工作区导航">
         <div className="logo"><img src="/mark.svg" alt="GGA" width="40" height="40" /></div>
         <div className="rail-items">
@@ -131,13 +102,12 @@ export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob,
         </button>
         <button className="icon" title="添加游戏" aria-label="快速添加" disabled={!showTools} onClick={() => setDrawer("add")}><Plus size={20} /></button>
         <button className="icon" title="隐私模式" aria-label="隐私模式" aria-pressed={privacy} onClick={() => change({ privacy: !privacy })}>{privacy ? <EyeOff size={18} /> : <Eye size={18} />}</button>
-        <button className="icon" title="任务与审批" aria-label="任务与审批" disabled={!connected} onClick={() => setDrawer("tasks")}><Activity size={19} />{active > 0 && <b>{active}</b>}</button>
       </header>
       <main className="stage" ref={content} aria-label={page}>
         <div className={page === "Agent" ? "stage-inner agent-stage" : "stage-inner"}>
           {warning && <p role="alert">{warning}</p>}
           {page !== "游戏库" && page !== "Agent" && <h1>{page}</h1>}
-          {showTools && <AgentWorkspace session={session} visible={page === "Agent"} jobs={jobs} onJob={updateJob} popOut={launchAssistant} navigate={next => navigate(next, true)} />}
+          {showTools && <AgentWorkspace session={session} visible={page === "Agent"} jobs={jobs} onJob={updateJob} navigate={next => navigate(next, true)} />}
           {page === "设置" && <Appearance prefs={prefs} change={change} wall={wall} setWall={setWall} />}
           {!connected && connection}
           {connected && privacy && page !== "游戏库" && <section className="card"><h2>隐私模式已开启</h2>
@@ -156,7 +126,6 @@ export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob,
       {drawer === "tasks" && <Panel title="任务与审批" onClose={close}>
         <Tasks jobs={jobs} total={jobTotal} privacy={privacy} onChange={updateJob} />
         <p className="muted">清理与卸载请到存储页核对范围。通用审批尚未接入。</p>
-        <button onClick={launchAssistant}><Sparkles size={16} />打开独立助手</button>
       </Panel>}
       {drawer === "search" && !privacy && <Panel center title="搜索与命令" onClose={close}>
         <CommandSearch games={connected ? library.games : []} navigate={navigate} showGame={showGame}
@@ -174,6 +143,6 @@ export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob,
             library.reload();
           }} />
       </Panel>}
-    </>}
+    </>
   </div>;
 }
