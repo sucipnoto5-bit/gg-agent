@@ -1,14 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Activity, ArrowUp, Check, ChevronRight, FileArchive, History, Library,
-  MessageSquarePlus, PanelTopOpen, Sparkles, Stethoscope, X,
+  MessageSquarePlus, Sparkles, Stethoscope, Wrench, X,
 } from "lucide-react";
 import { api, subscribeEvents } from "../api";
 import { PrelaunchReportView, TaskStatusBadge } from "../components";
 import type {
   AgentKernels, AgentPermission, Game, Job, PrelaunchReport,
 } from "../types/api";
-import { availableKernels, kernelConnectionLabel, kernelSetupSteps, taskDetail, taskDisplay, type Page } from "./model";
+import {
+  agentToolName, agentToolStatusLabel, agentUsageLine, applyAgentUpdate, availableKernels,
+  emptyAgentStream, kernelConnectionLabel, kernelSetupSteps, taskDetail, taskDisplay,
+  type AgentStreamState, type Page,
+} from "./model";
 import { Tasks } from "./Panels";
 import { McpPanel } from "./McpPanel";
 import {
@@ -19,6 +23,9 @@ import "./agent.css";
 
 type Answer = {
   text: string;
+  thought?: string;
+  tools?: AgentStreamState["tools"];
+  usage?: AgentStreamState["usage"];
   packages?: PackageFile[];
   games?: Game[];
   plan?: InstallPlan;
@@ -143,13 +150,13 @@ export function useAgentSession() {
       lastSeq.current = created.session.seq;
     }
     const sid = sessionId.current;
-    let answerText = "";
+    let stream: AgentStreamState = emptyAgentStream();
     let permissions: AgentPermission[] = [];
     const applyEvent = (kind: string, data: Record<string, unknown>) => {
       if (kind === "update") {
-        const update = data.update as { sessionUpdate?: string; content?: { text?: string } } | undefined;
-        if (update?.sessionUpdate === "agent_message_chunk" && update.content?.text) {
-          answerText += update.content.text;
+        const update = data.update;
+        if (update && typeof update === "object") {
+          stream = applyAgentUpdate(stream, update as Record<string, unknown>);
         }
       } else if (kind === "permission_request") {
         permissions = [...permissions, data as unknown as AgentPermission];
@@ -158,7 +165,13 @@ export function useAgentSession() {
       }
       setTurns(old => [...old.slice(0, -1), {
         ...old[old.length - 1],
-        answer: { text: answerText || "Agent 正在工作…", permissions },
+        answer: {
+          text: stream.text || "Agent 正在工作…",
+          thought: stream.thought || undefined,
+          tools: stream.tools,
+          usage: stream.usage,
+          permissions,
+        },
       }]);
     };
     const finished = new Promise<void>((resolve) => {
@@ -184,7 +197,13 @@ export function useAgentSession() {
     });
     await api.agentPrompt(sid, text);
     await finished;
-    return { text: answerText || "Agent 已完成，但没有返回文本。", permissions };
+    return {
+      text: stream.text || "Agent 已完成，但没有返回文本。",
+      thought: stream.thought || undefined,
+      tools: stream.tools,
+      usage: stream.usage,
+      permissions,
+    };
   }
 
   function send(value: string) {
@@ -268,7 +287,18 @@ function Reply({ answer, current, session, jobs, onJob, navigate }: {
   return <div className="agent-reply">
     <span className="agent-sigil"><Sparkles size={17} /></span>
     <div>
-      <strong>GGA</strong><p>{answer.text}</p>
+      <strong>GGA</strong>
+      {answer.thought && <details className="agent-thought">
+        <summary>思考过程</summary><p>{answer.thought}</p>
+      </details>}
+      {answer.tools && answer.tools.length > 0 && <ul className="agent-tools" aria-label="工具调用">
+        {answer.tools.map(tool => <li key={tool.id} data-status={tool.status}>
+          <Wrench size={13} /><span>{agentToolName(tool.title)}</span>
+          <span className="muted">{agentToolStatusLabel(tool.status)}</span>
+        </li>)}
+      </ul>}
+      <p>{answer.text}</p>
+      {agentUsageLine(answer.usage) && <p className="muted agent-usage">{agentUsageLine(answer.usage)}</p>}
       {current && (answer.packages || answer.games) && <div className="agent-options">
         {answer.packages?.map(file => <button key={file.path} onClick={() => session.choosePackage(file)}><FileArchive size={16} />{file.path}<ChevronRight size={15} /></button>)}
         {answer.games?.map(game => <button key={game.path} onClick={() => session.chooseGame(game)}><Stethoscope size={16} />{game.name}<ChevronRight size={15} /></button>)}
@@ -298,8 +328,8 @@ function Reply({ answer, current, session, jobs, onJob, navigate }: {
   </div>;
 }
 
-export function AgentWorkspace({ session, jobs, onJob, popOut, navigate, visible }: {
-  session: Session; jobs: Job[]; onJob: (job: Job) => void; popOut?: () => void;
+export function AgentWorkspace({ session, jobs, onJob, navigate, visible }: {
+  session: Session; jobs: Job[]; onJob: (job: Job) => void;
   navigate?: (page: Page) => void; visible: boolean;
 }) {
   const { turns, draft, setDraft, busy, send, clear } = session;
@@ -325,7 +355,6 @@ export function AgentWorkspace({ session, jobs, onJob, popOut, navigate, visible
         {showTasks ? <X size={17} /> : <History size={17} />}{active > 0 && active}
       </button>
       <button title="内置 MCP" aria-label="内置 MCP" aria-pressed={showMcp} onClick={() => setShowMcp(v => !v)}>MCP</button>
-      {popOut && <button title="打开独立助手窗口" aria-label="打开独立助手窗口" onClick={popOut}><PanelTopOpen size={17} /></button>}
     </div>
     <div className={`agent-body ${empty ? "agent-start" : ""}`} hidden={showTasks}>
       {empty ? <div className="agent-welcome">

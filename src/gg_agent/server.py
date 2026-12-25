@@ -152,7 +152,7 @@ _URL = re.compile(r"https?://[^\s\"'<>一-鿿【】，。]+")
 _PAN_HOST = re.compile(
     r"(pan\.quark\.cn|pan\.baidu\.com|123pan|123865|mega\.nz|alipan\.com|aliyundrive\.com"
     r"|drive\.uc\.cn|cloud\.189\.cn|yun\.139\.com|115\.com|drive\.google\.com"
-    r"|onedrive\.live\.com|1drv\.ms|dropbox\.com|mypikpak\.com|pikpak\.com)"
+    r"|onedrive\.live\.com|1drv\.ms|dropbox\.com|mypikpak\.com|pikpak\.com|pan\.xunlei\.com)"
 )
 _MAGNET = re.compile(r"magnet:\?[^\s\"'<>]+")
 # 与 m5_library.prelaunch._SAVE_DIR_NAMES 同口径：吉里吉里 savedata 等不能漏，
