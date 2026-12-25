@@ -142,7 +142,7 @@ class FakeEngine:
 
     def tg_open(self, url):
         self.tg_seq = getattr(self, "tg_seq", 0) + 1
-        return {"sessionId": "tgs-%d" % self.tg_seq, "url": url}
+        return {"sessionId": f"tgs-{self.tg_seq}", "url": url}
 
     def tg_scan(self, session_id, kind="file", limit=200):
         return {"items": []}
@@ -916,7 +916,6 @@ def test_oauth_local_callback_rejects_bad_state_and_duplicate(monkeypatch):
     """本地回调须防 state 伪造与并发重放：首个合法回调生效，重复回调不覆盖。"""
     import http.server
     import json
-    import re
     import threading
     import time
     import urllib.parse
@@ -984,7 +983,9 @@ def test_oauth_local_callback_rejects_bad_state_and_duplicate(monkeypatch):
 
     monkeypatch.setattr(ol.webbrowser, "open", fake_open)
     got = {}
-    sess = ol.OAuthLoginSession("_mock2", lambda p, c: (got.update(c), {"loggedIn": True})[1], "cid")
+    sess = ol.OAuthLoginSession(
+        "_mock2", lambda p, c: (got.update(c), {"loggedIn": True})[1], "cid"
+    )
     sess.start()
     for _ in range(60):
         if auth_urls:
@@ -996,9 +997,11 @@ def test_oauth_local_callback_rejects_bad_state_and_duplicate(monkeypatch):
     with opener.open(cb + "?code=EVIL&state=forged", timeout=5) as r:
         assert "未完成" in r.read().decode()
         assert r.headers.get("Cache-Control") == "no-store"
-    with opener.open(cb + "?" + urllib.parse.urlencode({"code": "CODE_OK", "state": st}), timeout=5) as r:
+    ok_url = cb + "?" + urllib.parse.urlencode({"code": "CODE_OK", "state": st})
+    dup_url = cb + "?" + urllib.parse.urlencode({"code": "CODE_DUP", "state": st})
+    with opener.open(ok_url, timeout=5) as r:
         assert "授权完成" in r.read().decode()
-    with opener.open(cb + "?" + urllib.parse.urlencode({"code": "CODE_DUP", "state": st}), timeout=5) as r:
+    with opener.open(dup_url, timeout=5) as r:
         assert "未完成" in r.read().decode()
     snap = {}
     for _ in range(60):
@@ -1146,3 +1149,196 @@ def test_download_openlist_batch_normalizes_refreshed_url(svc, monkeypatch, tmp_
         "http://127.0.0.1:15244/dl/fresh-token",
     ]
     assert paths[0].read_bytes() == b"ok"
+
+
+def test_web_login_terminal_result_survives_overlapping_polls(svc):
+    """前端重叠轮询时，已确认的终态必须可重复读取，不能因会话被弹出而报 404。"""
+    from gg_agent import pan_service
+
+    class FakeSession:
+        def __init__(self, provider, state="waiting"):
+            self.provider = provider
+            self._state = state
+            self.cancelled = False
+
+        def snapshot(self):
+            return {
+                "session": "sid",
+                "provider": self.provider,
+                "state": self._state,
+                "message": "done" if self._state == "confirmed" else "wait",
+                "account": {"loggedIn": True} if self._state == "confirmed" else {},
+            }
+
+        def cancel(self):
+            self.cancelled = True
+            self._state = "cancelled"
+
+    sess = FakeSession("baidu")
+    with svc._lock:
+        svc._web_logins["s1"] = sess
+    assert svc.web_login_poll("s1")["state"] == "waiting"
+    sess._state = "confirmed"
+    assert svc.web_login_poll("s1")["state"] == "confirmed"
+    assert "s1" not in svc._web_logins
+    # 迟到的并发轮询仍拿到同一终态，不会被误判成会话过期
+    assert svc.web_login_poll("s1")["state"] == "confirmed"
+    assert svc.web_login_poll("s1")["account"] == {"loggedIn": True}
+    with pytest.raises(PanServiceError) as ei:
+        svc.web_login_poll("never-existed")
+    assert ei.value.code == "web_login_expired"
+    # 取消后清除缓存结果
+    svc.web_login_cancel("s1")
+    with pytest.raises(PanServiceError):
+        svc.web_login_poll("s1")
+    # 终态缓存按 TTL 过期并限制数量
+    svc._cache_web_login_result("old", {"state": "confirmed"})
+    svc._web_login_results["old"]["at"] -= pan_service.WEB_LOGIN_RESULT_TTL + 1
+    svc._cleanup_web_logins()
+    assert "old" not in svc._web_login_results
+
+
+def test_web_login_start_cancels_previous_session_for_same_provider(svc, monkeypatch):
+    """重复发起同一网盘的网页登录时，先收掉上一个浏览器会话。"""
+    from gg_agent.m1_downloader import web_login as wl
+
+    cancelled = []
+    fake_sessions = []
+
+    class FakeWebLoginSession:
+        def __init__(self, provider, apply_cb, start_url=""):
+            self.id = f"sid-{len(fake_sessions) + 1}"
+            self.provider = provider
+            self.state = "waiting"
+            fake_sessions.append(self)
+
+        def snapshot(self):
+            return {"session": self.id, "provider": self.provider, "state": self.state}
+
+        def start(self):
+            pass
+
+        def cancel(self):
+            cancelled.append(self.id)
+            self.state = "cancelled"
+
+    monkeypatch.setattr(wl, "WebLoginSession", FakeWebLoginSession)
+    monkeypatch.setattr(wl, "_oauth_authorize_url", lambda p, d: "")
+    first = svc.web_login_start("uc")
+    second = svc.web_login_start("uc")
+    assert first["session"] == "sid-1" and second["session"] == "sid-2"
+    assert cancelled == ["sid-1"]
+    assert list(svc._web_logins) == ["sid-2"]
+
+
+def test_accounts_refresh_is_parallel_and_isolates_engine_errors(svc):
+    """刷新多个已登录引擎账号时并发执行，单家失败不影响其余网盘。"""
+    import threading
+    import time
+
+    svc._eng.accounts_store = {
+        p: {
+            "provider": p,
+            "loggedIn": True,
+            "expired": False,
+            "checked": True,
+            "nickname": p,
+        }
+        for p in ("baidu", "quark", "pan123", "pikpak")
+    }
+    reached = threading.Barrier(4, timeout=3)
+    original = svc._eng.refresh_account
+
+    def refresh(provider, force=False):
+        reached.wait()  # 串行实现必然超时，并发实现四家同时到达
+        if provider == "quark":
+            raise RuntimeError("quark 风控")
+        time.sleep(0.01)
+        return {"provider": provider, "loggedIn": True, "expired": False, "checked": True}
+
+    svc._eng.refresh_account = refresh
+    try:
+        accs = {a["provider"]: a for a in svc.accounts(True, refresh=True)["accounts"]}
+    finally:
+        svc._eng.refresh_account = original
+    assert accs["baidu"]["loggedIn"] is True
+    assert accs["quark"]["loggedIn"] is True and "风控" in accs["quark"]["note"]
+    assert accs["pan123"]["checked"] is True
+    assert accs["pikpak"]["checked"] is True
+
+
+def test_detect_tg_proxy_probes_candidates_concurrently(monkeypatch):
+    """代理候选全不可用时，探测延迟应收敛到单次超时而不是逐端口累加。"""
+    import time
+    import urllib.error
+    import urllib.request
+
+    from gg_agent import pan_service
+
+    cands = [f"http://127.0.0.1:{p}" for p in (7897, 7890, 10809, 2080, 7891, 8888, 33210, 1080)]
+    monkeypatch.setattr(pan_service, "_tg_proxy_candidates", lambda: cands)
+
+    class FakeResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class FakeOpener:
+        def __init__(self, proxy):
+            self.proxy = proxy
+
+        def open(self, req, timeout=1.5):
+            if self.proxy == cands[3]:
+                return FakeResp()
+            time.sleep(0.15)
+            raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, None)
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda ph: FakeOpener(ph.proxies["https"]))
+    t0 = time.monotonic()
+    got = pan_service.detect_tg_proxy(timeout=0.2)
+    elapsed = time.monotonic() - t0
+    assert got == cands[3]
+    assert elapsed < 0.35, f"探测仍是串行的：{elapsed:.2f}s"
+
+
+def test_oauth_callback_port_bound_at_construction_and_cancel_is_final(monkeypatch):
+    """并发创建 OAuth 会话时端口不互相顶掉；取消后的会话不能被迟到回调翻成成功。"""
+    import urllib.request
+
+    from gg_agent.m1_downloader import oauth_login as ol
+
+    monkeypatch.setitem(
+        ol.OAUTH_SPECS,
+        "_mock",
+        {
+            "label": "m",
+            "hint": "h",
+            "authorize": "https://example.invalid/authorize",
+            "token": "https://example.invalid/token",
+            "scope": "x",
+            "extra_auth": {},
+            "needs_secret": False,
+            "client_help": "",
+        },
+    )
+    monkeypatch.setattr(ol.webbrowser, "open", lambda url: None)
+    a = ol.OAuthLoginSession("_mock", lambda p, c: {}, "cid")
+    b = ol.OAuthLoginSession("_mock", lambda p, c: {}, "cid")
+    try:
+        assert a.port != b.port
+        assert a.redirect_uri != b.redirect_uri
+        a.start()
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(a.redirect_uri + "?code=EVIL&state=bad", timeout=3) as r:
+            assert "未完成" in r.read().decode()
+        a.cancel()
+        a._set("confirmed", "late success", {"loggedIn": True})
+        assert a.snapshot()["state"] == "cancelled"
+        assert not a._record_callback({"code": "LATE"})
+    finally:
+        a.cancel()
+        b.cancel()
+        a._stop_server()
+        b._stop_server()

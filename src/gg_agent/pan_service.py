@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 import json
 import os
@@ -34,6 +35,10 @@ from gg_agent.m1_downloader.pan_providers import (
 )
 
 SESSION_TTL = 30 * 60
+# 网页登录到达终态后，短暂保留结果供重复/并发轮询读取（避免前端重叠轮询把
+# 已成功的登录误报成 404 会话过期）；只缓存终态快照，不保留浏览器或回调服务。
+WEB_LOGIN_RESULT_TTL = 120.0
+WEB_LOGIN_RESULT_MAX = 64
 PERSONAL_MOUNT_PREFIX = "/__pan__/"
 SHARE_MOUNT_PREFIX = "/__pan_share__/"
 # 代理自动探测失败后冷却一段时间再试，避免用户中途开了代理却永远不被重新发现
@@ -84,8 +89,16 @@ def _tg_proxy_candidates() -> list[str]:
 
 
 def detect_tg_proxy(timeout: float = 1.5) -> str:
-    """返回一个实测能连通 Telegram 的本机代理地址；没有则返回空串。"""
-    for proxy in _tg_proxy_candidates():
+    """并发探测本机代理，返回首个实测能连通 Telegram 的地址；没有则返回空串。
+
+    候选端口多达 10 个，串行探测在全部不可用时最坏要等 10×timeout 秒，
+    会长时间卡住调用它的 HTTP 线程；并发探测把最坏延迟压到一次 timeout。
+    """
+    candidates = _tg_proxy_candidates()
+    if not candidates:
+        return ""
+
+    def probe(proxy: str) -> str:
         try:
             opener = urllib.request.build_opener(
                 urllib.request.ProxyHandler({"http": proxy, "https": proxy})
@@ -101,7 +114,18 @@ def detect_tg_proxy(timeout: float = 1.5) -> str:
             # 404/401 说明 CONNECT 隧道已打通 Telegram 官方 API
             return proxy
         except Exception:
-            continue
+            return ""
+
+    with concurrent.futures.ThreadPoolExecutor(
+        max_workers=min(8, len(candidates)), thread_name_prefix="tg-proxy-probe"
+    ) as pool:
+        futures = {pool.submit(probe, p): p for p in candidates}
+        for fut in concurrent.futures.as_completed(futures):
+            found = fut.result()
+            if found:
+                for pending in futures:
+                    pending.cancel()
+                return found
     return ""
 
 
@@ -125,6 +149,7 @@ class PanService:
         self._sessions: dict[str, dict] = {}
         self._ol_checked: dict[str, dict] = {}
         self._web_logins: dict[str, object] = {}
+        self._web_login_results: dict[str, dict] = {}
         self._eng_checked: dict[str, dict] = {}
         self._eng_checking: set[str] = set()
         self._tg_proxy: str | None = None  # None=待自动探测，""=无可用代理
@@ -255,13 +280,44 @@ class PanService:
             raise PanServiceError(502, "pan_engine_error", f"查询网盘账号状态失败：{e}") from e
         return {str(r.get("provider")): r for r in rows if isinstance(r, dict)}
 
+    def _refresh_engine_accounts(self, providers: list[str]) -> dict[str, tuple[dict, str, bool]]:
+        """并发向引擎校验已登录账号；单家失败不影响其余网盘，且不会串行累加 N×45s。"""
+        if not providers:
+            return {}
+
+        def one(pid: str) -> tuple[str, tuple[dict, str, bool]]:
+            try:
+                return pid, (self._engine().refresh_account(pid, force=True) or {}, "", False)
+            except PanEngineError as e:
+                return pid, ({}, str(e), True)
+            except Exception as e:
+                return pid, ({}, str(e), False)
+
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=min(6, len(providers)), thread_name_prefix="eng-refresh"
+        ) as pool:
+            return dict(pool.map(one, providers))
+
     def accounts(self, engine_configured: bool, refresh: bool = False) -> dict:
         engine_map = self._engine_accounts_map()
+        providers = pan_providers(engine_configured, openlist_configured=self.ol.configured)
+        # 一次刷新可能涉及多个已登录引擎账号，串行等待会让整排卡片卡住数分钟。
+        need_refresh = []
+        for p in providers:
+            if p["channel"] != "engine" or p["id"] == "mega":
+                continue
+            ea = dict(engine_map.get(p["id"]) or {})
+            cached = self._eng_checked.get(p["id"])
+            if cached:
+                ea.update(cached)
+            if ea.get("loggedIn") and (ea.get("expired") or refresh):
+                need_refresh.append(p["id"])
+        refreshed = self._refresh_engine_accounts(need_refresh)
         out: list[dict] = []
         ol_err = ""
         ol_storages: dict[str, dict] | None = None
 
-        for p in pan_providers(engine_configured, openlist_configured=self.ol.configured):
+        for p in providers:
             pid = p["id"]
             ch = p["channel"]
             if ch == "engine":
@@ -290,17 +346,18 @@ class PanService:
                 expired = bool(ea.get("expired"))
                 note = ""
                 if logged and (expired or refresh):
-                    if expired or (refresh and logged):
-                        try:
-                            ra = self._engine().refresh_account(pid, force=True) or {}
-                            ea.update(ra)
-                            self._eng_checked[pid] = {**ra, "checked": True}
-                            expired = bool(ra.get("expired"))
-                            logged = bool(ra.get("loggedIn", True))
-                        except PanEngineError as e:
-                            note = f"校验请求未成功（可能断网或风控）：{e}"
-                        except Exception as e:
-                            note = str(e)
+                    ra, err, is_engine_err = refreshed.get(pid, ({}, "", False))
+                    if err:
+                        note = (
+                            f"校验请求未成功（可能断网或风控）：{err}"
+                            if is_engine_err
+                            else str(err)
+                        )
+                    else:
+                        ea.update(ra)
+                        self._eng_checked[pid] = {**ra, "checked": True}
+                        expired = bool(ra.get("expired"))
+                        logged = bool(ra.get("loggedIn", True))
                 elif logged and not ea.get("checked") and not refresh:
                     # 本地存有凭证但本次会话尚未向网盘确认：放到后台做轻校验，
                     # 不阻塞账号列表返回（否则网络慢时整排卡片一直「加载中」）
@@ -475,23 +532,63 @@ class PanService:
     # ------------------------------------------------------------------
     # 网页登录 + 自动回调（拉起浏览器，自动取回 Cookie/Token）
     # ------------------------------------------------------------------
+    @staticmethod
+    def _web_login_terminal(state: str) -> bool:
+        return state in ("confirmed", "failed", "expired", "cancelled")
+
+    def _cache_web_login_result(self, sid: str, snap: dict) -> None:
+        """缓存终态快照，让重叠/迟到的轮询拿到同一结果而非误报 404。"""
+        now = time.time()
+        self._web_login_results[sid] = {"at": now, "snap": snap}
+        if len(self._web_login_results) > WEB_LOGIN_RESULT_MAX:
+            old = sorted(
+                self._web_login_results, key=lambda k: self._web_login_results[k]["at"]
+            )[: WEB_LOGIN_RESULT_MAX // 2]
+            for k in old:
+                self._web_login_results.pop(k, None)
+
     def _cleanup_web_logins(self) -> None:
+        now = time.time()
         with self._lock:
+            expired_results = [
+                k
+                for k, v in self._web_login_results.items()
+                if now - v["at"] > WEB_LOGIN_RESULT_TTL
+            ]
+            for k in expired_results:
+                self._web_login_results.pop(k, None)
             items = list(self._web_logins.items())
         for sid, sess in items:
             snap = sess.snapshot()
-            if snap["state"] in ("confirmed", "failed", "expired", "cancelled"):
+            if self._web_login_terminal(snap["state"]):
                 with self._lock:
-                    self._web_logins.pop(sid, None)
+                    if self._web_logins.get(sid) is sess:
+                        self._web_logins.pop(sid, None)
+                if snap["state"] != "cancelled":
+                    with self._lock:
+                        self._cache_web_login_result(sid, snap)
+
+    def _cancel_provider_web_logins(self, provider: str) -> None:
+        """同一网盘重复发起登录时先收掉上一个浏览器，避免多窗口与回调互相抢占。"""
+        with self._lock:
+            stale = [
+                sid
+                for sid, sess in self._web_logins.items()
+                if getattr(sess, "provider", "") == provider
+            ]
+            sessions = [self._web_logins.pop(sid) for sid in stale]
+        for sess in sessions:
+            with contextlib.suppress(Exception):
+                sess.cancel()
 
     def web_login_start(self, provider: str, client_id: str = "", client_secret: str = "") -> dict:
         from gg_agent.m1_downloader.oauth_login import OAUTH_SPECS, OAuthLoginSession
         from gg_agent.m1_downloader.web_login import WEB_LOGIN_SPECS, WebLoginSession
 
         provider = (provider or "").strip()
+        self._cleanup_web_logins()
         spec = WEB_LOGIN_SPECS.get(provider)
         if spec:
-            self._cleanup_web_logins()
             start_url = spec["url"]
             if spec.get("kind") == "oauth_tool":
                 from gg_agent.m1_downloader.web_login import _oauth_authorize_url
@@ -504,6 +601,7 @@ class PanService:
                     raise PanServiceError(
                         502, "oauth_url_failed", "暂时拿不到官方授权链接，请稍后重试"
                     )
+            self._cancel_provider_web_logins(provider)
             sess = WebLoginSession(provider, self._apply_web_login, start_url)
             with self._lock:
                 self._web_logins[sess.id] = sess
@@ -521,7 +619,7 @@ class PanService:
                 osess = OAuthLoginSession(provider, self._apply_web_login, client_id, client_secret)
             except Exception as e:
                 raise PanServiceError(400, "missing_client_id", str(e)) from e
-            self._cleanup_web_logins()
+            self._cancel_provider_web_logins(provider)
             with self._lock:
                 self._web_logins[osess.id] = osess
             osess.start()
@@ -570,19 +668,28 @@ class PanService:
         raise PanServiceError(400, "web_login_unsupported", "不支持的网页登录回填方式")
 
     def web_login_poll(self, session: str) -> dict:
+        sid = session or ""
         with self._lock:
-            sess = self._web_logins.get(session or "")
-        if sess is None:
-            raise PanServiceError(404, "web_login_expired", "网页登录会话不存在或已结束")
+            sess = self._web_logins.get(sid)
+            if sess is None:
+                cached = self._web_login_results.get(sid)
+                if cached and time.time() - cached["at"] <= WEB_LOGIN_RESULT_TTL:
+                    return cached["snap"]
+                raise PanServiceError(404, "web_login_expired", "网页登录会话不存在或已结束")
         snap = sess.snapshot()
-        if snap["state"] in ("confirmed", "failed", "expired", "cancelled"):
+        if self._web_login_terminal(snap["state"]):
             with self._lock:
-                self._web_logins.pop(session, None)
+                if self._web_logins.get(sid) is sess:
+                    self._web_logins.pop(sid, None)
+                if snap["state"] != "cancelled":
+                    self._cache_web_login_result(sid, snap)
         return snap
 
     def web_login_cancel(self, session: str) -> dict:
+        sid = session or ""
         with self._lock:
-            sess = self._web_logins.pop(session or "", None)
+            sess = self._web_logins.pop(sid, None)
+            self._web_login_results.pop(sid, None)
         if sess is not None:
             sess.cancel()
         return {"ok": True}
@@ -592,6 +699,7 @@ class PanService:
         with self._lock:
             sessions = list(self._web_logins.values())
             self._web_logins.clear()
+            self._web_login_results.clear()
         for sess in sessions:
             with contextlib.suppress(Exception):
                 sess.cancel()

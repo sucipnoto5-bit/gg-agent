@@ -637,6 +637,8 @@ function ProviderModal({
   const [clientSecret, setClientSecret] = useState("");
   const webTimerRef = useRef<number | undefined>(undefined);
   const webSessionRef = useRef<string>("");
+  const webPollingRef = useRef(false);
+  const unmountedRef = useRef(false);
 
   // 网盘内文件浏览状态
   const [driveData, setDriveData] = useState<PanDriveListResult | null>(null);
@@ -646,7 +648,9 @@ function ProviderModal({
 
   const timerRef = useRef<number | undefined>(undefined);
   useEffect(() => {
+    unmountedRef.current = false;
     return () => {
+      unmountedRef.current = true;
       window.clearInterval(timerRef.current);
       window.clearInterval(webTimerRef.current);
       if (webSessionRef.current) {
@@ -679,6 +683,12 @@ function ProviderModal({
     }
     try {
       const r = await api.panWebLoginStart(provider.id, clientId.trim(), clientSecret.trim());
+      // 组件在等待后端起浏览器期间卸载时，立刻收掉刚创建的会话，避免残留浏览器进程
+      if (unmountedRef.current) {
+        void api.panWebLoginCancel(r.session).catch(() => undefined);
+        return;
+      }
+      webPollingRef.current = false;
       webSessionRef.current = r.session;
       setWebLogin({
         session: r.session,
@@ -689,6 +699,9 @@ function ProviderModal({
       });
       let pollFailures = 0;
       webTimerRef.current = window.setInterval(() => {
+        // 后端响应慢于轮询间隔时跳过本轮，避免重叠轮询把已确认的终态误报成 404
+        if (webPollingRef.current) return;
+        webPollingRef.current = true;
         api
           .panWebLoginPoll(r.session)
           .then((st) => {
@@ -717,6 +730,9 @@ function ProviderModal({
             webSessionRef.current = "";
             setWebLogin(null);
             setError(errorText(e));
+          })
+          .finally(() => {
+            webPollingRef.current = false;
           });
       }, 1500);
     } catch (e) {
