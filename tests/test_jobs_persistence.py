@@ -126,20 +126,26 @@ class PayloadServer:
                 self.end_headers()
 
             def do_GET(self):  # noqa: N802
-                start = 0
+                start, end = 0, len(outer.payload) - 1
                 rng = self.headers.get("Range") or ""
                 if rng.startswith("bytes=") and rng[6:].split("-")[0].isdigit():
                     start = int(rng[6:].split("-")[0])
-                body = outer.payload[start:]
-                self.send_response(206 if start else 200)
+                    tail = rng[6:].split("-", 1)[1] if "-" in rng[6:] else ""
+                    if tail.isdigit():
+                        end = min(int(tail), end)
+                body = outer.payload[start : end + 1]
+                self.send_response(206 if rng else 200)
                 self.send_header("Content-Length", str(len(body)))
+                if rng:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{len(outer.payload)}")
+                self.send_header("Accept-Ranges", "bytes")
                 self.end_headers()
                 try:
                     if outer.slow:
-                        for i in range(0, len(body), 32768):
-                            self.wfile.write(body[i : i + 32768])
+                        for i in range(0, len(body), 8192):
+                            self.wfile.write(body[i : i + 8192])
                             self.wfile.flush()
-                            time.sleep(0.1)
+                            time.sleep(0.05)
                     else:
                         self.wfile.write(body)
                 except (BrokenPipeError, ConnectionError):
@@ -155,7 +161,7 @@ class PayloadServer:
 
 def test_download_cancel_keeps_part_then_retry_resumes(api):
     c, ws, _ = api
-    payload = bytes(range(256)) * 8192  # 2MB
+    payload = bytes(range(256)) * 32768  # 8MB：多连接提速后也要留取消窗口
     server = PayloadServer(payload)
     events, stop = subscribe(c)
     try:
@@ -175,7 +181,9 @@ def test_download_cancel_keeps_part_then_retry_resumes(api):
         job = c.wait_job(job_id)
         assert job["status"] == "cancelled", job
         assert job["cancel_requested"] is True
-        assert part.exists() and 0 < part.stat().st_size < len(payload)  # .part 保留
+        # .part 保留；多连接分段写时 .part 是全长稀疏文件（#169），
+        # 进度看控制文件位图，不能再拿文件长度当已下字节数
+        assert part.exists() and 0 < part.stat().st_size <= len(payload)
         assert not (ws / "downloads" / "pack.zip").exists()
         assert job["result"]["part"] == "downloads/pack.zip.part"
         tasks = c.get("/api/downloads")[1]["tasks"]
