@@ -8,8 +8,8 @@ import {
   type Page, type TaskFilter,
 } from "./model";
 
-export function Panel({ title, onClose, children, center = false }: {
-  title: string; onClose: () => void; children: ReactNode; center?: boolean;
+export function Panel({ title, onClose, children, center = false, wide = false }: {
+  title: string; onClose: () => void; children: ReactNode; center?: boolean; wide?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const id = useId();
@@ -23,7 +23,7 @@ export function Panel({ title, onClose, children, center = false }: {
       if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
     };
   }, []);
-  return <dialog ref={ref} className={`gga-panel ${center ? "center-panel" : "drawer"}`} aria-labelledby={id}
+  return <dialog ref={ref} className={`gga-panel ${center ? "center-panel" : "drawer"}${wide ? " wide-panel" : ""}`} aria-labelledby={id}
     onCancel={e => { e.preventDefault(); onClose(); }}
     onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
     <div className="panel-content">

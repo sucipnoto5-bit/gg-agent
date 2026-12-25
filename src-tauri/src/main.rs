@@ -157,8 +157,16 @@ fn sidecar_command() -> Command {
         // stdin 必须是管道且写端要一直握在 Child 里（存在 SidecarState，
         // 退出收子进程时才放）：提前 drop 写端等于立刻给侧车发 EOF。
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit());
+        .stdout(Stdio::piped());
+    // 侧车 stderr 落临时日志，不再随 windows_subsystem=windows 一起被丢弃；
+    // 启动失败时用户和排查都能看到真实原因（而不是白屏）。
+    if let Ok(log) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(std::env::temp_dir().join("gg-agent-sidecar.log"))
+    {
+        cmd.stderr(Stdio::from(log));
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

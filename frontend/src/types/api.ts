@@ -838,6 +838,171 @@ type ShareInput = {
 };
 
 /** 键与客户端方法同名。GET 取路径/查询参数，POST 取 JSON 对象；void 表示无需参数。 */
+
+// ---- 多网盘统一登录 / 校验 / 下载源 / 转存（/api/pan/*） --------------------
+
+export interface PanLoginField {
+  name: string;
+  label: string;
+  type: string; // text | password | textarea
+  required: boolean;
+  placeholder?: string;
+  help?: string;
+}
+
+export interface PanLoginMode {
+  kind: "qr" | "token" | "form" | "telegram";
+  label: string;
+  hint?: string;
+  placeholder?: string;
+  help?: string;
+  driver?: string;
+  oauth_url?: string;
+  oauth_label?: string;
+  fields?: PanLoginField[];
+}
+
+export interface PanCapabilities {
+  login: boolean;
+  check: boolean;
+  download: boolean;
+  transfer: boolean;
+}
+
+export interface PanProviderInfo {
+  id: string;
+  name: string;
+  channel: "engine" | "openlist" | "telegram";
+  login: string;
+  driver: string;
+  ready: boolean;
+  note: string;
+  login_modes: PanLoginMode[];
+  capabilities: PanCapabilities;
+  transfer_hint: string;
+  webLogin?: {
+    label: string;
+    hint: string;
+    needsClient?: boolean;
+    needsSecret?: boolean;
+    clientHelp?: string;
+  } | null;
+}
+
+export interface PanWebLoginStartResult {
+  session: string;
+  provider: string;
+  url: string;
+  label: string;
+  state: string;
+  redirectUri?: string;
+}
+
+export interface PanWebLoginPollResult {
+  session: string;
+  provider: string;
+  state: string;
+  message?: string;
+  account?: Record<string, unknown>;
+}
+
+export interface PanAccountView {
+  provider: string;
+  name: string;
+  channel: string;
+  ready: boolean;
+  loginType: string;
+  loggedIn: boolean;
+  expired: boolean;
+  checked: boolean;
+  nickname: string;
+  vip?: string;
+  isVip?: boolean;
+  note: string;
+  tg?: Record<string, unknown>;
+  capabilities: PanCapabilities;
+}
+
+export interface PanQrStartResult {
+  id: string;
+  image?: string;
+  hint?: string;
+  link?: string;
+  link2?: string;
+}
+
+export interface PanQrPollResult {
+  state: string;
+  message?: string;
+  account?: { nickname?: string; provider?: string } | Record<string, unknown> | null;
+}
+
+export interface PanEntry {
+  id: string;
+  name: string;
+  isDir: boolean;
+  size: number;
+  path: string;
+  relPath?: string;
+}
+
+export interface PanShareOpenResult {
+  sessionKey: string;
+  route: string;
+  provider: string;
+  providerName: string;
+  title: string;
+  entries: PanEntry[];
+  needPassword?: boolean;
+  wrongPassword?: boolean;
+  passwordLabel?: string;
+  needLogin?: boolean;
+  canDownload: boolean;
+  canTransfer: boolean;
+  downloadNote?: string;
+  transferNote?: string;
+}
+
+export interface PanSaveResult {
+  route: string;
+  provider: string;
+  dir: string;
+  count: number;
+  saved: Array<{ name: string; path?: string }>;
+  errors: string[];
+  message: string;
+}
+
+export interface PanDownloadResult {
+  route: string;
+  state?: string;
+  detail?: string;
+  engineTasks?: Array<Record<string, unknown>>;
+  job?: Job;
+}
+
+export interface EngineTaskView {
+  id: string;
+  provider?: string;
+  name?: string;
+  size?: number;
+  downloaded?: number;
+  status?: string;
+  error?: string;
+  code?: string;
+}
+
+export interface PanDriveListResult {
+  provider: string;
+  path: string;
+  entries: PanEntry[];
+}
+
+export interface PanTgOpenResult {
+  opened: { sessionId?: string; title?: string; counts?: Record<string, number> };
+  scan: { items?: Array<{ id: string | number; name?: string; title?: string; size?: number }>; total?: number };
+}
+
 export interface ApiEndpoints {
   health: Endpoint<void, { ok: true; version: string }>;
   version: Endpoint<void, { version: string }>;
@@ -886,6 +1051,28 @@ export interface ApiEndpoints {
   // 扫码进度只能问 qrPoll（state 分支）；qrStatus 是验证码挂起列表，
   // 二维码 id 不在里面，拿它当进度第一次轮询就误报登录已了结。
   qrPoll: Endpoint<{ provider: string; qr_id: string }, { state: string; account?: string; hint?: string }>;
+  panProviders: Endpoint<void, { providers: PanProviderInfo[] }>;
+  panAccounts: Endpoint<void, { accounts: PanAccountView[] }>;
+  panQrStart: Endpoint<{ provider: string }, PanQrStartResult>;
+  panQrPoll: Endpoint<{ provider: string; qr_id: string }, PanQrPollResult>;
+  panLoginToken: Endpoint<{ provider: string; token: string }, { ok: boolean; account: Record<string, unknown> }>;
+  panWebLoginStart: Endpoint<
+    { provider: string; clientId?: string; clientSecret?: string },
+    PanWebLoginStartResult
+  >;
+  panWebLoginPoll: Endpoint<{ session: string }, PanWebLoginPollResult>;
+  panWebLoginCancel: Endpoint<{ session: string }, { ok: boolean }>;
+  panLoginForm: Endpoint<{ provider: string; fields: Record<string, string> }, { ok: boolean; account: Record<string, unknown> }>;
+  panLogout: Endpoint<{ provider: string }, { ok: boolean }>;
+  panOpenExternal: Endpoint<{ url: string }, { ok: boolean }>;
+  panShareOpen: Endpoint<{ text: string; pwd?: string }, PanShareOpenResult>;
+  panShareListDir: Endpoint<{ sessionKey: string; dirId: string; name?: string }, { entries: PanEntry[] }>;
+  panShareDownload: Endpoint<{ sessionKey: string; entries: PanEntry[]; expected_sha256?: string }, PanDownloadResult>;
+  panShareSave: Endpoint<{ sessionKey: string; entries: PanEntry[]; targetDir?: string }, PanSaveResult>;
+  panEngineTasks: Endpoint<void, { tasks: EngineTaskView[]; available: boolean }>;
+  panDriveList: Endpoint<{ provider: string; path?: string; refresh?: boolean }, PanDriveListResult>;
+  panDriveDownload: Endpoint<{ provider: string; entries: PanEntry[] }, PanDownloadResult>;
+  panTg: Endpoint<{ action: string; [key: string]: unknown }, Record<string, unknown>>;
   cleanupPlan: Endpoint<{ paths?: string[] }, CleanupPlan>;
   cleanupConfirm: Endpoint<ConfirmRequest, PlanConfirmation>;
   cleanupExecute: Endpoint<PlanConfirmation, CleanupResult>;

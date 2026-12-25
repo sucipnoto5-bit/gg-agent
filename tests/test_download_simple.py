@@ -35,12 +35,17 @@ def test_pan_providers_cover_common_drives():
 
 
 def test_pan_providers_status_honest():
-    rows = {p["id"]: p for p in pan_providers(False)}
-    assert rows["mega"]["ready"] is True
-    assert rows["aliyun"]["ready"] is False and "官方 MCP" in rows["aliyun"]["note"]
-    assert rows["pikpak"]["ready"] is False
-    assert rows["xunlei"]["login"] == "web" and rows["xunlei"]["ready"] is False
-    assert "独立登录" in rows["xunlei"]["note"]
+    rows = {p["id"]: p for p in pan_providers(False, openlist_configured=False)}
+    assert rows["mega"]["ready"] is False  # Mega 下载同样走 pan-engine
+    assert rows["mega"]["login"] == "none" and rows["mega"]["capabilities"]["download"] is True
+    assert rows["aliyun"]["ready"] is False and rows["aliyun"]["login_modes"]
+    assert rows["pikpak"]["ready"] is False and rows["pikpak"]["channel"] == "engine"
+    assert rows["xunlei"]["channel"] == "openlist" and rows["xunlei"]["ready"] is False
+    # 全量打通：不再有任何 pending 占位
+    assert all(p["login"] != "pending" for p in PAN_PROVIDERS)
+    ready_rows = {p["id"]: p for p in pan_providers(True, openlist_configured=True)}
+    for pid in ("baidu", "quark", "pan123", "pikpak", "aliyun", "uc", "115", "xunlei"):
+        assert ready_rows[pid]["ready"] is True, pid
 
 
 def test_detect_magnet_and_pan(tmp_path):
@@ -61,7 +66,7 @@ def test_qr_rejects_non_qr_provider(tmp_path):
 
 
 def test_telegram_provider_and_detect(tmp_path):
-    rows = {p["id"]: p for p in pan_providers(False)}
+    rows = {p["id"]: p for p in pan_providers(True)}
     assert rows["telegram"]["ready"] is True and "公开频道" in rows["telegram"]["note"]
     app = _app(tmp_path)
     found = app.detect_links("看这个 https://t.me/somegamechan/123 好东西")

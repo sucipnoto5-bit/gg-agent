@@ -2,6 +2,7 @@
 // token、错误形态、SSE 解析都收在这里，页面只管显示诚实的状态。
 
 import type {
+  PanEntry,
   ApiEndpoints, ApiErrorBody, ApiRequest, ApiResponse, JobsQuery, SidecarEvent, SidecarInfo, Zone,
 } from "./types/api";
 
@@ -155,6 +156,52 @@ export const api = {
   qrStatus: () => request<ApiResponse<"qrStatus">>("GET", "/api/downloads/qr/status"),
   qrPoll: (provider: string, qrId: string) =>
     request<ApiResponse<"qrPoll">>("GET", `/api/downloads/qr/poll?provider=${encodeURIComponent(provider)}&qr_id=${encodeURIComponent(qrId)}`),
+  panProviders: () => request<ApiResponse<"panProviders">>("GET", "/api/pan/providers"),
+  panAccounts: (refresh = false) =>
+    request<ApiResponse<"panAccounts">>("GET", `/api/pan/accounts${refresh ? "?refresh=1" : ""}`),
+  panQrStart: (provider: string) => post<"panQrStart">("/api/pan/qr/start", { provider }),
+  panQrPoll: (provider: string, qrId: string) =>
+    request<ApiResponse<"panQrPoll">>(
+      "GET",
+      `/api/pan/qr/poll?provider=${encodeURIComponent(provider)}&qr_id=${encodeURIComponent(qrId)}`),
+  panLoginToken: (provider: string, token: string) =>
+    post<"panLoginToken">("/api/pan/login/token", { provider, token }),
+  panWebLoginStart: (provider: string, clientId?: string, clientSecret?: string) =>
+    post<"panWebLoginStart">("/api/pan/web-login/start", {
+      provider,
+      ...(clientId ? { clientId } : {}),
+      ...(clientSecret ? { clientSecret } : {}),
+    }),
+  panWebLoginPoll: (session: string) =>
+    request<ApiResponse<"panWebLoginPoll">>(
+      "GET",
+      `/api/pan/web-login/poll?session=${encodeURIComponent(session)}`),
+  panWebLoginCancel: (session: string) =>
+    post<"panWebLoginCancel">("/api/pan/web-login/cancel", { session }),
+  panLoginForm: (provider: string, fields: Record<string, string>) =>
+    post<"panLoginForm">("/api/pan/login/form", { provider, fields }),
+  panLogout: (provider: string) => post<"panLogout">("/api/pan/logout", { provider }),
+  panOpenExternal: (url: string) => post<"panOpenExternal">("/api/pan/open-external", { url }),
+  panShareOpen: (text: string, pwd?: string) =>
+    post<"panShareOpen">("/api/pan/share/open", pwd ? { text, pwd } : { text }),
+  panShareListDir: (sessionKey: string, dirId: string, name?: string) =>
+    post<"panShareListDir">("/api/pan/share/list_dir", { sessionKey, dirId, name: name ?? "" }),
+  panShareDownload: (sessionKey: string, entries: PanEntry[], expected_sha256?: string) =>
+    post<"panShareDownload">("/api/pan/share/download", {
+      sessionKey, entries, ...(expected_sha256 ? { expected_sha256 } : {}),
+    }),
+  panShareSave: (sessionKey: string, entries: PanEntry[], targetDir?: string) =>
+    post<"panShareSave">("/api/pan/share/save", {
+      sessionKey, entries, ...(targetDir ? { targetDir } : {}),
+    }),
+  panEngineTasks: () => request<ApiResponse<"panEngineTasks">>("GET", "/api/pan/engine/tasks"),
+  panDriveList: (provider: string, path = "", refresh = false) =>
+    request<ApiResponse<"panDriveList">>(
+      "GET",
+      `/api/pan/drive/list?provider=${encodeURIComponent(provider)}&path=${encodeURIComponent(path)}&refresh=${refresh ? "1" : "0"}`),
+  panDriveDownload: (provider: string, entries: PanEntry[]) =>
+    post<"panDriveDownload">("/api/pan/drive/download", { provider, entries }),
+  panTg: (body: { action: string; [key: string]: unknown }) => post<"panTg">("/api/pan/tg", body),
   cleanupPlan: (paths?: string[]) => post<"cleanupPlan">("/api/cleanup/plan", { paths }),
   cleanupConfirm: (plan_id: string) =>
     post<"cleanupConfirm">("/api/cleanup/confirm", { plan_id, confirmed: true }),
