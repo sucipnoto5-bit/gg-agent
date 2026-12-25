@@ -1,0 +1,273 @@
+"""#39 判定层：多碟/BIN·CUE/MDF·MDS/.rev 版本门。
+
+样本是真造的：pycdlib 生成 ISO9660/Joliet 镜像，再按 MODE1/2352
+包扇区成 BIN/MDF，剥回来必须与原 ISO 逐字节一致，且 pycdlib 能
+重新打开读出文件。unrar 版本门用假 unrar 脚本（banner + 调用日志），
+断言硬门时子进程参数不含 .rev 路径、没跑 x/t。
+"""
+
+import io
+import os
+import stat
+import struct
+
+import pytest
+
+from gg_agent.m2_extractor.detect import probe
+from gg_agent.m2_extractor.disc import (
+    ToolVersion,
+    disc_siblings,
+    find_rev_files,
+    group_discs,
+    judge_bin_cue,
+    judge_mdf_mds,
+    judge_rev,
+    parse_disc_name,
+    parse_unrar_banner,
+    plan_disc_merge,
+    strip_sectors,
+)
+from gg_agent.m2_extractor.scheduler import Scheduler, UnrarBackend
+
+
+def make_iso(tmp_path):
+    pycdlib = pytest.importorskip("pycdlib")
+    iso = pycdlib.PyCdlib()
+    iso.new(interchange_level=3, joliet=3, vol_ident="DISC1")
+    text = ("スクリプト" * 200).encode()
+    iso.add_fp(io.BytesIO(text), len(text), "/SCRIPT.TXT;1", joliet_path="/台本.txt")
+    path = tmp_path / "game.iso"
+    iso.write(str(path))
+    iso.close()
+    return path, text
+
+
+def wrap_mode1_2352(iso_bytes: bytes) -> bytes:
+    out = bytearray()
+    for i in range(0, len(iso_bytes), 2048):
+        sector = bytearray(2352)
+        sector[16 : 16 + 2048] = iso_bytes[i : i + 2048].ljust(2048, b"\x00")
+        out += sector
+    return bytes(out)
+
+
+# -- 多碟 -------------------------------------------------------------------
+
+
+def test_parse_disc_names():
+    assert parse_disc_name("Game Disc1.iso")[:2] == ("game", 1)
+    assert parse_disc_name("Game_Disc_2.iso")[:2] == ("game", 2)
+    assert parse_disc_name("[CD3] Game.iso")[:2] == ("game", 3)
+    assert parse_disc_name("游戏 第2碟.iso")[:2] == ("游戏", 2)
+    assert parse_disc_name("游戏 第二碟.iso")[:2] == ("游戏", 2)
+    assert parse_disc_name("Game Disc 1 of 3.iso") == ("game", 1, 3)
+    assert parse_disc_name("CD Projekt game.iso") is None
+    assert parse_disc_name("game.iso") is None
+
+
+def test_group_discs_missing_and_duplicates(tmp_path):
+    names = ["Game Disc1.iso", "Game Disc3.iso", "Game Disc3.bin", "Other CD1.iso"]
+    paths = []
+    for n in names:
+        p = tmp_path / n
+        p.write_bytes(b"x")
+        paths.append(p)
+    sets = {s.base: s for s in group_discs(paths)}
+    assert sets["game"].present == [1, 3]
+    assert sets["game"].missing == [2]
+    assert sets["game"].duplicates == [3]
+    assert not sets["game"].complete
+    sib = disc_siblings(tmp_path / "Game Disc1.iso")
+    assert sib is not None and sib.missing == [2]
+
+
+def test_plan_disc_merge_conflicts(tmp_path):
+    for disc, files in ((1, ["game.exe", "data/a.dat"]), (2, ["game.exe", "data/b.dat"])):
+        root = tmp_path / f"disc{disc}"
+        for rel in files:
+            f = root / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(b"x")
+    plan = plan_disc_merge([tmp_path / "disc1", tmp_path / "disc2"])
+    assert plan["conflicts"] == {"game.exe": [1, 2]}
+    assert not plan["safe_to_overlay"]
+
+
+def test_inspect_reports_disc_set(tmp_path):
+    (tmp_path / "Game Disc1.iso").write_bytes(b"\x00" * 40000)
+    (tmp_path / "Game Disc3.iso").write_bytes(b"\x00" * 40000)
+    plan = Scheduler(backends=[]).inspect(tmp_path / "Game Disc1.iso")
+    assert plan["disc_set"]["missing"] == [2]
+
+
+# -- BIN/CUE ----------------------------------------------------------------
+
+
+def test_bin_cue_strip_roundtrip(tmp_path):
+    iso_path, text = make_iso(tmp_path)
+    bin_path = tmp_path / "game.bin"
+    bin_path.write_bytes(wrap_mode1_2352(iso_path.read_bytes()))
+    cue = tmp_path / "game.cue"
+    cue.write_text('FILE "game.bin" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n')
+    assert probe(bin_path).format == "bin"
+    j = judge_bin_cue(cue)
+    assert j.extractable, j.problems
+    out = strip_sectors(j, tmp_path / "back.iso")
+    assert out.read_bytes() == iso_path.read_bytes()
+    pycdlib = pytest.importorskip("pycdlib")
+    iso = pycdlib.PyCdlib()
+    iso.open(str(out))
+    buf = io.BytesIO()
+    iso.get_file_from_iso_fp(buf, joliet_path="/台本.txt")
+    iso.close()
+    assert buf.getvalue() == text
+
+
+def test_bin_cue_problems_named(tmp_path):
+    cue = tmp_path / "game.cue"
+    cue.write_text('FILE "nope.bin" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n')
+    j = judge_bin_cue(cue)
+    assert not j.extractable and "不在" in j.problems[0]
+
+    (tmp_path / "game.bin").write_bytes(b"\x00" * 1000)  # 不是扇区整数倍
+    cue.write_text('FILE "game.bin" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n')
+    j = judge_bin_cue(cue)
+    assert not j.extractable and "整数倍" in j.problems[0]
+
+    # 多音轨：判定可剥数据轨，音轨明说不提取
+    iso_path, _ = make_iso(tmp_path)
+    (tmp_path / "game.bin").write_bytes(wrap_mode1_2352(iso_path.read_bytes()))
+    cue.write_text(
+        'FILE "game.bin" BINARY\n'
+        "  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n"
+        "  TRACK 02 AUDIO\n    INDEX 01 10:00:00\n"
+    )
+    j = judge_bin_cue(cue)
+    assert j.extractable and any("音轨" in w for w in j.warnings)
+
+
+def test_scheduler_bin_degraded_carries_judgment(tmp_path):
+    iso_path, _ = make_iso(tmp_path)
+    bin_path = tmp_path / "game.bin"
+    bin_path.write_bytes(wrap_mode1_2352(iso_path.read_bytes()))
+    (tmp_path / "game.cue").write_text(
+        'FILE "game.bin" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n'
+    )
+    r = Scheduler(backends=[]).extract(bin_path, tmp_path / "out")
+    assert "判定可剥扇区转 ISO" in r.degraded
+
+
+# -- MDF/MDS ----------------------------------------------------------------
+
+
+def make_mds(mdf_sectors: int, mode=0xAA, sector_field=2352, sub=0) -> bytes:
+    raw = bytearray(0x58 + 0x18 + 4 * 0x50 + 8)
+    raw[:16] = b"MEDIA DESCRIPTOR"
+    raw[0x10:0x12] = bytes([1, 5])
+    struct.pack_into("<H", raw, 0x14, 1)  # sessions
+    struct.pack_into("<I", raw, 0x50, 0x58)  # session offset
+    s = 0x58
+    struct.pack_into("<i", raw, s, -150)
+    raw[s + 0x0A] = 4  # data blocks (3 lead-in + 1 track)
+    raw[s + 0x0B] = 3
+    struct.pack_into("<HH", raw, s + 0x0C, 1, 1)
+    struct.pack_into("<I", raw, s + 0x14, 0x70)  # tracks offset
+    for i, point in enumerate((0xA0, 0xA1, 0xA2)):
+        raw[0x70 + i * 0x50 + 4] = point
+    t = 0x70 + 3 * 0x50
+    raw[t] = mode
+    raw[t + 1] = sub
+    raw[t + 4] = 1  # track 1
+    index_off = 0x70 + 4 * 0x50
+    struct.pack_into("<I", raw, t + 0x0C, index_off)
+    struct.pack_into("<H", raw, t + 0x10, sector_field)
+    struct.pack_into("<Q", raw, t + 0x28, 0)  # start offset in MDF
+    struct.pack_into("<II", raw, index_off, 0, mdf_sectors)
+    return bytes(raw)
+
+
+def test_mdf_mds_strip_roundtrip(tmp_path):
+    iso_path, _ = make_iso(tmp_path)
+    mdf_bytes = wrap_mode1_2352(iso_path.read_bytes())
+    (tmp_path / "game.mdf").write_bytes(mdf_bytes)
+    mds = tmp_path / "game.mds"
+    mds.write_bytes(make_mds(len(mdf_bytes) // 2352))
+    assert probe(mds).format == "mds"
+    j = judge_mdf_mds(mds)
+    assert j.extractable, j.problems
+    assert j.sector_size == 2352 and j.data_offset == 16
+    out = strip_sectors(j, tmp_path / "back.iso")
+    assert out.read_bytes() == iso_path.read_bytes()
+
+
+def test_mdf_mds_with_subchannel_and_missing_mdf(tmp_path):
+    iso_path, _ = make_iso(tmp_path)
+    raw = wrap_mode1_2352(iso_path.read_bytes())
+    with_sub = bytearray()
+    for i in range(0, len(raw), 2352):
+        with_sub += raw[i : i + 2352] + b"\x00" * 96
+    (tmp_path / "game.mdf").write_bytes(bytes(with_sub))
+    mds = tmp_path / "game.mds"
+    mds.write_bytes(make_mds(len(raw) // 2352, sector_field=2448, sub=8))
+    j = judge_mdf_mds(mds)
+    assert j.extractable and j.sector_size == 2448
+    assert strip_sectors(j, tmp_path / "back.iso").read_bytes() == iso_path.read_bytes()
+
+    (tmp_path / "game.mdf").rename(tmp_path / "game.mdf.bak")
+    j = judge_mdf_mds(mds)
+    assert not j.extractable and "MDF" in j.problems[0]
+
+
+# -- .rev 版本门 --------------------------------------------------------------
+
+
+def test_parse_unrar_banner():
+    assert parse_unrar_banner("UNRAR 7.30 freeware") == ToolVersion(7, 30)
+    assert parse_unrar_banner("RAR 7.23   Copyright") == ToolVersion(7, 23)
+    beta = parse_unrar_banner("UNRAR 7.30 beta 2 freeware")
+    assert beta is not None and beta < (7, 30) and not beta < (7, 23)
+    assert parse_unrar_banner("unrar-nonfree 1:7.2.7-1") is None  # Debian 包号不算
+    assert parse_unrar_banner("") is None
+
+
+def test_judge_rev_table():
+    v730, v722 = ToolVersion(7, 30), ToolVersion(7, 22)
+    assert judge_rev(missing=0, rev_count=2, version=v730).verdict == "no_missing"
+    assert judge_rev(missing=1, rev_count=0, version=v730).verdict == "no_rev"
+    blocked = judge_rev(missing=1, rev_count=2, version=v722)
+    assert blocked.verdict == "rev_version_blocked" and not blocked.may_run_unrar
+    assert not judge_rev(missing=1, rev_count=2, version=None).may_run_unrar
+    assert judge_rev(missing=3, rev_count=2, version=v730).verdict == "rev_not_enough"
+    enough = judge_rev(missing=2, rev_count=2, version=v730)
+    assert enough.verdict == "rev_enough_needs_rar" and enough.may_run_unrar
+    assert enough.soft_warn is None
+    # 软门：7.23 过硬门但低于 7.30，warn 不拒绝
+    soft = judge_rev(missing=1, rev_count=1, version=ToolVersion(7, 23))
+    assert soft.may_run_unrar and soft.soft_warn and "7.30" in soft.soft_warn
+    limit = judge_rev(missing=2000, rev_count=2000, total_volumes=5000, version=v730)
+    assert limit.verdict == "rev_volume_limit"
+
+
+def fake_unrar(tmp_path, banner: str):
+    log = tmp_path / "unrar-calls.log"
+    script = tmp_path / "unrar"
+    script.write_text(f'#!/bin/sh\necho "$@" >> "{log}"\necho "{banner}"\nexit 0\n')
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    return str(script), log
+
+
+def test_missing_volumes_rev_hard_gate_never_touches_rev(tmp_path):
+    exe, log = fake_unrar(tmp_path, "UNRAR 7.22 freeware")
+    (tmp_path / "game.part1.rar").write_bytes(b"Rar!\x1a\x07\x01\x00" + b"\x00" * 100)
+    (tmp_path / "game.part3.rar").write_bytes(b"\x00" * 100)
+    (tmp_path / "game.part1.rev").write_bytes(b"\x00" * 100)
+    assert len(find_rev_files(tmp_path / "game.part1.rar")) == 1
+    sched = Scheduler(backends=[UnrarBackend(exe=exe)])
+    plan = sched.inspect(tmp_path / "game.part1.rar")
+    rev = plan["diagnosis"]["rev"]
+    assert rev["verdict"] == "rev_version_blocked" and rev["may_run_unrar"] is False
+    assert "CVE-2026-14191" in plan["degraded"]
+    calls = log.read_text() if log.exists() else ""
+    assert ".rev" not in calls  # 只许问 banner，不许拿 .rev 去跑
+    assert not any(c.split()[:1] in (["x"], ["t"], ["lt"]) for c in calls.splitlines() if c)
+    assert os.path.basename(exe) == "unrar"
