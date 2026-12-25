@@ -440,3 +440,76 @@ export function unityXunityLine(plan: UnityXunityPlan): string {
   }
   return head;
 }
+
+// ACP 流事件累积（#141 补全）：思考、工具调用、上下文用量都从
+// session/update 里收出来；认不出的更新原样忽略，不打断文本流。
+export type AgentToolTrace = { id: string; title: string; status: string };
+export type AgentStreamState = {
+  text: string;
+  thought: string;
+  tools: AgentToolTrace[];
+  usage: { used: number; size: number } | null;
+};
+
+export function emptyAgentStream(): AgentStreamState {
+  return { text: "", thought: "", tools: [], usage: null };
+}
+
+export function applyAgentUpdate(state: AgentStreamState, update: Record<string, unknown>): AgentStreamState {
+  switch (update.sessionUpdate) {
+    case "agent_message_chunk": {
+      const text = (update.content as { text?: string } | undefined)?.text;
+      return text ? { ...state, text: state.text + text } : state;
+    }
+    case "agent_thought_chunk": {
+      const text = (update.content as { text?: string } | undefined)?.text;
+      return text ? { ...state, thought: state.thought + text } : state;
+    }
+    case "tool_call": {
+      if (typeof update.toolCallId !== "string") return state;
+      const trace: AgentToolTrace = {
+        id: update.toolCallId,
+        title: typeof update.title === "string" ? update.title : "",
+        status: typeof update.status === "string" && update.status ? update.status : "pending",
+      };
+      return { ...state, tools: [...state.tools.filter(t => t.id !== trace.id), trace] };
+    }
+    case "tool_call_update": {
+      if (typeof update.toolCallId !== "string") return state;
+      return {
+        ...state,
+        tools: state.tools.map(t => t.id === update.toolCallId
+          ? { ...t, status: typeof update.status === "string" && update.status ? update.status : t.status }
+          : t),
+      };
+    }
+    case "usage_update": {
+      if (typeof update.used !== "number" || typeof update.size !== "number") return state;
+      return { ...state, usage: { used: update.used, size: update.size } };
+    }
+    default:
+      return state;
+  }
+}
+
+// `mcp__gg-agent__library_games` → `gg-agent · library_games`；别的原样。
+export function agentToolName(title: string): string {
+  if (!title.startsWith("mcp__")) return title || "工具";
+  const rest = title.slice(5);
+  const idx = rest.indexOf("__");
+  return idx > 0 ? `${rest.slice(0, idx)} · ${rest.slice(idx + 2)}` : rest;
+}
+
+export function agentToolStatusLabel(status: string): string {
+  return ({
+    pending: "等待中", in_progress: "进行中", completed: "已完成", failed: "失败",
+  } as Record<string, string>)[status] ?? (status || "未知");
+}
+
+export function agentUsageLine(usage: { used: number; size: number } | null | undefined): string {
+  if (!usage || !usage.size) return "";
+  const size = usage.size >= 1_000_000 ? `${(usage.size / 1_000_000).toFixed(1)}M`
+    : usage.size >= 1000 ? `${(usage.size / 1000).toFixed(0)}K` : String(usage.size);
+  const used = usage.used >= 1000 ? `${(usage.used / 1000).toFixed(1)}K` : String(usage.used);
+  return `上下文用量 ${used} / ${size}`;
+}

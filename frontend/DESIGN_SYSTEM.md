@@ -13,7 +13,7 @@ GG-Agent（GGA）是本地优先的 GalGame 工作台。Agent 负责接收目标
 | < 760px | 侧栏改为 62px 底部导航，顶栏 56px，底部状态栏隐藏；舞台单列，抽屉全屏。 |
 | < 460px | 搜索框只留图标。最小视口 360px，不产生页面横向滚动。 |
 
-窗口高度不足 600px，或开启「紧凑侧栏」时，导航项只留图标。断点定义在 `src/shell/shell.css`。独立助手窗口按自己的可视区域排版，不假定侧栏、底栏存在。
+窗口高度不足 600px，或开启「紧凑侧栏」时，导航项只留图标。断点定义在 `src/shell/shell.css`。
 
 ## 信息架构与接口边界
 
@@ -27,13 +27,13 @@ GG-Agent（GGA）是本地优先的 GalGame 工作台。Agent 负责接收目标
 | M3 翻译工坊 | `parseShare` 解析现成汉化文案，`engine` 检测引擎并预览实时翻译配置，`lunaWsStatus`/`lunaWsProbe`/`lunaWsStart`/`lunaWsStop` Luna 原文消费端探测与受控启停（HOOK 判定如实显示），`translateInfo`/`translateSave`/`translateTest` 后端配置、key 只写不读、逐个测试，`translateText` 手动翻译带降级链与缓存标记，`clipboardStatus`/`clipboardStart`/`clipboardStop` 剪贴板监听（云后端开启前先确认会把内容发出去） | 在线搜索当前返回 501；完整翻译写回、术语审校未接入；OCR 未实现（界面明说待选型） |
 | M4 存档 | `games` 的 `save_path` 仅是识别到的位置；没有路径不等于没有存档 | 存档列表、修改模板、备份、写入、SHA256 校验及失败回滚均无侧车端点 |
 
-**Agent 与后台任务。** Ctrl/Cmd+K 可查找本地游戏、跳转页面或把指令交给 Agent。主窗口和独立窗口使用同一套输入、候选、计划和结果组件。`open_assistant` 打开或聚焦第二个原生窗口，浏览器开发模式用 `#assistant` 弹窗。两个窗口各自订阅侧车任务和事件；对话只保留在当前窗口内存，最多 30 轮。Agent 输入框下方显示内核状态：接入 ACP 内核时写「当前连接：内核名（ACP 内核）」，多个可用（codex / claude / gemini / dsh）给下拉切换；未接模型显示「本地指令 · 未接模型」，并在输入区上方逐内核列出安装命令与「装好后点新对话或刷新」的下一步，不编造模型可用。
+**Agent 与后台任务。** Ctrl/Cmd+K 可查找本地游戏、跳转页面或把指令交给 Agent。任务状态在页脚任务中心查看。对话只保留在当前窗口内存，最多 30 轮。Agent 输入框下方显示内核状态：接入 ACP 内核时写「当前连接：内核名（ACP 内核）」，多个可用（codex / claude / gemini / dsh）给下拉切换；未接模型显示「本地指令 · 未接模型」，并在输入区上方逐内核列出安装命令与「装好后点新对话或刷新」的下一步，不编造模型可用。内核的思考过程折叠为「思考过程」，工具调用逐条列名与状态（`mcp__gg-agent__x` 显示为 `gg-agent · x`），末尾给上下文用量；正文、思考、工具调用、用量都从同一路 ACP session/update 事件流累积，SSE 断了用轮询按序号补齐。
 
 **本地入库。** 只从下载区返回的候选匹配文件，同名时请用户选择。先通过 `extractPlan` 检查压缩包，列出来源、解压目录、游戏目录和体积。确认时再次比对文件大小、修改时间和预检摘要，发生变化则停下。`extractJob` 负责后台解压和部署。当前窗口保留对话时，收到带部署路径的完成回执才调用 `prelaunch`，每份回执只自动体检一次。新对话、关闭窗口不会取消已提交的侧车任务，但不能保证后续体检继续运行。分享文案只做识别，主窗口可转交获取页，不自动下载。
 
 **确认与预览。** 清理和卸载使用各自的 `Plan → Confirm → Execute`，确认绑定最后展示的计划。勾选范围改变须重新预览、重新确认，不可沿用旧确认。存档涉及卸载范围时只可返回处理。写入预览依次展示「备份 → 写入 → SHA256 校验 → 失败回滚」，未收到真实结果前不点亮任何完成标志；成功时回滚标为无需执行。凭据只能经本地受保护存储或运行时注入，掩码默认开启，按需短时查看或复制；日志、气泡、截图和事件明细不得原样输出凭据或完整分享文案。`TODO`：无端点能力放独立的强类型预览适配器，显式标注「演示」，生产默认不可操作；不得扩展 `src/types/api.ts` 冒充后端数据。
 
-**外观。** 支持内置二次元氛围图、本地自选壁纸、低饱和流光三种模式；亮度映射为 `1 - --bg-dim`，模糊半径由 `--bg-blur` 控制。选中封面后保留其取色，悬停或聚焦另一张只临时改变边缘光晕，离开恢复选中色。封面完整展示，必要时用同图柔焦衬底补齐比例。动态背景仅用低频、低对比的 transform/opacity 变化，目标 60fps；不得循环播放吸引注意的动画。隐私模式隐藏封面、壁纸、标题与路径，使用中性标识，窗口标题和通知同步处理。操作确认仍须清楚说明影响范围，无法辨认对象时要求先退出隐私模式再操作。
+**外观。** 支持内置二次元氛围图、本地自选壁纸、低饱和流光三种模式；亮度映射为 `1 - --bg-dim`，模糊半径由 `--bg-blur` 控制。选中封面后保留其取色，悬停或聚焦另一张只临时改变边缘光晕，离开恢复选中色。封面完整展示，必要时用同图柔焦衬底补齐比例。本地视频/动图背景由全局 ambient 媒体层播放（切页面不卸载、也不被静态 `--art` 海报层盖住）；导入时给尺寸建议：横版 1920×1080 或更高（16:9/16:10），动图 ≤1280×720（<32 MB），视频 1920×1080 / 30fps / 10–30 秒循环（<96 MB）。动态背景仅用低频、低对比的 transform/opacity 变化，目标 60fps；不得循环播放吸引注意的动画。隐私模式隐藏封面、壁纸、标题与路径，使用中性标识，窗口标题和通知同步处理。操作确认仍须清楚说明影响范围，无法辨认对象时要求先退出隐私模式再操作。
 
 ## 颜色、材质与字体
 
@@ -96,7 +96,7 @@ Tailwind config 的 `important: '[data-gga]'` 只给工具类加根作用域；�
 
 ![Agent 首页](../docs/ui/agent-home.jpg)
 
-[入库计划](../docs/ui/agent-plan.jpg) · [入库与体检回执](../docs/ui/agent-receipt.jpg) · [独立对话窗口](../docs/ui/window-chat.jpg) · [侧栏设置](../docs/ui/nav-settings.jpg) · [430px 窄屏](../docs/ui/agent-mobile.jpg) · [逐卷哈希校验](../docs/ui/volume-hash-check.jpg) · [任务历史、取消与重试](../docs/ui/task-history.jpg) · [隔离区](../docs/ui/quarantine.jpg) · [切换工作区](../docs/ui/workspace-switch.jpg) · [游戏资料编辑](../docs/ui/game-meta-edit.jpg) · [启动计划](../docs/ui/launch-plan.jpg) · [启动结果](../docs/ui/launch-result.jpg) · [VNDB 匹配](../docs/ui/vndb-match.jpg) · [补丁兼容检查](../docs/ui/patch-check.jpg) · [翻译原文来源](../docs/ui/translate-sources.jpg) · [翻译测试](../docs/ui/translate-test.jpg) · [后端配置](../docs/ui/translate-backends.jpg) · [OpenList 浏览下载](../docs/ui/openlist-browser.jpg) · [OpenList 未配置](../docs/ui/openlist-unconfigured.jpg) · [连接码说明](../docs/ui/connect-unauthorized.jpg) · [断线自助与自动重连](../docs/ui/connect-unreachable.jpg) · [Agent 内核状态与切换](../docs/ui/agent-kernel-status.jpg) · [未接模型引导](../docs/ui/agent-kernel-guide.jpg)
+[入库计划](../docs/ui/agent-plan.jpg) · [入库与体检回执](../docs/ui/agent-receipt.jpg) · [独立对话窗口](../docs/ui/window-chat.jpg) · [侧栏设置](../docs/ui/nav-settings.jpg) · [430px 窄屏](../docs/ui/agent-mobile.jpg) · [逐卷哈希校验](../docs/ui/volume-hash-check.jpg) · [任务历史、取消与重试](../docs/ui/task-history.jpg) · [隔离区](../docs/ui/quarantine.jpg) · [切换工作区](../docs/ui/workspace-switch.jpg) · [游戏资料编辑](../docs/ui/game-meta-edit.jpg) · [启动计划](../docs/ui/launch-plan.jpg) · [启动结果](../docs/ui/launch-result.jpg) · [VNDB 匹配](../docs/ui/vndb-match.jpg) · [补丁兼容检查](../docs/ui/patch-check.jpg) · [翻译原文来源](../docs/ui/translate-sources.jpg) · [翻译测试](../docs/ui/translate-test.jpg) · [后端配置](../docs/ui/translate-backends.jpg) · [OpenList 浏览下载](../docs/ui/openlist-browser.jpg) · [OpenList 未配置](../docs/ui/openlist-unconfigured.jpg) · [连接码说明](../docs/ui/connect-unauthorized.jpg) · [断线自助与自动重连](../docs/ui/connect-unreachable.jpg) · [Agent 内核状态与切换](../docs/ui/agent-kernel-status.jpg) · [未接模型引导](../docs/ui/agent-kernel-guide.jpg) · [思考与工具调用](../docs/ui/agent-thought-tools.jpg)
 
 ### 首版工作台
 
@@ -117,7 +117,6 @@ Tailwind config 的 `important: '[data-gga]'` 只给工具类加根作用域；�
 | `07-privacy-list.jpg` | 列表视图 + 隐私模式：封面、标题、工作区名都隐藏。 |
 | `08-tasks-drawer.jpg` | 任务抽屉：筛选、状态徽标、受控的任务详情。 |
 | `09-command-search.jpg` | Ctrl/Cmd+K：本地游戏与页面跳转。 |
-| `10-assistant.jpg` | 独立助手窗口的布局，500 × 730（浏览器联调）。 |
 | `11-narrow-430.jpg` | 430px 宽：底部导航、两列卡片。 |
 | `12-tauri-macos-window.jpg` | macOS 上 `cargo build --features custom-protocol` 出的调试包，侧车由应用拉起。 |
 | `13-prelaunch.jpg` | 详情抽屉里的启动前体检：只读结论，硬伤排在警告前，每条给「怎么办」。 |

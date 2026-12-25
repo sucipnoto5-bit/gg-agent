@@ -96,3 +96,24 @@ export function findWeFile<T extends { name: string; webkitRelativePath?: string
     ?? files.find(f => f.name.toLowerCase() === base)
     ?? null;
 }
+
+// 导入后的尺寸建议：桌面舞台基线 1920 宽；小图能用但会被放大发糊，
+// 竖版会被裁。只提示不阻拦，人话一句。
+export function wallSizeAdvice(kind: CustomKind, width: number, height: number): string {
+  if (!width || !height) return "";
+  const longSide = Math.max(width, height);
+  const parts: string[] = [];
+  if (kind === "video") {
+    parts.push(longSide >= 1920
+      ? "分辨率合适"
+      : longSide >= 1280 ? "分辨率偏低，铺满时会略糊" : "分辨率偏低，建议 1920×1080 或更高");
+    parts.push("建议 10–30 秒可循环短片、30fps");
+  } else {
+    parts.push(longSide >= 1920
+      ? "分辨率合适"
+      : longSide >= 1280 ? "分辨率偏低，铺满时略糊" : "分辨率偏低，建议 1920×1080 或更高");
+    if (kind === "animated") parts.push("动图建议 1280×720 左右，更省电更顺");
+  }
+  if (height > width) parts.push("竖版图会被裁切两侧");
+  return parts.join("；") + "。";
+}
