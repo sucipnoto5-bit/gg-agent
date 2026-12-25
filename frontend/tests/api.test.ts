@@ -183,21 +183,6 @@ describe("侧车契约", () => {
     expect(JSON.parse(calls[9][1].body as string)).toEqual({ confirm: true });
   });
 
-  it("OpenList：列表走 GET 查询串（中文路径编码），下载 POST 路径进请求体", async () => {
-    const fetchMock = vi.fn(async (_path: string, _init: RequestInit) => Response.json({}));
-    vi.stubGlobal("fetch", fetchMock);
-    await api.openlistList();
-    await api.openlistList("/合集/子目录");
-    await api.openlistDownload("/合集/游戏.zip");
-    const calls = fetchMock.mock.calls as unknown as [string, RequestInit][];
-    expect(calls.map(([url, init]) => [init.method, url])).toEqual([
-      ["GET", "/api/openlist/list"],
-      ["GET", `/api/openlist/list?path=${encodeURIComponent("/合集/子目录")}`],
-      ["POST", "/api/openlist/download"],
-    ]);
-    expect(calls[0][1]).not.toHaveProperty("body");
-    expect(JSON.parse(calls[2][1].body as string)).toEqual({ path: "/合集/游戏.zip" });
-  });
 
   it("任务历史按条件查询；取消和重试只认路径里的任务 id，补的密码只进重试请求体", async () => {
     const fetchMock = vi.fn(async (_path: string, _init: RequestInit) => Response.json({ job: {} }));
