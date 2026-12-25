@@ -47,8 +47,10 @@ import queue
 import re
 import secrets
 import shlex
+import shutil
 import signal
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -213,6 +215,17 @@ class ApiError(Exception):
         self.code = code
         self.message = message
         self.details = details or {}
+
+
+def _open_folder_command(path: Path, platform: str | None = None) -> list[str]:
+    """各平台打开文件夹的命令。Windows 用 explorer（退出码不可靠，
+    只启动不等待）；macOS open；Linux xdg-open。"""
+    plat = platform or sys.platform
+    if plat == "win32":
+        return ["explorer", str(path)]
+    if plat == "darwin":
+        return ["open", str(path)]
+    return ["xdg-open", str(path)]
 
 
 def _bad(code: str, message: str, details: dict | None = None) -> ApiError:
@@ -1863,6 +1876,67 @@ class SidecarApp:
 
     def storage(self) -> dict:
         return storage_report(self.ws.root)
+
+    def workspace_check(self, body: dict) -> dict:
+        """更改位置前的预检（issue #148）：目标在不在、那块盘还剩
+        多少、够不够装下当前工作区。只读，不切换、不创建、不移动
+        任何已有文件——切换本身走 open_workspace，口径在那里。"""
+        raw = body.get("path") if isinstance(body, dict) else None
+        if not isinstance(raw, str) or not raw.strip():
+            raise _bad("invalid_workspace_path", "请填写目标目录的绝对路径")
+        target = Path(raw.strip()).expanduser()
+        if not target.is_absolute():
+            raise _bad("invalid_workspace_path", f"必须是绝对路径，收到的是相对路径：{raw}")
+        probe = target
+        while not probe.exists() and probe.parent != probe:
+            probe = probe.parent
+        try:
+            usage = shutil.disk_usage(probe)
+            disk = {"total_bytes": usage.total, "free_bytes": usage.free}
+        except OSError:
+            disk = None
+        current_total = storage_report(self.ws.root)["total_bytes"]
+        return {
+            "path": str(target),
+            "exists": target.exists(),
+            "is_dir": target.is_dir(),
+            "is_current": target == self.ws.root,
+            "disk": disk,
+            "current_workspace_bytes": current_total,
+            "enough_for_current": bool(disk) and disk["free_bytes"] >= current_total,
+            "will_move_existing_files": False,
+            "warnings": path_warnings(target),
+            "detail": (
+                "切换只是打开另一个工作区目录，已有文件不会自动移动；"
+                "想把游戏搬过去要自己在文件管理器里挪，或继续用旧位置。"
+            ),
+        }
+
+    def open_location(self, body: dict) -> dict:
+        """在文件管理器里打开某个区（issue #148「打开所在位置」）。
+        只认白名单区名，不接受任意路径——侧车不做通用打开器。"""
+        zone = body.get("zone") if isinstance(body, dict) else None
+        targets = {
+            "workspace": self.ws.root,
+            **{name: self.ws.root / name for name in ZONES},
+            ".quarantine": self.ws.root / ".quarantine",
+        }
+        if zone not in targets:
+            raise _bad("unknown_zone", f"只能打开工作区或四区，收到：{zone}")
+        path = targets[zone]
+        path.mkdir(parents=True, exist_ok=True)
+        cmd = _open_folder_command(path)
+        try:
+            subprocess.Popen(
+                cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            )
+        except OSError as e:
+            raise ApiError(
+                500,
+                "open_location_failed",
+                f"打不开文件管理器：{e}。路径是 {path}，可以复制后手动打开",
+            ) from e
+        return {"zone": zone, "path": str(path), "opened": True}
 
     def junk(self) -> list[dict]:
         out = []
@@ -4038,6 +4112,11 @@ def make_server(
                     ),
                     ("GET", "/api/workspaces"): lambda: (200, app.workspaces()),
                     ("POST", "/api/workspaces/open"): lambda: (200, app.open_workspace(body)),
+                    ("POST", "/api/workspaces/check"): lambda: (200, app.workspace_check(body)),
+                    ("POST", "/api/library/open-location"): lambda: (
+                        200,
+                        app.open_location(body),
+                    ),
                     ("GET", "/api/files"): lambda: (
                         200,
                         {"files": app.files((query.get("zone") or ["downloads"])[0])},

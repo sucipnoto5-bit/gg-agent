@@ -39,6 +39,15 @@ from gg_agent.core.cancel import JobCancelled, check_cancel
 from gg_agent.core.safety import SafetyError, validate_archive_entries
 from gg_agent.m2_extractor import diagnose as diag
 from gg_agent.m2_extractor.detect import Detection, probe
+from gg_agent.m2_extractor.disc import (
+    disc_siblings,
+    find_rev_files,
+    judge_bin_cue,
+    judge_bin_without_cue,
+    judge_mdf_mds,
+    judge_rev,
+    parse_unrar_banner,
+)
 from gg_agent.m2_extractor.recover import reconcile, recover_zip
 from gg_agent.m2_extractor.volumes import check_volumes, open_archive_stream, plan_volume_repair
 from gg_agent.m2_extractor.winpaths import fix_name, guess_encoding, plan_names
@@ -416,6 +425,25 @@ class UnrarBackend:
     def available(self):
         return bool(self.exe)
 
+    def version(self):
+        """banner 首行自报版本（.rev 硬门/软门判定用，见 disc.py）。
+        取不到回 None，按未知处理——未知不许碰 .rev。"""
+        if not hasattr(self, "_version"):
+            self._version = None
+            if self.exe:
+                try:
+                    r = subprocess.run(
+                        [self.exe],
+                        capture_output=True,
+                        timeout=10,
+                        check=False,
+                        stdin=subprocess.DEVNULL,
+                    )
+                    self._version = parse_unrar_banner(_decode_console(r.stdout + r.stderr))
+                except Exception:
+                    self._version = None
+        return self._version
+
     def comment(self, archive) -> str | None:
         """包注释。资源站爱把密码写这儿。
 
@@ -681,16 +709,29 @@ class Py7zrBackend:
 _DEGRADED = {
     "xp3": "GARbro 无可调 CLI（spike-1 结论），xp3 待自研薄解析",
     "pe": "这是普通可执行文件，里面没有压缩包。如果它是游戏本体，直接部署它所在的目录",
-    "bin": (
-        "BIN/CUE 光盘镜像。7-Zip 读不了原始扇区，扇区剥离还没做"
-        "（评估见 docs/archive-formats.md），先挂载虚拟光驱或转成 ISO 再来"
-    ),
 }
 
 
-def _degraded_for(det: Detection) -> str | None:
+def _degraded_for(det: Detection, archive: Path | None = None) -> str | None:
     if det.format in _DEGRADED:
         return _DEGRADED[det.format]
+    if det.format in ("bin", "mds") and archive is not None:
+        # 判定层先行（#39）：能剥扇区也先把判定说清，剥成 ISO 走
+        # 现有后端的接线等 Windows 真机核对挂载/转 ISO 的体验再开。
+        if det.format == "mds":
+            j = judge_mdf_mds(archive)
+        else:
+            cue = archive.with_suffix(".cue")
+            j = judge_bin_cue(cue) if cue.is_file() else judge_bin_without_cue(archive)
+        if j.extractable:
+            warn = "；".join(j.warnings)
+            return (
+                f"光盘镜像（{j.kind}）：判定可剥扇区转 ISO"
+                f"（扇区 {j.sector_size}，数据轨 {j.sector_count} 扇区）"
+                + (f"。注意：{warn}" if warn else "")
+                + "。自动转换还没接通，先挂载虚拟光驱或转成 ISO 再来"
+            )
+        return f"光盘镜像（{j.kind}）判定不可直接提取：{j.summary}。先挂载虚拟光驱或转成 ISO"
     if det.format == "inno":
         return (
             f"Inno Setup 安装包（{det.detail or '版本不明'}）。7-Zip 解不了它，"
@@ -771,6 +812,44 @@ class Scheduler:
             out.sort(key=lambda b: b.name != "7zip")
         return out
 
+    @staticmethod
+    def _unrar_soft_warn(backend) -> list[dict]:
+        """软门 7.30：低于先 warn 不拒绝（升拒绝等 Sato 拍板）。"""
+        if getattr(backend, "name", "") != "unrar" or not hasattr(backend, "version"):
+            return []
+        j = judge_rev(missing=0, rev_count=0, version=backend.version())
+        if not j.soft_warn:
+            return []
+        return [
+            {
+                "code": "unrar_below_soft_gate",
+                "message": j.soft_warn,
+                "suggestion": "从 rarlab 官网升级 UnRAR",
+                "detail": "",
+                "recoverable": False,
+            }
+        ]
+
+    def _missing_volume_diagnosis(self, archive: Path, vol):
+        """缺卷诊断并入 .rev 判定（#39）：有恢复卷就说清够不够、
+        版本门过不过，不再只劝补下。硬门拦下时明说不会让 unrar 碰 .rev。"""
+        d = diag.missing_volumes(vol)
+        revs = find_rev_files(archive)
+        if not revs:
+            return d
+        backend = next((b for b in self.backends if getattr(b, "name", "") == "unrar"), None)
+        version = backend.version() if backend is not None and hasattr(backend, "version") else None
+        total = max(vol.present + vol.missing) if vol.present or vol.missing else 0
+        j = judge_rev(
+            missing=len(vol.missing),
+            rev_count=len(revs),
+            total_volumes=total,
+            version=version,
+        )
+        d.suggestion = j.message
+        d.extra = {**d.extra, "rev": j.as_dict()}
+        return d
+
     def _resolve(self, archive: Path) -> tuple[Path, Detection, object, str | None]:
         """分卷先归一到第一卷再探测。
 
@@ -841,7 +920,7 @@ class Scheduler:
         """拿一个候选密码试包。图种/分卷的偏移和归一都在这儿处理好，
         调用方不用知道包长什么样。"""
         archive, det, _vol, error = self._resolve(Path(archive))
-        if error or _degraded_for(det):
+        if error or _degraded_for(det, archive):
             return False
         source = _Source(archive, det)
         try:
@@ -886,11 +965,12 @@ class Scheduler:
             "diagnosis": None,
             "safety_error": None,
             "name_changes": [],
+            "disc_set": (ds.as_dict() if (ds := disc_siblings(original)) else None),
         }
         if volume_error:
-            d = diag.missing_volumes(vol)
+            d = self._missing_volume_diagnosis(original, vol)
             return {**base, "degraded": d.text, "diagnosis": d.as_dict()}
-        if degraded := _degraded_for(det):
+        if degraded := _degraded_for(det, archive):
             d = diag.unsupported(degraded, fmt)
             return {**base, "degraded": degraded, "diagnosis": d.as_dict()}
         cands = self.candidates(fmt, archive)
@@ -1031,9 +1111,9 @@ class Scheduler:
         archive, det, vol, volume_error = self._resolve(archive)
         fmt = det.format
         if volume_error:
-            d = diag.missing_volumes(vol)
+            d = self._missing_volume_diagnosis(archive, vol)
             return ExtractResult(archive, fmt, "none", degraded=d.text, diagnosis=d.as_dict())
-        if degraded := _degraded_for(det):
+        if degraded := _degraded_for(det, archive):
             return ExtractResult(
                 archive,
                 fmt,
@@ -1120,7 +1200,8 @@ class Scheduler:
                     moved,
                     container=det.container,
                     name_changes=names.changes or product_plan.changes,
-                    warnings=self._vanished(entries, names, dest, moved),
+                    warnings=self._vanished(entries, names, dest, moved)
+                    + self._unrar_soft_warn(backend),
                 )
             d = diag.diagnose(errors, fmt=fmt, volume=vol, password_supplied=bool(password))
             if recover and d.recoverable:
