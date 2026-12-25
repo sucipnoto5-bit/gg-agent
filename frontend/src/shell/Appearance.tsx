@@ -3,7 +3,7 @@ import { ArrowDown, ArrowUp, FolderOpen, ImagePlus } from "lucide-react";
 import { fixedPages, pages, type Page, type Preferences } from "./model";
 import {
   builtinSrc, builtinWallpapers, classifyWallpaperFile, customLimitLine, customLimits,
-  findWeFile, parseWeProject, type CustomKind,
+  findWeFile, parseWeProject, wallSizeAdvice, type CustomKind,
 } from "./wallpaper";
 
 // 自定义背景（issue #150）：静态图压缩后存，GIF/动图 WebP/视频原文件
@@ -94,6 +94,26 @@ async function capturePoster(file: File, kind: CustomKind): Promise<string> {
   } catch { return ""; }
 }
 
+// 读导入媒体的原始尺寸，用于按建议尺寸给一句提示（不拦导入）。
+async function mediaSize(file: Blob, kind: CustomKind): Promise<{ width: number; height: number }> {
+  try {
+    if (kind === "video") {
+      const url = URL.createObjectURL(file);
+      try {
+        const video = document.createElement("video");
+        video.muted = true; video.playsInline = true; video.src = url;
+        await new Promise<void>((resolve, reject) => {
+          video.onloadeddata = () => resolve();
+          video.onerror = () => reject(new Error());
+        });
+        return { width: video.videoWidth, height: video.videoHeight };
+      } finally { URL.revokeObjectURL(url); }
+    }
+    const bitmap = await createImageBitmap(file);
+    try { return { width: bitmap.width, height: bitmap.height }; } finally { bitmap.close(); }
+  } catch { return { width: 0, height: 0 }; }
+}
+
 export function useWallpaper() {
   const [wall, setWall] = useState<CustomWallpaper | null>(null);
   useEffect(() => {
@@ -133,12 +153,18 @@ export function AmbientBackground({ tone, prefs, wall }: {
 }
 
 export function wallStyle(p: Preferences, wall: CustomWallpaper | null): CSSProperties {
-  const still = p.wallpaper === "local" && wall
-    ? wall.kind === "image" ? wall.url : wall.poster
-    : "";
-  const art = still ? `url(${still})` : `url("${builtinSrc(p.wallpaper)}")`;
+  // 本地视频/动图由全局 AmbientBackground 那一层媒体播放（切页面不卸载）；
+  // 静态 --art 只给本地静态图或内置背景用——否则 agent-start / horizon 的
+  // ::before 会把静态海报帧画在视频上面，看着像动图被冻住了。
+  const ambientActive = p.motion && !p.power && !p.privacy;
+  const liveMedia = p.wallpaper === "local" && !!wall && wall.kind !== "image"
+    && (ambientActive || !!wall.poster);
+  const still = p.wallpaper === "local" && wall && wall.kind === "image" ? wall.url : "";
+  const art = p.privacy || liveMedia
+    ? "none"
+    : `url(${still || builtinSrc(p.wallpaper)})`;
   return {
-    "--art": p.privacy ? "none" : art,
+    "--art": art,
     "--bg-dim": p.privacy ? 1 : p.dim / 100,
     "--bg-blur": `${p.power ? 0 : p.blur}px`,
     "--bg-opacity": p.bgOpacity / 100,
@@ -157,21 +183,26 @@ export function Appearance({ prefs, change, wall, setWall }: {
   const dirRef = useRef<HTMLInputElement>(null);
   useEffect(() => { dirRef.current?.setAttribute("webkitdirectory", ""); }, []);
 
-  async function applyFile(file: File, label: string) {
+  async function applyFile(file: File, label: string): Promise<{ kind: CustomKind; width: number; height: number }> {
     const kind = classifyWallpaperFile(file.name, file.type);
     if (!kind) throw new Error("不支持这个文件类型。支持 PNG、JPEG、WebP、AVIF、GIF 动图和 MP4/WebM 视频。");
     if (file.size > customLimits[kind]) throw new Error(`${customLimitLine(kind)}，这个文件太大了。`);
+    const size = await mediaSize(file, kind);
     const blob = kind === "image" ? await shrinkImage(file) : file;
     const poster = kind === "image" ? "" : await capturePoster(file, kind);
     await idbSet({ blob, kind, poster, name: label });
     try { localStorage.removeItem(legacyKey); } catch { /* 忽略 */ }
     setWall({ kind, url: URL.createObjectURL(blob), poster, name: label });
     change({ wallpaper: "local" });
+    return { kind, width: size.width, height: size.height };
   }
   async function choose(file: File) {
     try {
-      await applyFile(file, file.name);
-      setWarning(""); setNote("已设为背景，只保存在这台电脑上。");
+      const result = await applyFile(file, file.name);
+      const dims = result.width && result.height ? `（${result.width}×${result.height}）` : "";
+      const advice = wallSizeAdvice(result.kind, result.width, result.height);
+      setWarning("");
+      setNote(`已设为背景${dims}。${advice}只保存在这台电脑上。`);
     } catch (e) {
       setWarning(e instanceof Error && e.message ? e.message : "没能读这个文件，请换一个试试，并检查本地存储空间。");
     }
@@ -250,6 +281,7 @@ export function Appearance({ prefs, change, wall, setWall }: {
         }}>移除我的壁纸</button>}
       </div>
       <p className="muted">支持 PNG、JPEG、WebP、AVIF、GIF 动图和 MP4/WebM 视频；大图会自动缩小，动图和视频在省电模式或关闭动态效果时停在首帧。
+        推荐尺寸：横版 1920×1080 或更高（16:9 / 16:10，竖版会被裁切两侧）；动图建议 1280×720 以内（小于 32 MB）；视频建议 1920×1080、30fps、10–30 秒循环（小于 96 MB）。
         Wallpaper Engine 只导入你本地已有的壁纸（图片/视频类），素材版权归原作者，GGA 不打包分发；场景和网页类会改用预览图。</p>
     </fieldset>
     {warning && <p role="alert">{warning}</p>}

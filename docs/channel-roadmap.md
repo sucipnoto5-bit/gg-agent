@@ -1,9 +1,19 @@
 # 下载渠道扩展规划（Channel Roadmap）
 
-> 状态：规划中 · 起草：2026-12-21 · 关联：ADR-0003 / issue #32 / spike-5 实测
-> 原则：**优先接入现成项目，不自研底层**；自研 driver 放后续规划，先做好报告与日志。
+> 状态：主清单已落地（2026-12-25 全渠道打通） · 起草：2026-12-21 · 关联：ADR-0003 / issue #32 / #123 / #165
+> 原则：**优先接入现成项目，不自研底层**；三通道并存（pan-engine 直连 + 本地托管 OpenList 桥接 + Telegram），登录方式按各家真实可用能力提供。
 
-## 1. 现状：已接入的 9 个渠道（pan-engine v2.9.2）
+## 0. 当前落地口径（2026-12-25）
+
+15 个网盘/Telegram 入口全部可用（不再出现 `login="pending"` 占位）：
+
+- **pan-engine 直连（channel=`engine`）**：百度（扫码/token/网页回传）、夸克（扫码/网页回传）、123 云盘（扫码/密码或 token）、PikPak（引擎原生授权）、Mega（免登录）。下载走引擎队列，永久转存走引擎 `saveShare`。
+- **本地托管 OpenList 桥接（channel=`openlist`）**：阿里云盘、UC、天翼、移动、115、迅雷、Google Drive、OneDrive、Dropbox。默认按需拉起本机 `openlist.exe` 并绑定 `127.0.0.1`（数据目录 `%APPDATA%/gg-agent/openlist`，凭证留在 OpenList 存储侧）；设 `GG_AGENT_OPENLIST_URL`+`GG_AGENT_OPENLIST_TOKEN` 时优先连用户自装实例。OpenList 独立进程、HTTP 调用、不链接代码、不随包分发二进制（AGPL-3.0 边界）。凭证优先用各网盘官网网页登录自动回传（Cookie/localStorage 经本机 DevTools 抓取后回填并真实读根目录校验）或自有本地 OAuth 回调（Google/OneDrive/Dropbox，PKCE + state，回调 `http://127.0.0.1:<port>/callback`）；高级表单登录折叠收纳，不默认要求手贴 Cookie。
+- **Telegram（channel=`telegram`）**：公开频道免登贴 `t.me` 链接直下；私有频道支持手机号验证码或扫码登录、代理与 API 配置。
+- **分享链路**：`openShare` → `listDir` 预览文件 → 下载或 `saveShare` 转存到自己网盘目录；115/UC/阿里等另有 `pan_extra.py` 原生分享解析补充。
+- **已调研的官方 MCP/Skill（后置评估，非当前主路）**：百度官方 MCP、夸克官方 Skill、阿里云盘企业 PDS MCP。因个人 OAuth 受限、企业向或需额外鉴权配置，当前主路用 pan-engine 直连 + OpenList 桥接已覆盖用户核心链路（登录、下载、转存）；蓝奏云贴链接解析见 `lanzou.py`（解析层已备，队列接线待定）。奶牛快传/飞猫暂缺稳定驱动与公开官方接口，列入观察清单。
+
+## 1. 原 pan-engine 接入基线（历史基线：pan-engine v2.9.2 的 9 个渠道）
 
 | 渠道 | 类型 | 登录 | 状态 |
 |---|---|---|---|

@@ -230,26 +230,6 @@ fn sidecar_info(state: tauri::State<'_, SidecarState>) -> Result<SidecarInfo, St
     state.info.clone()
 }
 
-/// 助手复用主进程的侧车，关闭助手不结束下载或解压。
-#[tauri::command]
-fn open_assistant(app: tauri::AppHandle) -> Result<(), String> {
-    if let Some(window) = app.get_webview_window("assistant") {
-        window.unminimize().map_err(|e| e.to_string())?;
-        return window.set_focus().map_err(|e| e.to_string());
-    }
-    tauri::WebviewWindowBuilder::new(
-        &app,
-        "assistant",
-        tauri::WebviewUrl::App("index.html#assistant".into()),
-    )
-    .title("GGA 助手")
-    .inner_size(500.0, 730.0)
-    .min_inner_size(360.0, 440.0)
-    .build()
-    .map(|_| ())
-    .map_err(|e| e.to_string())
-}
-
 fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
@@ -272,7 +252,7 @@ fn main() {
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![sidecar_info, open_assistant])
+        .invoke_handler(tauri::generate_handler![sidecar_info])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
     app.run(|handle, event| {

@@ -11,7 +11,6 @@ import base64
 import contextlib
 import json
 import os
-import shutil
 import socket
 import struct
 import subprocess
@@ -458,6 +457,7 @@ class WebLoginSession:
         self._lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
         self._profile = ""
+        self._tmpdir: tempfile.TemporaryDirectory | None = None
         self._thread = threading.Thread(target=self._run, daemon=True, name=f"weblogin-{provider}")
 
     # ---- 对外接口 ----
@@ -493,7 +493,12 @@ class WebLoginSession:
     def _cleanup(self) -> None:
         proc = self._proc
         if proc is not None and proc.poll() is None:
-            if sys.platform == "win32":
+            # 先优雅关闭让浏览器写出配置并释放 profile 文件锁，未退出再收进程树。
+            with contextlib.suppress(Exception):
+                proc.terminate()
+            with contextlib.suppress(Exception):
+                proc.wait(timeout=4)
+            if proc.poll() is None and sys.platform == "win32":
                 # Edge/Chrome 会拉起一串子进程，必须连同进程树一起收掉，否则会留在后台
                 with contextlib.suppress(Exception):
                     subprocess.run(
@@ -503,21 +508,23 @@ class WebLoginSession:
                         timeout=8,
                         check=False,
                     )
-            with contextlib.suppress(Exception):
-                proc.wait(timeout=3)
             if proc.poll() is None:
                 with contextlib.suppress(Exception):
                     proc.kill()
-        if self._profile:
+        tmpdir = self._tmpdir
+        self._tmpdir = None
+        if tmpdir is not None:
+            # 临时 profile 含登录 Cookie，清进隔离区反而留凭证残留；用标准库临时目录自清理。
             with contextlib.suppress(Exception):
-                shutil.rmtree(self._profile, ignore_errors=True)
+                tmpdir.cleanup()
 
     def _launch(self) -> int:
         exe = find_browser()
         if not exe:
             raise WebLoginError("未找到可用的浏览器（Edge / Chrome），请安装后重试")
         port = _free_port()
-        self._profile = tempfile.mkdtemp(prefix="gg-weblogin-")
+        self._tmpdir = tempfile.TemporaryDirectory(prefix="gg-weblogin-")
+        self._profile = self._tmpdir.name
         args = [
             exe,
             f"--remote-debugging-port={port}",
