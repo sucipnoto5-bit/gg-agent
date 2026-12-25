@@ -103,6 +103,9 @@ export const api = {
   workspaces: () => request<ApiResponse<"workspaces">>("GET", "/api/workspaces"),
   // 切换工作区：只打开已有目录；有任务在跑会 409 workspace_busy，不打断任务。
   openWorkspace: (path: string) => post<"openWorkspace">("/api/workspaces/open", { path }),
+  // 更改位置前预检：目标盘余量够不够、已有文件不会自动移动（#148）。
+  checkWorkspace: (path: string) => post<"checkWorkspace">("/api/workspaces/check", { path }),
+  openLocation: (zone: ApiRequest<"openLocation">["zone"]) => post<"openLocation">("/api/library/open-location", { zone }),
   files: (zone: Zone = "downloads") => request<ApiResponse<"files">>("GET", `/api/files?zone=${zone}`),
   games: () => request<ApiResponse<"games">>("GET", "/api/library/games"),
   scan: () => request<ApiResponse<"scan">>("POST", "/api/library/scan"),
@@ -375,4 +378,18 @@ export function formatBytes(n: number | null | undefined): string {
 export function errorText(e: unknown): string {
   if (e instanceof SidecarError) return `[${e.code}] ${e.message}`;
   return e instanceof Error ? e.message : String(e);
+}
+
+// 存储位置卡三个业务码（#148 / #93 五桶）：桶2 给可执行下一步（重选目录/复制路径）、
+// 桶4 指明回到合法分区，均不裸露 [code] 也不诱导盲目重试。
+export function storageLocationErrorText(e: unknown): string {
+  if (e instanceof SidecarError) {
+    if (e.code === "invalid_workspace_path")
+      return `目录路径不能用：${e.message}（请改填目标盘上已建好的绝对目录，再点预检）`;
+    if (e.code === "open_location_failed")
+      return `${e.message}（可以直接点「复制路径」，到文件管理器里粘贴打开）`;
+    if (e.code === "unknown_zone")
+      return "这个位置不支持直接打开，请从上方列出的分区里选择。";
+  }
+  return errorText(e);
 }

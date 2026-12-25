@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import sqlite3
 import sys
 import time
@@ -119,7 +120,9 @@ def scan_library(conn: sqlite3.Connection, games_dir: str | Path) -> list[dict]:
 
 
 def storage_report(root: str | Path) -> dict:
-    """四区占用 + 游戏排行。"""
+    """四区占用 + 游戏排行 + 实际路径（issue #148：新手要看得见
+    文件存在哪）。zone_paths 与 zones 同键；disk 是工作区所在盘
+    的总量/余量，读不到回 None 不编数。"""
     root = Path(root)
     zones = {}
     for name in ("downloads", "extracted", "games", "backups"):
@@ -142,7 +145,21 @@ def storage_report(root: str | Path) -> dict:
                     {"name": d.name, "size_bytes": _dir_size(d), "mtime": d.stat().st_mtime}
                 )
     games.sort(key=lambda g: -g["size_bytes"])
-    return {"zones": zones, "total_bytes": sum(zones.values()), "games": games, "ts": time.time()}
+    zone_paths = {name: str(root / name) for name in zones}
+    try:
+        usage = shutil.disk_usage(root)
+        disk = {"total_bytes": usage.total, "free_bytes": usage.free}
+    except OSError:
+        disk = None
+    return {
+        "workspace": str(root),
+        "zones": zones,
+        "zone_paths": zone_paths,
+        "disk": disk,
+        "total_bytes": sum(zones.values()),
+        "games": games,
+        "ts": time.time(),
+    }
 
 
 def junk_candidates(root: str | Path) -> list[dict]:

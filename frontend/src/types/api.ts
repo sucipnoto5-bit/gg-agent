@@ -123,10 +123,27 @@ export type ScannedGame = GameEntry & { executables: string[] };
 
 export interface StorageReport {
   // 隔离区计入总量，但不能作为 /api/files 的 zone。
+  workspace: string;
   zones: Record<Zone | ".quarantine", number>;
+  // 各区实际路径（#148：文件存在哪要看得见），与 zones 同键。
+  zone_paths: Record<Zone | ".quarantine", string>;
+  disk: { total_bytes: number; free_bytes: number } | null;
   total_bytes: number;
   games: { name: string; size_bytes: number; mtime: number }[];
   ts: number;
+}
+
+export interface WorkspaceCheck {
+  path: string;
+  exists: boolean;
+  is_dir: boolean;
+  is_current: boolean;
+  disk: { total_bytes: number; free_bytes: number } | null;
+  current_workspace_bytes: number;
+  enough_for_current: boolean;
+  will_move_existing_files: boolean;
+  warnings: PathWarning[];
+  detail: string;
 }
 
 export type JunkCandidate = { path: string; size: number; reason: string };
@@ -1009,6 +1026,11 @@ export interface ApiEndpoints {
   status: Endpoint<void, SidecarStatus>;
   workspaces: Endpoint<void, WorkspacesInfo>;
   openWorkspace: Endpoint<{ path: string }, WorkspaceOpenResult>;
+  checkWorkspace: Endpoint<{ path: string }, WorkspaceCheck>;
+  openLocation: Endpoint<
+    { zone: Zone | ".quarantine" | "workspace" },
+    { zone: string; path: string; opened: boolean }
+  >;
   files: Endpoint<{ zone?: Zone }, { files: WorkspaceFile[] }>;
   games: Endpoint<void, { games: Game[] }>;
   scan: Endpoint<void, { games: ScannedGame[] }>;
