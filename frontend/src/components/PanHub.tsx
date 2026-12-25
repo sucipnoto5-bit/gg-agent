@@ -1196,9 +1196,7 @@ type TgStatus = {
 
 function TelegramModal({ onClose }: { onClose: () => void }) {
   const [status, setStatus] = useState<TgStatus>({});
-  const [tab, setTab] = useState<"phone" | "qr">("phone");
-  const [phone, setPhone] = useState("");
-  const [code, setCode] = useState("");
+  const [statusLoaded, setStatusLoaded] = useState(false);
   const [password, setPassword] = useState("");
   const [stage, setStage] = useState("");
   const [proxy, setProxy] = useState("");
@@ -1206,19 +1204,18 @@ function TelegramModal({ onClose }: { onClose: () => void }) {
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
   const [loginState, setLoginState] = useState<TgLoginState | null>(null);
-  const [apiId, setApiId] = useState("");
-  const [apiHash, setApiHash] = useState("");
-  const [apiBusy, setApiBusy] = useState(false);
   const [tgUrl, setTgUrl] = useState("");
   const [tgItems, setTgItems] = useState<Array<{ id: string | number; name?: string; title?: string; size?: number }>>([]);
   const [tgSession, setTgSession] = useState("");
   const timerRef = useRef<number | undefined>(undefined);
+  const autoStarted = useRef(false);
 
   const refresh = useCallback(() => {
     api
       .panTg({ action: "status" })
       .then((r) => setStatus((r.status as TgStatus) || {}))
-      .catch((e) => setErr(errorText(e)));
+      .catch((e) => setErr(errorText(e)))
+      .finally(() => setStatusLoaded(true));
   }, []);
 
   useEffect(() => {
@@ -1233,6 +1230,7 @@ function TelegramModal({ onClose }: { onClose: () => void }) {
       if (st.stage) setStage(st.stage);
       if (st.stage === "error") {
         window.clearInterval(timerRef.current);
+        setLoginState(null);
         setMsg("");
         setErr(st.error || "Telegram 登录失败，请重试");
       } else if (st.stage === "done") {
@@ -1244,39 +1242,11 @@ function TelegramModal({ onClose }: { onClose: () => void }) {
       } else if (st.stage === "password") {
         setMsg("该账号开启了两步验证，请输入两步验证密码。");
       } else if (st.stage === "qr" && !fromPoll) {
-        setMsg("请用手机 Telegram 扫描下方二维码；二维码过期后会自动刷新。");
-      } else if (st.stage === "code" && !fromPoll) {
-        setMsg("验证码已发送（通常发到已登录的 Telegram App 里），填入后点「提交验证码」。");
+        setMsg("");
       }
     },
     [refresh],
   );
-
-  const saveApi = async () => {
-    const idNum = Number(apiId.trim());
-    if (!Number.isInteger(idNum) || idNum <= 0) {
-      setErr("api_id 应该是纯数字（在 my.telegram.org → API development tools 申请）");
-      return;
-    }
-    const hash = apiHash.trim();
-    if (!/^[0-9a-fA-F]{32}$/.test(hash)) {
-      setErr("api_hash 应该是 32 位字母数字（在 my.telegram.org 复制完整）");
-      return;
-    }
-    setApiBusy(true);
-    setErr("");
-    try {
-      const r = await api.panTg({ action: "set_api", apiId: idNum, apiHash: hash });
-      setStatus((r.status as TgStatus) || {});
-      setApiHash("");
-      setMsg("Telegram API 凭据已保存，可以开始登录了。");
-      refresh();
-    } catch (e) {
-      setErr(errorText(e));
-    } finally {
-      setApiBusy(false);
-    }
-  };
 
   const call = async (body: { action: string; [key: string]: unknown }) => {
     setBusy(true);
@@ -1292,22 +1262,6 @@ function TelegramModal({ onClose }: { onClose: () => void }) {
     }
   };
 
-  const sendCode = async () => {
-    const r = await call({ action: "send_code", phone });
-    if (r) {
-      const st = (r.state as TgLoginState) || {};
-      handleLoginState(st);
-    }
-  };
-
-  const signIn = async () => {
-    const r = await call({ action: "sign_in", code: code.trim() });
-    if (r) {
-      const st = (r.state as TgLoginState) || {};
-      handleLoginState(st);
-    }
-  };
-
   const sendPassword = async () => {
     const r = await call({ action: "password", password });
     if (r) {
@@ -1319,8 +1273,12 @@ function TelegramModal({ onClose }: { onClose: () => void }) {
   };
 
   const startQr = async () => {
+    autoStarted.current = true;
     window.clearInterval(timerRef.current);
     setErr("");
+    setMsg("");
+    setLoginState(null);
+    setStage("");
     const r = await call({ action: "login_qr" });
     if (r) {
       const st = (r.state as TgLoginState) || {};
@@ -1338,6 +1296,15 @@ function TelegramModal({ onClose }: { onClose: () => void }) {
     }
   };
 
+  useEffect(() => {
+    if (statusLoaded && !status.loggedIn && status.hasApi && !autoStarted.current) {
+      autoStarted.current = true;
+      void startQr();
+    }
+    // startQr 由组件内状态驱动，只在状态首次加载后触发一次自动出码
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [statusLoaded, status.loggedIn, status.hasApi]);
+
   const logged = Boolean(status.loggedIn);
   const hasApi = Boolean(status.hasApi);
   const user = status.user;
@@ -1349,39 +1316,6 @@ function TelegramModal({ onClose }: { onClose: () => void }) {
   return (
     <Panel title="Telegram 登录与频道文件" center wide onClose={onClose}>
       <div className="pan-modal-body">
-        <div className="pan-account-card">
-          <div>
-            <strong>
-              {logged
-                ? `已登录 Telegram 账号${userLabel ? `：${userLabel}` : ""}`
-                : "未登录（公开频道可免登录直下）"}
-            </strong>
-            <p className="muted small">
-              API 配置：
-              {hasApi
-                ? status.customApi
-                  ? `已配置自定义凭据（api_id ${status.apiId ?? ""}）`
-                  : "已就绪（内置）"
-                : "未配置"}
-              {" "}· 阶段：{stage || status.login || "—"}
-            </p>
-          </div>
-          <div className="row">
-            <button className="small-btn" onClick={refresh}>刷新状态</button>
-            {logged && (
-              <button
-                className="small-btn danger"
-                onClick={async () => {
-                  await call({ action: "logout" });
-                  refresh();
-                }}
-              >
-                退出登录
-              </button>
-            )}
-          </div>
-        </div>
-
         <details className="download-advanced">
           <summary>网络代理设置（连接不上 Telegram 时配置）</summary>
           <div className="row">
@@ -1395,102 +1329,55 @@ function TelegramModal({ onClose }: { onClose: () => void }) {
         {msg && <p className="panhub-ok">{msg}</p>}
         {err && <p className="pan-error">{err}</p>}
 
-        {!hasApi && (
-          <div className="pan-web-login" style={{ marginTop: 10 }}>
-            <div className="pan-web-login-row">
-              <div style={{ minWidth: 0 }}>
-                <strong>填写 Telegram API 凭据</strong>
-                <p className="muted small" style={{ margin: "4px 0 0" }}>
-                  Telegram 客户端登录需要你自己的 api_id / api_hash（到 my.telegram.org → API development tools 免费申请）。
-                  凭据只保存在本机 pan-engine 里，不会回显、不进日志。
-                </p>
-              </div>
-            </div>
-            <div className="row" style={{ gap: 8, flexWrap: "wrap", marginTop: 8 }}>
-              <input
-                placeholder="api_id（纯数字）"
-                value={apiId}
-                onChange={(e) => setApiId(e.target.value)}
-                style={{ maxWidth: 160 }}
-              />
-              <input
-                placeholder="api_hash（32 位字母数字）"
-                value={apiHash}
-                onChange={(e) => setApiHash(e.target.value)}
-                style={{ maxWidth: 300 }}
-              />
-              <button
-                className="primary small-btn"
-                disabled={apiBusy || !apiId.trim() || !apiHash.trim()}
-                onClick={() => void saveApi()}
-              >
-                {apiBusy ? "保存中…" : "保存 API 凭据"}
-              </button>
+        {!logged && (
+          <div className="pan-login-area">
+            <div className="pan-form-col">
+              {loginState?.qrImage ? (
+                <>
+                  <img src={loginState.qrImage} alt="Telegram 登录二维码" width={220} height={220} />
+                  <p className="muted small">
+                    用已经登录 Telegram 的手机或电脑客户端扫码确认登录。
+                    {loginState.expiresIn ? `二维码约 ${loginState.expiresIn} 秒后自动刷新。` : "过期后会自动刷新。"}
+                  </p>
+                  <div className="row">
+                    <button className="small-btn" disabled={busy} onClick={startQr}>重新获取二维码</button>
+                  </div>
+                </>
+              ) : statusLoaded && !hasApi ? (
+                <p className="muted small">当前网盘引擎未内置 Telegram 登录能力，更新引擎后再试。</p>
+              ) : (
+                <button className="primary" disabled={busy} onClick={startQr}>
+                  {busy ? "正在获取登录二维码…" : "获取登录二维码"}
+                </button>
+              )}
+              {stage === "password" && (
+                <div className="row">
+                  <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="两步验证密码" />
+                  <button className="primary small-btn" disabled={busy || !password} onClick={sendPassword}>提交密码</button>
+                </div>
+              )}
             </div>
           </div>
         )}
-
-        {!logged && (
-          <div className="pan-login-area">
-            <div className="row pan-mode-tabs">
-              <button className={`small-btn ${tab === "phone" ? "active" : ""}`} onClick={() => setTab("phone")}>手机号验证码登录</button>
-              <button className={`small-btn ${tab === "qr" ? "active" : ""}`} onClick={() => setTab("qr")}>扫码授权登录</button>
-            </div>
-            {tab === "phone" ? (
-              <div className="pan-form-col">
-                <label>手机号（含国家区号，如 +8613800138000）</label>
-                <div className="row">
-                  <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+8613800138000" />
-                  <button className="primary small-btn" disabled={busy || !hasApi || !phone.trim()} onClick={sendCode}>
-                    发送验证码
-                  </button>
-                </div>
-                {!hasApi && <p className="muted small">先在上方保存 API 凭据，再发送验证码。</p>}
-                {(stage === "code" || code) && (
-                  <div className="row">
-                    <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="输入收到的验证码" />
-                    <button className="primary small-btn" disabled={busy || !code.trim()} onClick={signIn}>提交验证码</button>
-                  </div>
-                )}
-                {(stage === "password" || password) && (
-                  <div className="row">
-                    <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="两步验证密码" />
-                    <button className="primary small-btn" disabled={busy || !password} onClick={sendPassword}>提交密码</button>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="pan-form-col">
-                {loginState?.qrImage ? (
-                  <>
-                    <img src={loginState.qrImage} alt="Telegram 登录二维码" width={220} height={220} />
-                    <p className="muted small">
-                      {stage === "done"
-                        ? "已登录成功！"
-                        : `用手机 Telegram 扫码并在手机上确认登录。${
-                            loginState.expiresIn ? `二维码约 ${loginState.expiresIn} 秒后自动刷新。` : "过期后会自动刷新。"
-                          }`}
-                    </p>
-                    <div className="row">
-                      <button className="small-btn" disabled={busy} onClick={startQr}>重新获取二维码</button>
-                    </div>
-                  </>
-                ) : (
-                  <button className="primary" disabled={busy || !hasApi} onClick={startQr}>
-                    {busy ? "正在连接 Telegram 获取二维码…" : "开始扫码授权登录"}
-                  </button>
-                )}
-                {!hasApi && <p className="muted small">先在上方保存 API 凭据，再获取登录二维码。</p>}
-                {stage === "password" && (
-                  <div className="row">
-                    <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="两步验证密码" />
-                    <button className="primary small-btn" disabled={busy || !password} onClick={sendPassword}>提交密码</button>
-                  </div>
-                )}
-                <p className="muted small">扫码登录状态：{stage || "未开始"}</p>
-              </div>
-            )}
-          </div>
+        {logged && (
+          <p className="muted small">
+            已登录 Telegram{userLabel ? `：${userLabel}` : ""}
+            <button
+              className="small-btn"
+              style={{ marginLeft: 8 }}
+              disabled={busy}
+              onClick={async () => {
+                await call({ action: "logout" });
+                autoStarted.current = true;
+                setLoginState(null);
+                setStage("");
+                setMsg("");
+                refresh();
+              }}
+            >
+              退出登录
+            </button>
+          </p>
         )}
 
         <div className="panhub-share-box" style={{ marginTop: 12 }}>
