@@ -258,19 +258,23 @@ def handle(reg: ToolRegistry, msg: dict) -> dict | None:
                 if spec is None:
                     # 注册表里有、描述表没有（新增工具忘写 spec）：兜底不崩，
                     # 但保留破坏性文字提示。
-                    tools.append({
-                        "name": t["name"],
-                        "description": f"GG-Agent {t['name']}"
-                        + ("（破坏性，需确认 token）" if t["destructive"] else ""),
-                        "inputSchema": {"type": "object", "properties": {}},
-                    })
+                    tools.append(
+                        {
+                            "name": t["name"],
+                            "description": f"GG-Agent {t['name']}"
+                            + ("（破坏性，需确认 token）" if t["destructive"] else ""),
+                            "inputSchema": {"type": "object", "properties": {}},
+                        }
+                    )
                     continue
-                tools.append({
-                    "name": t["name"],
-                    "description": spec["description"],
-                    "inputSchema": spec["schema"],
-                    "annotations": dict(spec["annotations"]),
-                })
+                tools.append(
+                    {
+                        "name": t["name"],
+                        "description": spec["description"],
+                        "inputSchema": spec["schema"],
+                        "annotations": dict(spec["annotations"]),
+                    }
+                )
             result = {"tools": tools}
         elif method == "tools/call":
             p = msg.get("params", {})
