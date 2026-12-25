@@ -6,6 +6,7 @@ import {
   getBase,
   initSidecar,
   passwordGuidance,
+  storageLocationErrorText,
   SidecarError,
   SidecarUnreachable,
   subscribeEvents,
@@ -1407,8 +1408,8 @@ function QuarantineCard({ refreshKey, onChanged }: { refreshKey: number; onChang
   const expiredOnly = list?.entries.filter((e) => e.expired) ?? [];
   return <section className="card">
     <h2>隔离区</h2>
-    <p className="muted">清理和卸载的文件先隔离在这里（保留 {list?.retain_days ?? 30} 天，可复原），
-      过了保留期的清理是真删。删除、恢复前都会让你核对范围。</p>
+    <p className="muted">清理和卸载的文件先移到这里，保留 {list?.retain_days ?? 30} 天，期间可以复原。</p>
+    <p className="muted">过了保留期才会彻底清除。删除或恢复前，都会先让你核对范围。</p>
     {loadError ? <ErrorBox error={loadError} /> : !list ? <p className="muted">正在读取隔离区…</p> :
       list.entries.length === 0 ? <p className="muted">隔离区是空的。</p> : <>
         <p className="muted">
@@ -1498,10 +1499,19 @@ const ZONE_LABELS: Record<string, string> = {
   ".quarantine": "隔离区",
 };
 
-function StorageLocationCard({ storage, run }: { storage: StorageReport; run: any }) {
+function StorageLocationCard({ storage }: { storage: StorageReport }) {
   const [target, setTarget] = useState("");
   const [check, setCheck] = useState<any>(null);
   const [copied, setCopied] = useState("");
+  const [locError, setLocError] = useState("");
+  const runLoc = async (fn: () => Promise<void>) => {
+    setLocError("");
+    try {
+      await fn();
+    } catch (e) {
+      setLocError(storageLocationErrorText(e));
+    }
+  };
   const copy = async (path: string) => {
     try {
       await navigator.clipboard.writeText(path);
@@ -1513,6 +1523,7 @@ function StorageLocationCard({ storage, run }: { storage: StorageReport; run: an
   return (
     <section className="card">
       <h2>文件存在哪</h2>
+      {locError && <p className="error" role="alert">{locError}</p>}
       <p className="muted">
         当前工作区：<span className="mono">{storage.workspace}</span>
         （默认在应用目录下，可以更改到别的盘）
@@ -1530,7 +1541,7 @@ function StorageLocationCard({ storage, run }: { storage: StorageReport; run: an
             <span className="mono zone-path">{path}</span>
             <span>{formatBytes(storage.zones[name as keyof typeof storage.zones] ?? 0)}</span>
             <button onClick={() => void copy(path)}>{copied === path ? "已复制" : "复制路径"}</button>
-            <button onClick={() => run(async () => { await api.openLocation(name as any); })}>
+            <button onClick={() => void runLoc(async () => { await api.openLocation(name as any); })}>
               打开所在位置
             </button>
           </div>
@@ -1551,13 +1562,13 @@ function StorageLocationCard({ storage, run }: { storage: StorageReport; run: an
         />
         <button
           disabled={!target.trim()}
-          onClick={() => run(async () => setCheck(await api.checkWorkspace(target.trim())))}
+          onClick={() => void runLoc(async () => setCheck(await api.checkWorkspace(target.trim())))}
         >
           预检
         </button>
         <button
           disabled={!check?.exists || !check?.is_dir || check?.is_current}
-          onClick={() => run(async () => {
+          onClick={() => void runLoc(async () => {
             const r = await api.openWorkspace(target.trim());
             if (r.switched) window.location.reload();
           })}
@@ -1632,7 +1643,7 @@ function LibraryPage({ refreshKey }: any) {
 
   return (
     <>
-      {storage && <StorageLocationCard storage={storage} run={run} />}
+      {storage && <StorageLocationCard storage={storage} />}
       <section className="card">
         <h2>空间占用</h2>
         <div className="row">
@@ -1640,26 +1651,32 @@ function LibraryPage({ refreshKey }: any) {
           {storage && <span className="muted">工作区共 {formatBytes(storage.total_bytes)}</span>}
         </div>
         {storage && (
-          <div className="zones">
-            {Object.entries(storage.zones).map(([name, size]: [string, number]) => (
-              <div key={name}>
-                <span>{name === ".quarantine" ? "隔离区" : name}</span>
-                <progress value={storage.total_bytes ? size / storage.total_bytes : 0} max={1} />
-                <span>{formatBytes(size)}</span>
-              </div>
-            ))}
-          </div>
+          <>
+            <h3>按文件夹</h3>
+            <p className="muted small">进度条表示占工作区总大小的比例（总量 {formatBytes(storage.total_bytes)}）。</p>
+            <div className="zones">
+              {Object.entries(storage.zones).map(([name, size]: [string, number]) => {
+                const pct = storage.total_bytes > 0 ? Math.round((size / storage.total_bytes) * 100) : 0;
+                return (
+                  <div key={name}>
+                    <span>{ZONE_LABELS[name] ?? name}</span>
+                    <progress value={storage.total_bytes ? size / storage.total_bytes : 0} max={1} />
+                    <span>{formatBytes(size)}（{pct}%）</span>
+                  </div>
+                );
+              })}
+            </div>
+            <h3>按游戏</h3>
+          </>
         )}
         {games.length ? (
           <table>
-            <thead><tr><th>游戏</th><th>大小</th><th>存档</th><th></th></tr></thead>
+            <thead><tr><th>游戏与操作</th><th>大小</th><th>存档</th></tr></thead>
             <tbody>
               {games.map((g) => (
                 <tr key={g.path}>
-                  <td>{g.name}{!g.exists && <span className="error">（目录已不在）</span>}</td>
-                  <td>{formatBytes(g.size_bytes)}</td>
-                  <td className="mono">{g.save_path ?? "—"}</td>
                   <td>
+                    {g.name}{!g.exists && <span className="error">（目录已不在）</span>}{" "}
                     <button disabled={!g.exists} onClick={() => run(async () => setPrelaunch(await api.prelaunch(g.path)))}>
                       启动前体检
                     </button>{" "}
@@ -1667,6 +1684,8 @@ function LibraryPage({ refreshKey }: any) {
                       卸载…
                     </button>
                   </td>
+                  <td>{formatBytes(g.size_bytes)}</td>
+                  <td className="mono">{g.save_path ?? "—"}</td>
                 </tr>
               ))}
             </tbody>
