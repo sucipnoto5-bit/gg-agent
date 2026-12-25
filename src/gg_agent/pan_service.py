@@ -471,6 +471,12 @@ class PanService:
             fields = {"cookie": cred.get("cookie")} if provider in ("115", "uc") else cred
             r = self.login_form(provider, fields)
             return r.get("account") or {}
+        if kind == "yidong_auth":
+            auth = str(cred.get("authorization") or "").strip()
+            if not auth:
+                raise PanServiceError(400, "empty_token", "未能从网页抓到移动云盘授权")
+            r = self.login_form(provider, {"authorization": auth})
+            return r.get("account") or {}
         if kind in ("aliyun", "oauth_refresh"):
             rt = str(cred.get("refresh_token") or "").strip()
             if not rt:

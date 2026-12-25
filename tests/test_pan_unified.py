@@ -474,7 +474,10 @@ def test_web_login_specs_and_extraction():
     assert provs["115"]["webLogin"]["label"]
     assert provs["uc"]["webLogin"]
     assert provs["mega"]["webLogin"] is None
-    assert set(WEB_LOGIN_SPECS) >= {"baidu", "quark", "pan123", "uc", "115", "aliyun"}
+    assert set(WEB_LOGIN_SPECS) >= {
+        "baidu", "quark", "pan123", "uc", "115", "aliyun",
+        "tianyi", "yidong", "xunlei", "gdrive", "onedrive", "dropbox",
+    }
 
     # 115：UID/CID/SEID 齐全才算登录成功
     cookies = [
@@ -550,16 +553,14 @@ def test_web_login_only_official_pages(svc):
     from pathlib import Path
 
     provs = {p["id"]: p for p in PanService(None, Path(".")).providers(True)["providers"]}
-    # 只有直接打开官网登录页的 6 家做网页登录自动回传
-    for pid in ("baidu", "quark", "pan123", "uc", "115", "aliyun"):
-        assert provs[pid]["webLogin"], pid
-    # 走 OAuth 的 3 家：用自有本地回调授权（需填自己的 Client ID），不接第三方授权页
-    for pid in ("gdrive", "onedrive", "dropbox"):
+    # 全部 12 家登录渠道都走网页授权/回传，用户不再自己填 Client ID / Cookie
+    for pid in (
+        "baidu", "quark", "pan123", "uc", "115", "aliyun",
+        "tianyi", "yidong", "xunlei", "gdrive", "onedrive", "dropbox",
+    ):
         wl = provs[pid]["webLogin"]
-        assert wl and wl["needsClient"] is True, pid
-    assert provs["gdrive"]["webLogin"]["needsSecret"] is True
-    assert provs["onedrive"]["webLogin"]["needsSecret"] is False
-    for pid in ("tianyi", "yidong", "xunlei", "pikpak", "mega", "telegram"):
+        assert wl and wl["needsClient"] is False, pid
+    for pid in ("mega", "pikpak", "telegram"):
         assert provs[pid]["webLogin"] is None, pid
 
     # 手动 refresh_token 表单回填仍可用
@@ -567,6 +568,68 @@ def test_web_login_only_official_pages(svc):
     assert acc["loggedIn"] is True
     add = svc._ol_fake.storage_addition("/__pan__/aliyun")
     assert add["refresh_token"] == "rt-aliyun-123456"
+
+
+def test_web_login_capture_helpers():
+    import base64
+    import json as _json
+
+    from gg_agent.m1_downloader.web_login import (
+        _authorization_basic_token,
+        _decode_callback_hash,
+        _oauth_tool_refresh_token,
+        _yidong_auth_from_events,
+    )
+
+    cb = base64.b64encode(_json.dumps({"refresh_token": "rt-hash-123456"}).encode()).decode()
+    assert _decode_callback_hash("#" + cb)["refresh_token"] == "rt-hash-123456"
+    rt, err = _oauth_tool_refresh_token({"hash": "#" + cb, "tas": []})
+    assert rt == "rt-hash-123456" and err == ""
+    # 页面 JS 已清掉 hash 时从第二个 textarea 取 refresh_token
+    rt2, _ = _oauth_tool_refresh_token(
+        {"hash": "", "tas": ["access-token-aaaa", "refresh-token-bbbb"]}
+    )
+    assert rt2 == "refresh-token-bbbb"
+    bad_hash = base64.b64encode(_json.dumps({"message_err": "用户取消"}).encode()).decode()
+    err_rt, err_msg = _oauth_tool_refresh_token({"hash": "#" + bad_hash, "tas": []})
+    assert err_rt == "" and "取消" in err_msg
+
+    raw_auth = base64.b64encode(b"pc:13800138000:token-xyz").decode()
+    token = _authorization_basic_token("Basic " + raw_auth)
+    assert token == raw_auth
+    assert _authorization_basic_token("Basic bm90LWEtdG9rZW4=") == ""
+    ev = {
+        "method": "Network.requestWillBeSent",
+        "params": {
+            "request": {
+                "url": "https://user-njs.yun.139.com/hcy/file/list",
+                "headers": {"Authorization": "Basic " + raw_auth},
+            }
+        },
+    }
+    assert _yidong_auth_from_events([ev], ["yun.139.com", "139.com"]) == raw_auth
+
+
+def test_web_login_apply_new_providers(svc):
+    import base64
+
+    raw_auth = base64.b64encode(b"pc:13800138000:token-xyz").decode()
+    acc = svc._apply_web_login("yidong", {"authorization": raw_auth})
+    assert acc["loggedIn"] is True
+    assert svc._ol_fake.storage_addition("/__pan__/yidong")["authorization"] == raw_auth
+
+    acc2 = svc._apply_web_login("xunlei", {"username": "13800138000", "password": "pw"})
+    assert acc2["loggedIn"] is True
+    add2 = svc._ol_fake.storage_addition("/__pan__/xunlei")
+    assert add2["username"] == "13800138000" and add2["password"] == "pw"
+
+    acc3 = svc._apply_web_login("tianyi", {"username": "13800138000", "password": "pw"})
+    assert acc3["loggedIn"] is True
+
+    acc4 = svc._apply_web_login("gdrive", {"refresh_token": "rt-gdrive-1234567890"})
+    assert acc4["loggedIn"] is True
+    add4 = svc._ol_fake.storage_addition("/__pan__/gdrive")
+    assert add4["refresh_token"] == "rt-gdrive-1234567890"
 
 
 def test_oauth_local_callback_exchanges_code(monkeypatch):
