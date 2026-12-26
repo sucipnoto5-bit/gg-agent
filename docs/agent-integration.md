@@ -54,6 +54,8 @@ Agent 窗口（AppShell / AgentWorkspace）
 - 后端 `build_handoff_prompt` 只在发给内核的 `session/prompt` 文本外层包装「交接背景 + 本轮新指令」，
   `user` 事件仍只存干净原话（带 `handoff_chars` 标记）；新会话首轮成功后前端清除 `handoff`，
   避免重复注入。「新对话」（clear）直接清空 `handoff`。
+- 完整交接规则、自动化用例索引、CodeBuddy ↔ AtomCode 界面验收步骤与 API 核验脚本见
+  [docs/agent-handoff-testing.md](agent-handoff-testing.md)。
 
 ## DSH 的思想（借鉴什么，不搬代码）
 
