@@ -215,3 +215,45 @@ button.frost:hover:not(:disabled) { background: #213352; }
 .wall-dock-item.is-error .wall-job-stage { color: #ef4444; }
 .wall-dock-actions button { padding: 4px 10px; font-size: 12px; }
 [data-motion=reduced] .wall-spin { animation-duration: 2.4s; }
+
+/* 壁纸导入失败报错弹框：居中弹出 + 弹性缩放（Q 弹），减动效/省电时只做淡入或直接出现。 */
+dialog.wall-import-error {
+  box-sizing: border-box;
+  width: min(440px, calc(100vw - 28px));
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 22px 22px 18px;
+  overflow: auto;
+  color: rgb(var(--ink));
+  font: var(--type-body)/1.6 var(--font-ui);
+  background: var(--glass-bg);
+  border: var(--hairline);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--shadow-panel);
+  backdrop-filter: blur(var(--glass-blur-overlay));
+  overflow-wrap: anywhere;
+  animation: wall-error-pop 380ms var(--ease-spring) both;
+}
+dialog.wall-import-error::backdrop { background: rgb(3 10 24 / .58); animation: wall-error-fade 200ms ease both; }
+@keyframes wall-error-pop {
+  0% { opacity: 0; transform: translateY(12px) scale(.82); }
+  55% { opacity: 1; transform: translateY(-6px) scale(1.045); }
+  78% { transform: translateY(2px) scale(.985); }
+  100% { opacity: 1; transform: none; }
+}
+@keyframes wall-error-fade { from { opacity: 0; } to { opacity: 1; } }
+.wall-import-error-head { display: flex; align-items: center; gap: 12px; }
+.wall-import-error-icon { display: grid; place-items: center; width: 42px; height: 42px; flex: none; border-radius: 14px; color: rgb(var(--blocked)); background: rgb(var(--blocked) / .16); box-shadow: inset 0 0 0 1px rgb(var(--blocked) / .3); }
+dialog.wall-import-error h2 { margin: 0; font-size: var(--type-heading); }
+.wall-import-error-detail { margin: 14px 0 18px; padding: 12px 14px; border-radius: var(--radius-control); background: var(--text-backdrop); color: rgb(var(--ink)); font-size: 13.5px; line-height: 1.65; white-space: pre-wrap; }
+.wall-import-error-actions { display: flex; justify-content: flex-end; gap: 10px; }
+.wall-import-error-actions button { min-height: 38px; padding: 6px 20px; border: 1px solid transparent; border-radius: var(--radius-control); background: rgb(var(--accent)); color: rgb(var(--on-accent)); font: inherit; font-weight: 600; cursor: pointer; }
+.wall-import-error-actions button:hover { filter: brightness(1.06); }
+.wall-import-error-actions button:active { transform: scale(.97); }
+[data-motion=reduced] dialog.wall-import-error { animation: wall-error-fade 120ms ease both; }
+[data-motion=reduced] dialog.wall-import-error::backdrop { animation: none; }
+[data-power=save] dialog.wall-import-error { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  dialog.wall-import-error { animation: wall-error-fade 120ms ease both; }
+  dialog.wall-import-error::backdrop { animation: none; }
+}

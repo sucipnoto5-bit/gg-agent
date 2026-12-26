@@ -1,5 +1,5 @@
 // 背景系统（issue #150）：内置原创背景清单、自定义文件分类、
-// Wallpaper Engine 本地壁纸目录解析。纯函数层，方便单测钉住契约。
+// Wallpaper Engine 本地壁纸目录解析、导入失败详细说明。纯函数层，方便单测钉住契约。
 
 export const builtinWallpapers = [
   { id: "art", name: "海边车站", src: "/dusk.svg" },
@@ -109,23 +109,29 @@ export function findWeFile<T extends { name: string; webkitRelativePath?: string
     ?? null;
 }
 
-// 导入后的尺寸建议：桌面舞台基线 1920 宽；小图能用但会被放大发糊，
-// 竖版会被裁。只提示不阻拦，人话一句。
-export function wallSizeAdvice(kind: CustomKind, width: number, height: number): string {
-  if (!width || !height) return "";
-  const longSide = Math.max(width, height);
-  const parts: string[] = [];
-  if (kind === "video") {
-    parts.push(longSide >= 1920
-      ? "分辨率合适"
-      : longSide >= 1280 ? "分辨率偏低，铺满时会略糊" : "分辨率偏低，建议 1920×1080 或更高");
-    parts.push("建议 10–30 秒可循环短片、30fps");
-  } else {
-    parts.push(longSide >= 1920
-      ? "分辨率合适"
-      : longSide >= 1280 ? "分辨率偏低，铺满时略糊" : "分辨率偏低，建议 1920×1080 或更高");
-    if (kind === "animated") parts.push("动图建议 1280×720 左右，更省电更顺");
+// 导入失败时的详细说明：带上出错的文件/文件夹名与具体原因（含侧车错误码），
+// 直接展示在居中报错弹框里，不再在壁纸区底部堆提示文字。
+type ImportErrorLike = { message?: unknown; code?: unknown };
+
+export function wallpaperImportErrorDetail(error: unknown, label: string): string {
+  const target = label ? `「${label}」` : "这个文件";
+  const info = (error && typeof error === "object" ? error : {}) as ImportErrorLike;
+  const message = typeof info.message === "string" ? info.message.trim() : "";
+  const code = typeof info.code === "string" ? info.code.trim() : "";
+  if (code === "disk_full") {
+    return `${target}没能保存：${message || "磁盘剩余空间不足"}。请清理工作区所在磁盘（壁纸保存在工作区的 .wallpapers 目录）的剩余空间后再导入。`;
   }
-  if (height > width) parts.push("竖版图会被裁切两侧");
-  return parts.join("；") + "。";
+  if (code === "body_too_large") {
+    return `${target}没能导入：${message || "文件太大"}。`;
+  }
+  if (code === "workspace_not_configured") {
+    return `${target}没能导入：${message || "侧车没配置工作区"}。请重新打开应用，或先在设置里确认工作区。`;
+  }
+  if (code === "wallpaper_deleting") {
+    return `${target}正在卸载中，等卸载完成后再导入同名壁纸。`;
+  }
+  if (message) {
+    return `${target}没能导入：${message}${code ? `（错误码：${code}）` : ""}`;
+  }
+  return `${target}没能导入：文件可能已损坏、不是支持的格式，或者磁盘剩余空间不足。请换一个文件或检查磁盘后再试。`;
 }

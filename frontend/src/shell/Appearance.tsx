@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { ArrowDown, ArrowUp, FolderOpen, ImagePlus, LoaderCircle, Trash2 } from "lucide-react";
+import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
+import { ArrowDown, ArrowUp, CircleAlert, FolderOpen, ImagePlus, LoaderCircle, Trash2 } from "lucide-react";
 import {
   listWallpapers, saveWallpaperPoster, uploadWallpaperFile,
   wallpaperMediaUrl, type WallpaperItem,
@@ -11,7 +11,7 @@ import {
 import {
   builtinSrc, builtinWallpapers, classifyWallpaperFile,
   findWeFile, parseWeProject, resolveActiveWall,
-  wallSizeAdvice, type CustomKind,
+  wallpaperImportErrorDetail, type CustomKind,
 } from "./wallpaper";
 
 // 自定义背景：存到工作区 .wallpapers 磁盘目录（侧车流式写入 + Range 播放），
@@ -251,6 +251,36 @@ export function wallStyle(p: Preferences, wall: CustomWallpaper | null): CSSProp
   } as CSSProperties;
 }
 
+// 导入出错时直接弹居中报错框（弹性缩放出现）：写明哪个文件/文件夹失败、具体原因与错误码，
+// 不再在壁纸区底部堆一行文字。Esc、点遮罩或「知道了」关闭，焦点退回触发处。
+export function WallpaperImportErrorDialog({ detail, onClose }: { detail: string; onClose: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const id = useId();
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) return;
+    const previous = document.activeElement;
+    if (!dialog.open) dialog.showModal();
+    return () => {
+      if (dialog.open) dialog.close();
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
+    };
+  }, []);
+  return <dialog ref={ref} className="wall-import-error" role="alertdialog"
+    aria-labelledby={`${id}-title`} aria-describedby={`${id}-detail`}
+    onCancel={event => { event.preventDefault(); onClose(); }}
+    onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
+    <div className="wall-import-error-head">
+      <span className="wall-import-error-icon" aria-hidden="true"><CircleAlert size={22} /></span>
+      <h2 id={`${id}-title`}>导入壁纸失败</h2>
+    </div>
+    <p id={`${id}-detail`} className="wall-import-error-detail">{detail}</p>
+    <div className="wall-import-error-actions">
+      <button className="primary" autoFocus onClick={onClose}>知道了</button>
+    </div>
+  </dialog>;
+}
+
 export function Appearance({ prefs, change, walls, setWalls, removals, onRemoveWallpaper, onOpenJobForWall }: {
   prefs: Preferences; change: (patch: Partial<Preferences>) => void;
   walls: CustomWallpaper[]; setWalls: (walls: CustomWallpaper[]) => void;
@@ -258,13 +288,18 @@ export function Appearance({ prefs, change, walls, setWalls, removals, onRemoveW
   onRemoveWallpaper: (target: CustomWallpaper) => void;
   onOpenJobForWall: (wid: string) => void;
 }) {
-  const [warning, setWarning] = useState("");
-  const [note, setNote] = useState("");
+  const [importError, setImportError] = useState<{ detail: string; seq: number } | null>(null);
+  const errorSeq = useRef(0);
   const dirRef = useRef<HTMLInputElement>(null);
   useEffect(() => { dirRef.current?.setAttribute("webkitdirectory", ""); }, []);
   const selectedCustom = resolveActiveWall(prefs, walls);
   const selectedJob = selectedCustom?.id ? removals[selectedCustom.id] : undefined;
   const removingSelected = isJobActive(selectedJob);
+
+  function showImportError(error: unknown, label: string) {
+    errorSeq.current += 1;
+    setImportError({ detail: wallpaperImportErrorDetail(error, label), seq: errorSeq.current });
+  }
 
   async function applyFile(file: File, label: string): Promise<{ kind: CustomKind; width: number; height: number }> {
     const kind = classifyWallpaperFile(file.name, file.type);
@@ -287,42 +322,44 @@ export function Appearance({ prefs, change, walls, setWalls, removals, onRemoveW
 
   async function choose(file: File) {
     try {
-      const result = await applyFile(file, file.name);
-      const dims = result.width && result.height ? `（${result.width}×${result.height}）` : "";
-      const advice = wallSizeAdvice(result.kind, result.width, result.height);
-      setWarning("");
-      setNote(`已设为背景${dims}。${advice}只保存在这台电脑上。`);
+      await applyFile(file, file.name);
+      // 成功静默：画廊选中态即反馈，滴在底部的文字一并去掉
+      setImportError(null);
     } catch (e) {
-      setWarning(e instanceof Error && e.message ? e.message : "没能导入这个文件，请检查磁盘剩余空间后重试。");
+      showImportError(e, file.name);
     }
   }
   // Wallpaper Engine 导入：选壁纸文件夹，读 project.json 找主文件。
   // 只导入用户本地已有的壁纸，不打包、不分发他人素材；素材版权归作者。
   async function chooseWeDir(files: File[]) {
+    const folder = files.find(f => f.webkitRelativePath)?.webkitRelativePath.split("/")[0] ?? "";
+    let label = folder || "Wallpaper Engine 壁纸文件夹";
     try {
       const projectFile = files.find(f => f.name.toLowerCase() === "project.json");
       if (!projectFile) throw new Error("这个文件夹里没有 project.json，不像 Wallpaper Engine 壁纸目录。Windows 上通常在 Steam\\steamapps\\workshop\\content\\431960\\<壁纸编号> 里。");
       const project = parseWeProject(await projectFile.text());
       if (!project) throw new Error("project.json 读不懂，换一个壁纸文件夹试试。");
+      label = project.title;
       if (project.supported) {
         const main = findWeFile(files, project.file);
         if (!main) throw new Error(`壁纸主文件「${project.file}」不在这个文件夹里，可能没下载完整。`);
         await applyFile(main, project.title);
-        setWarning(""); setNote(`已导入 Wallpaper Engine 壁纸「${project.title}」，只保存在这台电脑上。`);
+        setImportError(null);
         return;
       }
       const preview = findWeFile(files, project.preview);
       if (preview && classifyWallpaperFile(preview.name, preview.type)) {
         await applyFile(preview, project.title);
-        setWarning(""); setNote(`${project.reason}已改用预览图「${project.title}」做静态背景。`);
+        setImportError(null);
         return;
       }
       throw new Error(project.reason);
     } catch (e) {
-      setWarning(e instanceof Error && e.message ? e.message : "导入失败，请换一个壁纸文件夹试试。");
+      showImportError(e, label);
     }
   }
-  return <section className="card appearance">
+  return <>
+  <section className="card appearance">
     <h2>外观与偏好</h2>
     <fieldset><legend>界面主题</legend><div className="choices">
       {([['ocean','深海夜蓝','#14243c'],['mist','雾紫炭灰','#37304a'],['light','晴空白','#eef5ff'],['sakura','薄樱粉','#f8daef']] as const).map(([id, name, swatch]) =>
@@ -370,14 +407,18 @@ export function Appearance({ prefs, change, walls, setWalls, removals, onRemoveW
         })}
       </div>
       <div className="choices">
-        <label className="file-picker"><ImagePlus size={17} />添加背景图片 / 动图 / 视频
+        <label className="file-picker"
+          title="支持 PNG、JPEG、WebP、AVIF、GIF 动图和 MP4/WebM/MOV 视频；导入后复制到工作区磁盘目录保存，几 GB 的大视频也可以">
+          <ImagePlus size={17} />添加背景图片 / 动图 / 视频
           <input type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif,video/mp4,video/webm,video/quicktime"
             onChange={event => {
               const file = event.currentTarget.files?.[0];
               if (file) void choose(file);
               event.currentTarget.value = "";
             }} /></label>
-        <label className="file-picker"><FolderOpen size={17} />导入 Wallpaper Engine 壁纸
+        <label className="file-picker"
+          title="选择包含 project.json 的 Wallpaper Engine 本地壁纸文件夹；只导入图片/视频类，场景和网页类改用预览图">
+          <FolderOpen size={17} />导入 Wallpaper Engine 壁纸
           <input ref={dirRef} type="file" multiple onChange={event => {
             const files = [...(event.currentTarget.files ?? [])];
             if (files.length) void chooseWeDir(files);
@@ -389,12 +430,7 @@ export function Appearance({ prefs, change, walls, setWalls, removals, onRemoveW
           {removingSelected ? `正在卸载（${progressPercent(selectedJob!)}%）` : "删除这个壁纸"}
         </button>}
       </div>
-      <p className="muted">支持 PNG、JPEG、WebP、AVIF、GIF 动图和 MP4/WebM 视频。外部导入的壁纸复制到工作区磁盘目录保存、从磁盘加载播放，几 GB 的大视频也能导入，不会再受浏览器缓存容量限制；点击画廊里的缩略图选中它，选中外部壁纸时下方才会出现「删除这个壁纸」按钮，内置壁纸永远不会被删除。动图和视频在省电模式或关闭动态效果时停在首帧。
-        推荐分辨率：横版 1920×1080 或更高（16:9 / 16:10，竖版会被裁切两侧）；视频建议 30fps、10–30 秒循环（只作建议，不设大小门槛）。
-        Wallpaper Engine 只导入你本地已有的壁纸（图片/视频类），素材版权归原作者，GGA 不打包分发；场景和网页类会改用预览图。</p>
     </fieldset>
-    {warning && <p role="alert">{warning}</p>}
-    {note && <p className="muted">{note}</p>}
     <div className="sliders">
       <label>亮度 · {100 - prefs.dim}%<input type="range" min="10" max="100" value={100 - prefs.dim} onChange={e => change({ dim: 100 - Number(e.target.value) })} /></label>
       <label>背景模糊 · {prefs.blur}px<input type="range" min="0" max="30" disabled={prefs.power} value={prefs.blur} onChange={e => change({ blur: Number(e.target.value) })} /></label>
@@ -438,7 +474,10 @@ export function Appearance({ prefs, change, walls, setWalls, removals, onRemoveW
       <button onClick={() => change({ order: [...pages], hidden: [] })}>恢复默认侧栏</button>
     </details>
     <p className="muted">设置仅保存在本机。系统减弱动态效果或省电模式优先。</p>
-  </section>;
+  </section>
+  {importError && <WallpaperImportErrorDialog key={importError.seq} detail={importError.detail}
+    onClose={() => setImportError(null)} />}
+  </>;
 }
 
 export function WallZenDelayInput({ valueMs, disabled, onChange }: {

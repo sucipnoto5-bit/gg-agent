@@ -4,9 +4,9 @@ import { createElement } from "react";
 import { describe, expect, it } from "vitest";
 import {
   builtinWallpapers, classifyWallpaperFile, findWeFile, parseWeProject,
-  resolveActiveWall, wallpaperAfterRemoval, wallSizeAdvice,
+  resolveActiveWall, wallpaperAfterRemoval, wallpaperImportErrorDetail,
 } from "../src/shell/wallpaper";
-import { AmbientBackground, wallStyle } from "../src/shell/Appearance";
+import { AmbientBackground, WallpaperImportErrorDialog, wallStyle } from "../src/shell/Appearance";
 import { isJobActive, jobHeadline, latestJobByWallpaper, nextPollDelay, progressPercent } from "../src/shell/wallpaperUninstallModel";
 import { normalizeWallZenDelayMs, parseWallZenDelayInput } from "../src/shell/model";
 import { readPreferences } from "../src/shell/model";
@@ -73,15 +73,43 @@ describe("背景系统", () => {
     expect(art(wallStyle({ ...local, motion: false }, mk("video")))).toBe("none");
   });
 
-  it("导入尺寸建议：分辨率够/偏低/太低与竖版裁切都给人话", () => {
-    expect(wallSizeAdvice("image", 1920, 1080)).toContain("分辨率合适");
-    expect(wallSizeAdvice("image", 800, 600)).toContain("1920×1080 或更高");
-    expect(wallSizeAdvice("animated", 1280, 720)).toContain("动图建议 1280×720");
-    const video = wallSizeAdvice("video", 1920, 1080);
-    expect(video).toContain("分辨率合适");
-    expect(video).toContain("10–30 秒");
-    expect(wallSizeAdvice("image", 1080, 1920)).toContain("竖版");
-    expect(wallSizeAdvice("image", 0, 0)).toBe("");
+  it("导入失败弹框说明：带文件名与具体原因，磁盘不足/超过 16GB/不认识的原因都有详细说明", () => {
+    const withCode = (code: string, message: string) => Object.assign(new Error(message), { code });
+    expect(wallpaperImportErrorDetail(withCode("disk_full", "磁盘剩余空间不足，放不下这个壁纸文件"), "大视频.mp4"))
+      .toContain("「大视频.mp4」没能保存：磁盘剩余空间不足，放不下这个壁纸文件");
+    expect(wallpaperImportErrorDetail(withCode("disk_full", "磁盘剩余空间不足，放不下这个壁纸文件"), "大视频.mp4"))
+      .toContain("清理工作区所在磁盘");
+    expect(wallpaperImportErrorDetail(withCode("body_too_large", "单个壁纸文件不能超过 16 GB"), "超大.mp4"))
+      .toBe("「超大.mp4」没能导入：单个壁纸文件不能超过 16 GB。");
+    expect(wallpaperImportErrorDetail(withCode("workspace_not_configured", "侧车没配置工作区"), "a.png"))
+      .toContain("请重新打开应用");
+    expect(wallpaperImportErrorDetail(new Error("不支持这个文件类型。支持 PNG、JPEG"), "a.exe"))
+      .toBe("「a.exe」没能导入：不支持这个文件类型。支持 PNG、JPEG");
+    expect(wallpaperImportErrorDetail(withCode("internal_error", "炸了"), "a.png"))
+      .toContain("错误码：internal_error");
+    expect(wallpaperImportErrorDetail(null, "")).toContain("这个文件没能导入");
+    expect(wallpaperImportErrorDetail({}, "b.png")).toContain("文件可能已损坏");
+  });
+
+  it("导入失败用居中报错弹框（alertdialog）展示，壁纸区底部不再塞状态文字", () => {
+    const dialogHtml = renderToStaticMarkup(createElement(WallpaperImportErrorDialog, {
+      detail: "「a.exe」没能导入：不支持这个文件类型。", onClose: () => {},
+    }));
+    expect(dialogHtml).toContain("<dialog");
+    expect(dialogHtml).toContain(`role="alertdialog"`);
+    expect(dialogHtml).toContain("导入壁纸失败");
+    expect(dialogHtml).toContain("不支持这个文件类型");
+    expect(dialogHtml).toContain("知道了");
+    const src = readFileSync(new URL("../src/shell/Appearance.tsx", import.meta.url), "utf8");
+    expect(src).not.toContain("已设为背景");
+    expect(src).not.toContain("只保存在这台电脑上");
+    expect(src).not.toContain("setWarning");
+    expect(src).not.toContain("setNote");
+    expect(src).toContain("wallpaperImportErrorDetail(error, label)");
+    expect(src).toContain("showImportError(e, file.name)");
+    const css = readFileSync(new URL("../src/shell/shell.css", import.meta.url), "utf8");
+    expect(css).toContain("dialog.wall-import-error");
+    expect(css).toContain("@keyframes wall-error-pop");
   });
 
   it("local 壁纸尚未从 IndexedDB 加载时不回退内置图（不闪海边车站）", () => {
