@@ -5,6 +5,7 @@ reg1 出卡、界面确认（直接调 agent_plans）、reg2（模拟 MCP 独立
 """
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -34,7 +35,8 @@ def test_download_plan_zero_writes_and_card_shape(reg):
     r, ws = reg
     card = r.download_plan("https://example.org/games/demo.zip 提取码 ab12")
     assert card["plan_id"] and card["kind"] == "download"
-    assert "downloads/demo.zip" in json.dumps(card["fields"], ensure_ascii=False)
+    # 落盘位置按 Path 比（Windows 上分隔符是反斜杠，不能拿正斜杠串搜）
+    assert Path(card["fields"][1]["value"]) == ws / "downloads" / "demo.zip"
     assert card["fields"][1]["value"].startswith(str(ws / "downloads"))
     assert "大小未知" in card["fields"][2]["value"]  # 未知不填 0
     # 零落盘：downloads 区没有新文件；游戏区为空
