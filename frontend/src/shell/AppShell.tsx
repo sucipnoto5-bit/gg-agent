@@ -9,6 +9,7 @@ import { Collection, GameDetails, Saves, useLibrary } from "./Collection";
 import { AddGame, CommandSearch, Panel, Tasks, WorkspacePicker } from "./Panels";
 import { AgentWorkspace, useAgentSession } from "./AgentWorkspace";
 import { pages, preferenceKey, readPreferences, visiblePages, type Drawer, type Page, type Preferences } from "./model";
+import { useWallpaperZen } from "./wallZen";
 import "./shell.css";
 
 const navigation = [Bot, Library, ArrowDownToLine, Archive, Languages, ShieldCheck, HardDrive, Settings2];
@@ -39,6 +40,7 @@ export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob,
   const content = useRef<HTMLElement>(null);
   const rail = visiblePages(prefs);
   const privacy = prefs.privacy;
+  const zen = useWallpaperZen(prefs.wallZen, prefs.wallZenDelay, privacy || prefs.wallpaper === "local" && !wall);
   const active = jobs.filter(job => job.status === "running" || job.status === "queued").length;
   function close() { setDrawer(null); setSelected(null); }
   function navigate(next: Page, fromAgent = false) {
@@ -78,6 +80,7 @@ export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob,
   return <div data-gga="" data-theme={prefs.theme} data-accent={prefs.accent}
     data-power={prefs.power ? "save" : "normal"} data-motion={prefs.motion ? "full" : "reduced"}
     data-privacy={privacy ? "on" : "off"} data-compact={prefs.compact} data-wall={prefs.wallpaper}
+    data-zen={zen ? "on" : "off"}
     className="workbench" style={wallStyle(prefs, wall)}>
     <AmbientBackground tone={privacy ? null : tone ?? selectedTone} prefs={prefs} wall={wall} />
     <>

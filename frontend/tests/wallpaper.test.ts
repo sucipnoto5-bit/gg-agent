@@ -110,8 +110,9 @@ describe("背景系统", () => {
     expect(agentCss).not.toContain(".agent-start::before");
     expect(agentCss).not.toContain("height: 84%");
     expect(agentCss).toContain(".agent-body.agent-start");
-    const dimRule = shellCss.match(/\.wall-dim\s*\{[^}]+\}/)?.[0] ?? "";
-    expect(dimRule).toContain("rgb(var(--scrim) / var(--bg-dim))");
+    const dimRule = shellCss.match(/^\.wall-dim\s*\{[^}]+\}/m)?.[0] ?? "";
+    expect(dimRule).toContain("background: rgb(var(--scrim))");
+    expect(dimRule).toContain("opacity: var(--bg-dim)");
   });
 
   it("旧默认 56/40/8 只迁移一次，保留其它偏好且不覆盖用户迁移后的手调", async () => {
