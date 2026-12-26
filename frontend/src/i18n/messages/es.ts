@@ -1091,4 +1091,7 @@ export const es: Messages = {
   "正在上传网页壁纸资源": "Subiendo recursos del fondo web",
   "正在生成预览图…": "Generando imagen de previsualización…",
   "正在写入壁纸仓库…": "Escribiendo en el repositorio de fondos…",
+  "待确认的操作": "Acción pendiente de confirmación",
+  "确认后才会执行；确认凭证只能用一次，计划内容改动会失效。": "Solo se ejecuta tras tu confirmación; el token de confirmación es de un solo uso y cualquier cambio del plan lo invalida.",
+  "确认执行": "Confirmar y ejecutar",
 };

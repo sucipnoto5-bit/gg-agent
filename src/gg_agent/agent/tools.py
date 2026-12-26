@@ -1,13 +1,19 @@
-"""工具注册表 + 确认门（D8）。确定性流水线，不自研 LLM loop。
+"""工具注册表 + 确认门（D8 / #179）。确定性流水线，不自研 LLM loop。
 
-破坏性工具必须带确认 token；token 只能由 CLI 本地生成（confirm 命令），
-一次性、绑定计划哈希，外部 agent 拿不到就执行不了。
+写工作区的工具（download/extract/deploy/localize_apply/
+unity_localize_apply/cleanup_execute）必须先出计划卡、再带确认 token
+执行：token 只能由本地确认面生成（GUI/API confirm 或本地 CLI），
+一次性、绑定计划哈希，且 token 不出现在 plan 本身里——外部 agent
+只能出计划，拿不到 token 就执行不了。用户在 GUI 里亲自点的下载/
+解压/部署是用户本人确认，走 *_local 实现，不经此门。
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import os
 import re
 import secrets
 import time
@@ -95,9 +101,10 @@ class ToolRegistry:
         self._tokens: dict[str, str] = {}
         self.tools = {
             "search_resources": (self.search, False),
-            "download": (self.download, False),
-            "extract": (self.extract, False),
-            "deploy": (self.deploy, False),
+            "action_plan": (self.action_plan, False),
+            "download": (self.download, True),
+            "extract": (self.extract, True),
+            "deploy": (self.deploy, True),
             "cleanup_plan": (self.cleanup_plan, False),
             "cleanup_execute": (self.cleanup_execute, True),
             # #101 扩充：只读为主，备份是新增文件不删东西，均非破坏性；
@@ -110,10 +117,10 @@ class ToolRegistry:
             "translate_status": (self.translate_status, False),
             # Ren'Py 静态翻译：预览只读，安装只新建 tl/gga_<target>/ 不覆盖
             "localize_preview": (self.localize_preview, False),
-            "localize_apply": (self.localize_apply, False),
+            "localize_apply": (self.localize_apply, True),
             # Unity Localization 字符串表：预览只读，写回改该语言表的 m_Localized
             "unity_localize_preview": (self.unity_localize_preview, False),
-            "unity_localize_apply": (self.unity_localize_apply, False),
+            "unity_localize_apply": (self.unity_localize_apply, True),
         }
 
     def list_tools(self) -> list[dict]:
@@ -123,10 +130,84 @@ class ToolRegistry:
         fn, destructive = self.tools[name]
         return fn(**kw)
 
+    # -- #179 确认门：计划卡 + 一次性 token -------------------------------
+    # 每种写操作计划里绑定的参数（执行时必须与计划逐字一致）。
+    _GATED_PARAMS = {
+        "download": ("text",),
+        "extract": ("archive",),
+        "deploy": ("extracted", "game_name"),
+        "localize_apply": ("project", "template", "target", "translations"),
+        "unity_localize_apply": ("project", "locale", "table", "translations"),
+    }
+
+    @staticmethod
+    def _plan_id(action: str, params: dict) -> str:
+        raw = json.dumps({"action": action, "params": params}, sort_keys=True, ensure_ascii=False)
+        return hashlib.sha256(raw.encode()).hexdigest()[:16]
+
+    def _plan_summary(self, action: str, params: dict) -> str:
+        root = self.ws.root
+        if action == "download":
+            text = str(params["text"])
+            shown = text if len(text) <= 120 else text[:120] + "…"
+            return f"下载到 {root / 'downloads'}：{shown}"
+        if action == "extract":
+            dest = root / "extracted" / Path(str(params["archive"])).stem
+            return f"解压 {params['archive']} 到 {dest}（不删源包）"
+        if action == "deploy":
+            dest = root / "games" / str(params["game_name"])
+            return f"把 {params['extracted']} 入库为 {dest}（重名拒绝、不覆盖）"
+        if action == "localize_apply":
+            return (
+                f"为 {params['project']} 安装语言补丁 game/tl/gga_{params['target']}/"
+                f"（模板 {params['template']}，{len(params['translations'])} 条译文，不改原脚本）"
+            )
+        if action == "unity_localize_apply":
+            return (
+                f"把 {len(params['translations'])} 条译文写回 {params['project']} 的 "
+                f"Unity 字符串表 {params['table']}（{params['locale']}）"
+            )
+        return action
+
+    def action_plan(self, action: str, params: dict | None = None, **kw) -> dict:
+        """出计划卡（只读，不执行、不含 token）。params 可平铺传。"""
+        merged = {**(params or {}), **kw}
+        fields = self._GATED_PARAMS.get(action)
+        if fields is None:
+            raise ValueError(f"action 必须是 {'/'.join(self._GATED_PARAMS)} 之一，收到 {action!r}")
+        missing = [f for f in fields if f not in merged]
+        if missing:
+            raise ValueError(f"{action} 计划缺少参数：{', '.join(missing)}")
+        bound = {f: merged[f] for f in fields}
+        return {
+            "action": action,
+            "params": bound,
+            "summary": self._plan_summary(action, bound),
+            "created": time.time(),
+            "plan_id": self._plan_id(action, bound),
+        }
+
+    def _verify_gate(self, action: str, params: dict, plan, confirmation_token: str) -> None:
+        if not isinstance(plan, dict) or plan.get("action") != action:
+            raise ConfirmationRequired(
+                f"{action} 必须先调 action_plan 出计划卡，经用户确认拿到 token 后再执行"
+            )
+        if plan.get("params") != params or plan.get("plan_id") != self._plan_id(action, params):
+            raise ConfirmationRequired("计划与执行参数不一致（哈希不符），拒绝执行")
+        if not self._consume_token(confirmation_token or "", plan["plan_id"]):
+            raise ConfirmationRequired(
+                "确认 token 无效或已使用：token 只能由用户在本地确认面生成，一次性"
+            )
+
     def search(self, title: str, offline_results: list | None = None) -> list[dict]:
         return offline_results if offline_results is not None else search_vndb(title)
 
-    def download(self, text: str, op: str | None = None) -> dict:
+    def download(self, text: str, plan: dict | None = None, confirmation_token: str = "") -> dict:
+        self._verify_gate("download", {"text": text}, plan, confirmation_token)
+        return self.download_local(text)
+
+    def download_local(self, text: str, op: str | None = None) -> dict:
+        """用户在 GUI/CLI 亲自发起的下载（本人即确认），不经确认门。"""
         op = op or uuid.uuid4().hex[:12]
         self.ws.log("m1", "download", op, "started")
         r = download_with_fallbacks(text, self.ws.root / "downloads")
@@ -134,6 +215,18 @@ class ToolRegistry:
         return {**r, "operation_id": op}
 
     def extract(
+        self,
+        archive: str,
+        plan: dict | None = None,
+        confirmation_token: str = "",
+        *,
+        password: str | None = None,
+    ) -> dict:
+        # 密码不进计划卡（不落盘、不回显）；计划只绑定压缩包路径。
+        self._verify_gate("extract", {"archive": archive}, plan, confirmation_token)
+        return self.extract_local(archive, password=password)
+
+    def extract_local(
         self,
         archive: str,
         op: str | None = None,
@@ -171,7 +264,20 @@ class ToolRegistry:
             "operation_id": op,
         }
 
-    def deploy(self, extracted: str, game_name: str, op: str | None = None) -> dict:
+    def deploy(
+        self,
+        extracted: str,
+        game_name: str,
+        plan: dict | None = None,
+        confirmation_token: str = "",
+    ) -> dict:
+        self._verify_gate(
+            "deploy", {"extracted": extracted, "game_name": game_name}, plan, confirmation_token
+        )
+        return self.deploy_local(extracted, game_name)
+
+    def deploy_local(self, extracted: str, game_name: str, op: str | None = None) -> dict:
+        """用户在 GUI 亲自点的入库（本人即确认），不经确认门。"""
         import shutil
 
         op = op or uuid.uuid4().hex[:12]
@@ -245,11 +351,58 @@ class ToolRegistry:
         ]
         return plan
 
+    # token 跨进程共享：GUI/API 确认面与 MCP server 是两个进程，
+    # 内存字典过不去。落工作区隐藏文件，只存 token 的 SHA256、
+    # 绑定 plan_id、30 分钟过期、消费即删（一次性）。
+    _TOKEN_TTL_SECONDS = 1800
+
+    def _token_store_path(self) -> Path:
+        return self.ws.root / ".gg_confirm_tokens.json"
+
+    def _load_tokens(self) -> dict:
+        try:
+            data = json.loads(self._token_store_path().read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _save_tokens(self, store: dict) -> None:
+        path = self._token_store_path()
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(store), encoding="utf-8")
+        with contextlib.suppress(OSError):
+            os.chmod(tmp, 0o600)
+        tmp.replace(path)
+
     def issue_confirmation(self, plan_id: str) -> str:
-        """只应由本地 CLI 调用（用户在场）。"""
+        """只应由本地确认面调用（用户在场确认后）。"""
         token = secrets.token_hex(16)
+        store = self._load_tokens()
+        now = time.time()
+        store = {k: v for k, v in store.items() if v.get("expires_at", 0) > now}
+        store[hashlib.sha256(token.encode()).hexdigest()] = {
+            "plan_id": plan_id,
+            "expires_at": now + self._TOKEN_TTL_SECONDS,
+        }
+        self._save_tokens(store)
         self._tokens[token] = plan_id
         return token
+
+    def _consume_token(self, token: str, plan_id: str) -> bool:
+        if not token:
+            return False
+        if self._tokens.pop(token, None) == plan_id:
+            # 同进程发放的也要把文件里那份一并消费，防跨进程重放
+            store = self._load_tokens()
+            if store.pop(hashlib.sha256(token.encode()).hexdigest(), None) is not None:
+                self._save_tokens(store)
+            return True
+        store = self._load_tokens()
+        entry = store.pop(hashlib.sha256(token.encode()).hexdigest(), None)
+        if entry is None:
+            return False
+        self._save_tokens(store)
+        return entry.get("plan_id") == plan_id and entry.get("expires_at", 0) > time.time()
 
     def cleanup_execute(self, plan: dict, confirmation_token: str = "") -> dict:
         # 重新算计划哈希：只比 plan_id 的话，外部 agent 改 items 保留 id 就能删别的（实测漏洞）
@@ -258,7 +411,7 @@ class ToolRegistry:
         ).hexdigest()[:16]
         if actual != plan.get("plan_id"):
             raise ConfirmationRequired("清理计划被篡改（哈希不符），拒绝执行")
-        if self._tokens.pop(confirmation_token, None) != plan.get("plan_id"):
+        if not self._consume_token(confirmation_token, plan.get("plan_id")):
             raise ConfirmationRequired("清理需要 CLI 生成的一次性确认 token")
         moved = []
         for item in plan["items"]:
@@ -388,6 +541,28 @@ class ToolRegistry:
         }
 
     def localize_apply(
+        self,
+        project: str,
+        template: str,
+        target: str,
+        translations: dict[str, str],
+        plan: dict | None = None,
+        confirmation_token: str = "",
+    ) -> dict:
+        self._verify_gate(
+            "localize_apply",
+            {
+                "project": project,
+                "template": template,
+                "target": target,
+                "translations": translations,
+            },
+            plan,
+            confirmation_token,
+        )
+        return self.localize_apply_local(project, template, target, translations)
+
+    def localize_apply_local(
         self, project: str, template: str, target: str, translations: dict[str, str]
     ) -> dict:
         """用模型译文安装独立语言补丁：只新建 game/tl/gga_<target>/，不改原脚本、不覆盖。"""
@@ -427,6 +602,28 @@ class ToolRegistry:
         return preview(self._localize_project(project), locale, table, offset, limit)
 
     def unity_localize_apply(
+        self,
+        project: str,
+        locale: str,
+        table: str,
+        translations: dict[str, str],
+        plan: dict | None = None,
+        confirmation_token: str = "",
+    ) -> dict:
+        self._verify_gate(
+            "unity_localize_apply",
+            {
+                "project": project,
+                "locale": locale,
+                "table": table,
+                "translations": translations,
+            },
+            plan,
+            confirmation_token,
+        )
+        return self.unity_localize_apply_local(project, locale, table, translations)
+
+    def unity_localize_apply_local(
         self, project: str, locale: str, table: str, translations: dict[str, str]
     ) -> dict:
         """按 id 把译文写回 Unity Localization 字符串表的 m_Localized，保存后重载校验。"""
@@ -442,10 +639,10 @@ def run_pipeline(ws: Workspace, source: str, game_name: str) -> dict:
     if Path(source).exists():
         archive = source
     else:
-        r = reg.download(source, op)
+        r = reg.download_local(source, op)
         if "path" not in r:
             return {"ok": False, "stage": "download", **r}
         archive = r["path"]
-    ex = reg.extract(archive, op)
-    dep = reg.deploy(ex["dest"], game_name, op)
+    ex = reg.extract_local(archive, op)
+    dep = reg.deploy_local(ex["dest"], game_name, op)
     return {"ok": True, "operation_id": op, "extract": ex, "deploy": dep}

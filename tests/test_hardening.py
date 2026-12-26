@@ -112,7 +112,7 @@ def _ws_with_game(tmp_path):
 def test_confirmation_token_one_time_and_tamper(tmp_path):
     ws, arc = _ws_with_game(tmp_path)
     reg = ToolRegistry(ws)
-    reg.extract(str(arc))
+    reg.extract_local(str(arc))
     plan = reg.cleanup_plan()
     token = reg.issue_confirmation(plan["plan_id"])
     tampered = {**plan, "items": plan["items"] + [{"path": "/etc/hosts", "size": 1, "zone": "x"}]}
@@ -126,9 +126,15 @@ def test_confirmation_token_one_time_and_tamper(tmp_path):
 def test_deploy_traversal_rejected(tmp_path):
     ws, arc = _ws_with_game(tmp_path)
     reg = ToolRegistry(ws)
-    ex = reg.extract(str(arc))
+    ex = reg.extract_local(str(arc))
+    plan = reg.action_plan("deploy", {"extracted": ex["dest"], "game_name": "../../evil"})
     with pytest.raises(ConfirmationRequired):
-        reg.deploy(ex["dest"], "../../evil")
+        reg.deploy(
+            ex["dest"],
+            "../../evil",
+            plan=plan,
+            confirmation_token=reg.issue_confirmation(plan["plan_id"]),
+        )
     assert run_pipeline(ws, str(tmp_path / "missing.zip"), "X")["ok"] is False
 
 

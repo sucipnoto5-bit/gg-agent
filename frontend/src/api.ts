@@ -2,7 +2,7 @@
 // token、错误形态、SSE 解析都收在这里，页面只管显示诚实的状态。
 
 import type {
-  PanEntry,
+  ActionPlan, PanEntry,
   ApiEndpoints, ApiErrorBody, ApiRequest, ApiResponse, JobsQuery, SidecarEvent, SidecarInfo, Zone,
 } from "./types/api";
 
@@ -374,6 +374,14 @@ export const api = {
     post<"cleanupConfirm">("/api/cleanup/confirm", { plan_id, confirmed: true }),
   cleanupExecute: (plan_id: string, confirmation_token: string) =>
     post<"cleanupExecute">("/api/cleanup/execute", { plan_id, confirmation_token }),
+  // #179 写操作确认门：计划卡 → 用户确认发 token → 执行（与 MCP 同一套）
+  actionPlan: (action: ActionPlan["action"], params: Record<string, unknown>) =>
+    post<"actionPlan">("/api/actions/plan", { action, params }),
+  actionConfirm: (plan_id: string) =>
+    post<"actionConfirm">("/api/actions/confirm", { plan_id, confirmed: true }),
+  actionExecute: (plan_id: string, confirmation_token: string) =>
+    post<"actionExecute">("/api/actions/execute", { plan_id, confirmation_token }),
+  actionPlans: () => request<ApiResponse<"actionPlans">>("GET", "/api/actions/plans"),
   // 隔离区：恢复是单人单份（一次一条），过期清理可整批或挑子集；确认
   // 要显式 acknowledge_permanent，因为清理是真删，不进回收站。
   quarantine: () => request<ApiResponse<"quarantine">>("GET", "/api/quarantine"),

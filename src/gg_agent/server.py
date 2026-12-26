@@ -307,6 +307,7 @@ class SidecarApp:
         self._switching = False
         self._job_ctl: dict[str, dict] = {}
         self._cleanup_plans: dict[str, dict] = {}
+        self._action_plans: dict[str, dict] = {}
         self._uninstall_plans: dict[str, dict] = {}
         self._quarantine_restore_plans: dict[str, dict] = {}
         self._quarantine_purge_plans: dict[str, dict] = {}
@@ -1208,6 +1209,7 @@ class SidecarApp:
                     "uninstall": len(self._uninstall_plans),
                 }
                 self._cleanup_plans.clear()
+                self._action_plans.clear()
                 self._uninstall_plans.clear()
                 # Agent 会话钉的是旧工作区（cwd/fs 边界/MCP root），切换即关。
                 self._agent.close_all()
@@ -1983,7 +1985,8 @@ class SidecarApp:
             raise _bad("invalid_game_name", "game_name 不能为空")
         with self._destructive:
             try:
-                result = self.reg.deploy(str(src), name.strip())
+                # GUI 里用户亲自点入库 = 本人确认，走 local 实现（#179 门管 Agent 面）
+                result = self.reg.deploy_local(str(src), name.strip())
             except ConfirmationRequired as e:
                 raise ApiError(409, "deploy_conflict", str(e)) from e
         publish_event("library", {"stage": "deployed", "game": name.strip()})
@@ -2493,7 +2496,7 @@ class SidecarApp:
                 return found or password
 
             check_cancel(should_cancel)
-            result = self.reg.extract(
+            result = self.reg.extract_local(
                 str(archive),
                 password_for=password_for,
                 on_progress=progress,
@@ -3241,6 +3244,54 @@ class SidecarApp:
         quarantined = [self.rel(p) or p for p in result["quarantined"]]
         publish_event("cleanup", {"stage": "done", "quarantined": len(quarantined)})
         return {"quarantined": quarantined, "restorable": True}
+
+    # -- #179 写操作确认门（与 MCP 同一套计划+token）----------------------
+    def action_plan(self, body: dict) -> dict:
+        action = body.get("action")
+        params = body.get("params") if isinstance(body.get("params"), dict) else {}
+        if not isinstance(action, str):
+            raise _bad("invalid_action", "action 必须是字符串")
+        try:
+            plan = self.reg.action_plan(action, params)
+        except ValueError as e:
+            raise _bad("invalid_action_plan", str(e)) from e
+        self._store_plan(self._action_plans, plan["plan_id"], plan)
+        # 计划卡不含 token；token 只在用户确认后由 confirm 发放。
+        return {"plan": plan}
+
+    def action_plans(self) -> dict:
+        """待用户确认的写操作计划卡（Agent 经 MCP/API 出的计划）。"""
+        now = time.time()
+        plans = [
+            entry["plan"]
+            for entry in self._action_plans.values()
+            if not entry["executed"] and now - entry["created_at"] <= PLAN_TTL_SECONDS
+        ]
+        return {"plans": plans}
+
+    def action_confirm(self, body: dict) -> dict:
+        entry = self._get_plan(self._action_plans, body.get("plan_id"), "操作")
+        self._require_confirmed(body, entry)
+        token = self.reg.issue_confirmation(entry["plan"]["plan_id"])
+        return {"plan_id": entry["plan"]["plan_id"], "confirmation_token": token}
+
+    def action_execute(self, body: dict) -> dict:
+        entry = self._get_plan(self._action_plans, body.get("plan_id"), "操作")
+        if entry["executed"]:
+            raise ApiError(409, "plan_already_executed", "这份计划已经执行过了，确认不能重放")
+        plan = entry["plan"]
+        fn = getattr(self.reg, plan["action"])
+        with self._destructive:
+            try:
+                result = fn(
+                    **plan["params"],
+                    plan=plan,
+                    confirmation_token=str(body.get("confirmation_token") or ""),
+                )
+            except ConfirmationRequired as e:
+                raise ApiError(403, "confirmation_invalid", str(e)) from e
+            entry["executed"] = True
+        return {"action": plan["action"], "result": result}
 
     # -- 隔离区：列表 / 恢复 / 过期清理（issue #59）--------------------------
     # 枚举口径同 storage_report：根目录 .quarantine（清理/卸载）+ 各区
@@ -4887,6 +4938,10 @@ def make_server(
                     ("POST", "/api/cleanup/plan"): lambda: (200, app.cleanup_plan(body)),
                     ("POST", "/api/cleanup/confirm"): lambda: (200, app.cleanup_confirm(body)),
                     ("POST", "/api/cleanup/execute"): lambda: (200, app.cleanup_execute(body)),
+                    ("POST", "/api/actions/plan"): lambda: (200, app.action_plan(body)),
+                    ("GET", "/api/actions/plans"): lambda: (200, app.action_plans()),
+                    ("POST", "/api/actions/confirm"): lambda: (200, app.action_confirm(body)),
+                    ("POST", "/api/actions/execute"): lambda: (200, app.action_execute(body)),
                     ("GET", "/api/quarantine"): lambda: (200, app.quarantine_list()),
                     ("POST", "/api/quarantine/restore/plan"): lambda: (
                         200,

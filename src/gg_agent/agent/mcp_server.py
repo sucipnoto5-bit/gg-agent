@@ -1,7 +1,10 @@
 """stdio MCP server（D9）：JSON-RPC 2.0，一行一条。
 
-cleanup 只暴露计划+执行已确认计划，确认 token 必须来自本地 CLI，
-外部 agent 没有直接删的通道。商业客户端实测待人工，协议层用自写客户端验。
+写工作区的工具（download/extract/deploy/localize_apply/
+unity_localize_apply/cleanup_execute，#179）只暴露「计划卡+执行已确认
+计划」：先调 action_plan 出计划，用户在本地确认面确认后发放一次性
+token（token 不在 plan 里），外部 agent 没有绕过确认直写的通道。
+商业客户端实测待人工，协议层用自写客户端验。
 
 #167 补全：工具描述写「什么时候用、参数怎么填、副作用、返回什么」（中英
 各一句）、inputSchema 逐参数带 description、tools/list 带 MCP 标准标注
@@ -33,7 +36,7 @@ def _annotations(ro: bool, destr: bool, idem: bool, world: bool) -> dict:
 
 
 # 每个工具：什么时候用、参数怎么填、副作用与返回（中英各一句）+ 标注。
-# 与 ToolRegistry 的 destructive 标记一致：只有 cleanup_execute 是破坏性。
+# 与 ToolRegistry 的 destructive 标记一致：写工作区的工具都走确认门。
 _TOOL_SPECS: dict[str, dict] = {
     "search_resources": {
         "description": (
@@ -52,12 +55,35 @@ _TOOL_SPECS: dict[str, dict] = {
             "required": ["title"],
         },
     },
+    "action_plan": {
+        "description": (
+            "为写操作（download/extract/deploy/localize_apply/unity_localize_apply）"
+            "生成计划卡：只出计划不执行、不含 token；把 summary 给用户看，用户在本地"
+            "确认后拿到 confirmation_token，再调对应工具执行。Create a plan card for a "
+            "write action; execution needs the user's one-time confirmation token."
+        ),
+        "annotations": _annotations(ro=True, destr=False, idem=False, world=False),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "description": "download/extract/deploy/localize_apply/unity_localize_apply",
+                },
+                "params": {
+                    "type": "object",
+                    "description": "该操作的全部参数（与执行时逐字一致）/ Action parameters",
+                },
+            },
+            "required": ["action", "params"],
+        },
+    },
     "download": {
         "description": (
             "把分享文案或直链下载到工作区 downloads/（产生新文件，访问外部网络）。"
             "Download a share text or direct URL into downloads/ (creates files, network)."
         ),
-        "annotations": _annotations(ro=False, destr=False, idem=False, world=True),
+        "annotations": _annotations(ro=False, destr=True, idem=False, world=True),
         "schema": {
             "type": "object",
             "properties": {
@@ -68,8 +94,16 @@ _TOOL_SPECS: dict[str, dict] = {
                         "网盘文案需已配置网盘引擎 / Full share text or one direct URL"
                     ),
                 },
+                "plan": {
+                    "type": "object",
+                    "description": "action_plan 返回的计划卡，原样传入 / Plan card",
+                },
+                "confirmation_token": {
+                    "type": "string",
+                    "description": "用户确认后发放的一次性 token / One-time token",
+                },
             },
-            "required": ["text"],
+            "required": ["text", "plan", "confirmation_token"],
         },
     },
     "extract": {
@@ -77,7 +111,7 @@ _TOOL_SPECS: dict[str, dict] = {
             "解压压缩包到工作区 extracted/<名称>/（产生新文件，不删除源包）。"
             "Extract an archive into extracted/<name>/ (creates files, keeps the source)."
         ),
-        "annotations": _annotations(ro=False, destr=False, idem=False, world=False),
+        "annotations": _annotations(ro=False, destr=True, idem=False, world=False),
         "schema": {
             "type": "object",
             "properties": {
@@ -85,8 +119,16 @@ _TOOL_SPECS: dict[str, dict] = {
                     "type": "string",
                     "description": "压缩包路径，相对工作区根或绝对路径 / Archive path",
                 },
+                "plan": {
+                    "type": "object",
+                    "description": "action_plan 返回的计划卡，原样传入 / Plan card",
+                },
+                "confirmation_token": {
+                    "type": "string",
+                    "description": "用户确认后发放的一次性 token / One-time token",
+                },
             },
-            "required": ["archive"],
+            "required": ["archive", "plan", "confirmation_token"],
         },
     },
     "deploy": {
@@ -94,7 +136,7 @@ _TOOL_SPECS: dict[str, dict] = {
             "把 extract 的产物目录复制入库为 games/<game_name>/（重名会被拒绝，"
             "不覆盖）。Copy an extracted directory into games/<game_name>."
         ),
-        "annotations": _annotations(ro=False, destr=False, idem=False, world=False),
+        "annotations": _annotations(ro=False, destr=True, idem=False, world=False),
         "schema": {
             "type": "object",
             "properties": {
@@ -106,8 +148,16 @@ _TOOL_SPECS: dict[str, dict] = {
                     "type": "string",
                     "description": "入库游戏名，不能含路径分隔符 / Game name, no path separators",
                 },
+                "plan": {
+                    "type": "object",
+                    "description": "action_plan 返回的计划卡，原样传入 / Plan card",
+                },
+                "confirmation_token": {
+                    "type": "string",
+                    "description": "用户确认后发放的一次性 token / One-time token",
+                },
             },
-            "required": ["extracted", "game_name"],
+            "required": ["extracted", "game_name", "plan", "confirmation_token"],
         },
     },
     "cleanup_plan": {
@@ -248,7 +298,7 @@ _TOOL_SPECS: dict[str, dict] = {
             "标签和条目完整性，再写入新目录；不改原脚本，已有目录拒绝覆盖。Install a validated "
             "Ren'Py language patch from translated units (creates a new tl directory only)."
         ),
-        "annotations": _annotations(ro=False, destr=False, idem=False, world=False),
+        "annotations": _annotations(ro=False, destr=True, idem=False, world=False),
         "schema": {
             "type": "object",
             "properties": {
@@ -279,8 +329,23 @@ _TOOL_SPECS: dict[str, dict] = {
                     ),
                     "additionalProperties": {"type": "string"},
                 },
+                "plan": {
+                    "type": "object",
+                    "description": "action_plan 返回的计划卡，原样传入 / Plan card",
+                },
+                "confirmation_token": {
+                    "type": "string",
+                    "description": "用户确认后发放的一次性 token / One-time token",
+                },
             },
-            "required": ["project", "template", "target", "translations"],
+            "required": [
+                "project",
+                "template",
+                "target",
+                "translations",
+                "plan",
+                "confirmation_token",
+            ],
         },
     },
     "unity_localize_preview": {
@@ -325,7 +390,7 @@ _TOOL_SPECS: dict[str, dict] = {
             "的对应条目，保存后重载校验；占位符与标签必须保留）。Write translated strings back "
             "into a Unity Localization string table (validates placeholders/tags, reload-checks)."
         ),
-        "annotations": _annotations(ro=False, destr=False, idem=False, world=False),
+        "annotations": _annotations(ro=False, destr=True, idem=False, world=False),
         "schema": {
             "type": "object",
             "properties": {
@@ -353,8 +418,23 @@ _TOOL_SPECS: dict[str, dict] = {
                     ),
                     "additionalProperties": {"type": "string"},
                 },
+                "plan": {
+                    "type": "object",
+                    "description": "action_plan 返回的计划卡，原样传入 / Plan card",
+                },
+                "confirmation_token": {
+                    "type": "string",
+                    "description": "用户确认后发放的一次性 token / One-time token",
+                },
             },
-            "required": ["project", "locale", "table", "translations"],
+            "required": [
+                "project",
+                "locale",
+                "table",
+                "translations",
+                "plan",
+                "confirmation_token",
+            ],
         },
     },
 }
@@ -364,8 +444,8 @@ def _humanize_tool_error(e: Exception) -> str:
     """工具报错转人话并给下一步，不外露 Python 类名（#167 第 5 条）。"""
     if isinstance(e, ConfirmationRequired):
         return (
-            f"需要用户确认：{e}。先调 cleanup_plan 出计划，"
-            "再由用户在存储与清理页确认后拿确认 token，才可重试。"
+            f"需要用户确认：{e}。先调 action_plan（清理调 cleanup_plan）出计划卡，"
+            "把计划给用户看，用户在本地确认后拿一次性 token，才可重试。"
         )
     if isinstance(e, FileNotFoundError):
         return f"文件或目录不存在：{e}。先用 library_games 确认路径，再重试。"

@@ -33,9 +33,13 @@ def test_deploy_refuses_overwrite(tmp_path):
     src.mkdir()
     (src / "a").write_text("1")
     reg = ToolRegistry(ws)
-    reg.deploy(str(src), "G")
+    plan = reg.action_plan("deploy", {"extracted": str(src), "game_name": "G"})
+    reg.deploy(str(src), "G", plan=plan, confirmation_token=reg.issue_confirmation(plan["plan_id"]))
+    plan2 = reg.action_plan("deploy", {"extracted": str(src), "game_name": "G"})
     with pytest.raises(ConfirmationRequired):
-        reg.deploy(str(src), "G")
+        reg.deploy(
+            str(src), "G", plan=plan2, confirmation_token=reg.issue_confirmation(plan2["plan_id"])
+        )
 
 
 def test_cleanup_plan_excludes_save_dirs(tmp_path):

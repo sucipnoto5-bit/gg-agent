@@ -1,0 +1,5 @@
+.action-plan-card { background: var(--glass-bg); padding: 16px; border: var(--hairline); border-radius: 16px; }
+.action-plan-head { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; font-weight: 600; }
+.action-plan-summary { margin: 0 0 6px; overflow-wrap: anywhere; }
+.action-plan-note { margin: 0; font-size: 12px; color: rgb(var(--muted)); }
+.action-plan-card .choices { display: flex; gap: 8px; margin-top: 14px; }

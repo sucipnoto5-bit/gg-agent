@@ -1091,4 +1091,7 @@ export const en: Messages = {
   "正在上传网页壁纸资源": "Uploading web wallpaper assets",
   "正在生成预览图…": "Generating preview image…",
   "正在写入壁纸仓库…": "Writing to the wallpaper repository…",
+  "待确认的操作": "Action awaiting confirmation",
+  "确认后才会执行；确认凭证只能用一次，计划内容改动会失效。": "It runs only after you confirm; the confirmation credential works once and any change to the plan invalidates it.",
+  "确认执行": "Confirm and run",
 };

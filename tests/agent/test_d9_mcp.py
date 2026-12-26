@@ -5,7 +5,17 @@ import subprocess
 import sys
 from pathlib import Path
 
+from gg_agent.agent.tools import ToolRegistry, Workspace
 from tests.fixtures.make_fixtures import make_all
+
+
+def _confirmed(c, ws_root, action, params):
+    """#179：先经 MCP 出计划卡，用户在本地确认面（此处同工作区
+    Registry）确认发 token，再带 plan+token 执行。"""
+    plan = json.loads(c.tool("action_plan", action=action, params=params)["content"][0]["text"])
+    token = ToolRegistry(Workspace(ws_root)).issue_confirmation(plan["plan_id"])
+    return {**params, "plan": plan, "confirmation_token": token}
+
 
 RENPY_TEMPLATE = """translate template start_1:
 
@@ -64,10 +74,26 @@ def test_mcp_end_to_end(tmp_path):
             "cleanup_plan",
             "cleanup_execute",
         } <= set(names)
-        ex = json.loads(c.tool("extract", archive=str(fx["nested"]))["content"][0]["text"])
+        # 无 token 直写被拒（#179）
+        denied_write = c.tool("extract", archive=str(fx["nested"]))
+        assert denied_write.get("isError")
+        ex = json.loads(
+            c.tool(
+                "extract",
+                **_confirmed(c, tmp_path / "ws", "extract", {"archive": str(fx["nested"])}),
+            )["content"][0]["text"]
+        )
         assert any("game.exe" in f for f in ex["files"])
         dep = json.loads(
-            c.tool("deploy", extracted=ex["dest"], game_name="McpGame")["content"][0]["text"]
+            c.tool(
+                "deploy",
+                **_confirmed(
+                    c,
+                    tmp_path / "ws",
+                    "deploy",
+                    {"extracted": ex["dest"], "game_name": "McpGame"},
+                ),
+            )["content"][0]["text"]
         )
         assert "McpGame" in dep["path"]
         plan = json.loads(c.tool("cleanup_plan")["content"][0]["text"])
@@ -98,7 +124,7 @@ def test_mcp_tools_list_has_descriptions_and_annotations(tmp_path):
     c = Client(tmp_path / "ws")
     try:
         tools = {t["name"]: t for t in c.call("tools/list")["result"]["tools"]}
-        assert len(tools) == 16
+        assert len(tools) == 17
         # 描述不再是 "GG-Agent <name>" 占位
         for t in tools.values():
             assert not t["description"].startswith("GG-Agent ")
@@ -115,12 +141,12 @@ def test_mcp_tools_list_has_descriptions_and_annotations(tmp_path):
         lp = tools["localize_preview"]
         assert lp["annotations"]["readOnlyHint"] is True
         la = tools["localize_apply"]
-        assert la["annotations"]["destructiveHint"] is False
+        assert la["annotations"]["destructiveHint"] is True  # #179 写操作走确认门
         assert la["inputSchema"]["properties"]["translations"]["description"]
         up = tools["unity_localize_preview"]
         assert up["annotations"]["readOnlyHint"] is True
         ua = tools["unity_localize_apply"]
-        assert ua["annotations"]["destructiveHint"] is False
+        assert ua["annotations"]["destructiveHint"] is True
         assert ua["inputSchema"]["properties"]["translations"]["description"]
     finally:
         c.p.terminate()
@@ -148,19 +174,33 @@ def test_mcp_renpy_localize_tools(tmp_path):
         }
         bad = c.tool(
             "localize_apply",
-            project="games/demo",
-            template="template",
-            target="zh_hans",
-            translations={"x": "y"},
+            **_confirmed(
+                c,
+                ws,
+                "localize_apply",
+                {
+                    "project": "games/demo",
+                    "template": "template",
+                    "target": "zh_hans",
+                    "translations": {"x": "y"},
+                },
+            ),
         )
         assert bad.get("isError") and "缺少" in bad["content"][0]["text"]
         applied = json.loads(
             c.tool(
                 "localize_apply",
-                project="games/demo",
-                template="template",
-                target="zh_hans",
-                translations=translations,
+                **_confirmed(
+                    c,
+                    ws,
+                    "localize_apply",
+                    {
+                        "project": "games/demo",
+                        "template": "template",
+                        "target": "zh_hans",
+                        "translations": translations,
+                    },
+                ),
             )["content"][0]["text"]
         )
         assert applied["language"] == "gga_zh_hans" and applied["units"] == 3
@@ -170,10 +210,17 @@ def test_mcp_renpy_localize_tools(tmp_path):
         assert '    new "开始"' in text
         again = c.tool(
             "localize_apply",
-            project="games/demo",
-            template="template",
-            target="zh_hans",
-            translations=translations,
+            **_confirmed(
+                c,
+                ws,
+                "localize_apply",
+                {
+                    "project": "games/demo",
+                    "template": "template",
+                    "target": "zh_hans",
+                    "translations": translations,
+                },
+            ),
         )
         assert again.get("isError") and "拒绝覆盖" in again["content"][0]["text"]
         outside = c.tool("localize_preview", project=str(tmp_path), template="template")
@@ -186,7 +233,10 @@ def test_mcp_tool_errors_are_humanized(tmp_path):
     c = Client(tmp_path / "ws")
     try:
         # 文件不存在：不外露 FileNotFoundError 类名，给下一步
-        r = c.tool("extract", archive=str(tmp_path / "nope.zip"))
+        r = c.tool(
+            "extract",
+            **_confirmed(c, tmp_path / "ws", "extract", {"archive": str(tmp_path / "nope.zip")}),
+        )
         assert r.get("isError")
         text = r["content"][0]["text"]
         assert "FileNotFoundError" not in text
@@ -196,6 +246,6 @@ def test_mcp_tool_errors_are_humanized(tmp_path):
         assert r.get("isError")
         text = r["content"][0]["text"]
         assert "ConfirmationRequired" not in text
-        assert "存储与清理页" in text
+        assert "action_plan" in text
     finally:
         c.p.terminate()

@@ -508,6 +508,15 @@ export interface UninstallPlan {
   detail: string;
 }
 
+/** #179 写操作计划卡：不含 token，确认后才发放一次性凭证。 */
+export interface ActionPlan {
+  plan_id: string;
+  action: "download" | "extract" | "deploy" | "localize_apply" | "unity_localize_apply";
+  params: Record<string, unknown>;
+  summary: string;
+  created: number;
+}
+
 export type ConfirmRequest = { plan_id: string; confirmed: true };
 export type PlanConfirmation = { plan_id: string; confirmation_token: string };
 
@@ -1146,6 +1155,10 @@ export interface ApiEndpoints {
   cleanupPlan: Endpoint<{ paths?: string[] }, CleanupPlan>;
   cleanupConfirm: Endpoint<ConfirmRequest, PlanConfirmation>;
   cleanupExecute: Endpoint<PlanConfirmation, CleanupResult>;
+  actionPlan: Endpoint<{ action: ActionPlan["action"]; params: Record<string, unknown> }, { plan: ActionPlan }>;
+  actionConfirm: Endpoint<ConfirmRequest, PlanConfirmation>;
+  actionExecute: Endpoint<PlanConfirmation, { action: string; result: Record<string, unknown> }>;
+  actionPlans: Endpoint<void, { plans: ActionPlan[] }>;
   // 隔离区（issue #59）：恢复和过期清理都走 计划→确认→执行；确认发一次性
   // token（绑计划），执行时计划内容变了就 422 safety_error，得重新走一遍。
   quarantine: Endpoint<void, QuarantineList>;

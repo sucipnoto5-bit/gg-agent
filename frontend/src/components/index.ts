@@ -8,3 +8,4 @@ export { FriendlyEmptyState, type FriendlyEmptyStateProps } from "./FriendlyEmpt
 export { Skeleton, type SkeletonProps } from "./Skeleton";
 export { TranslateOverlay } from "./TranslateOverlay";
 export { PanHub } from "./PanHub";
+export { ActionPlanCard, type ActionPlanCardProps } from "./ActionPlanCard";
