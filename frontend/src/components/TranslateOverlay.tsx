@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { SidecarError, errorText, request, subscribeEvents } from "../api";
+import { tZh, useT, type T } from "../i18n";
 import { clipboardErrorText } from "../shell/model";
 import "./TranslateOverlay.css";
 
@@ -33,17 +34,20 @@ interface ClipStatus {
   detail: string;
 }
 
-const KIND_LABEL: Record<string, string> = {
-  ollama: "Ollama 本地模型",
-  openai_compatible: "OpenAI 兼容 API（自备 key）",
-  microsoft_free: "微软免费（非官方）",
-  google_free: "谷歌免费（非官方）",
-};
+function kindLabel(kind: string, t: T = tZh): string {
+  return {
+    ollama: t("Ollama 本地模型"),
+    openai_compatible: t("OpenAI 兼容 API（自备 key）"),
+    microsoft_free: t("微软免费（非官方）"),
+    google_free: t("谷歌免费（非官方）"),
+  }[kind] ?? kind;
+}
 
 /** 悬浮译文窗（#36 内置翻译层）：原文+译文、后端切换、字号/透明度、
  * 手动输入、剪贴板开关。SSE translate 事件实时更新（Luna/剪贴板来源）。
  * Tauri 置顶窗口待 Windows 真机，本组件先以页面悬浮层形态落地。 */
 export function TranslateOverlay() {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const [backends, setBackends] = useState<Backend[]>([]);
   const [note, setNote] = useState("");
@@ -129,7 +133,7 @@ export function TranslateOverlay() {
       setClipScope(st.backend_scope || "");
       setPendingCloud(null);
       setError("");
-      if (!st.running) setError(st.detail || "剪贴板监听没起来");
+      if (!st.running) setError(st.detail || t("剪贴板监听没起来"));
     } catch (e) {
       if (e instanceof SidecarError && e.code === "clipboard_cloud_confirm_required") {
         const kinds = e.details?.kinds;
@@ -158,23 +162,23 @@ export function TranslateOverlay() {
     return (
       <button type="button" className="gga-translate-fab"
         onClick={() => { setOpen(true); void loadBackends(); }}>
-        译
+        {t("译")}
       </button>
     );
   }
   return (
-    <section className="gga-translate" style={{ opacity }} aria-label="内置翻译悬浮窗">
+    <section className="gga-translate" style={{ opacity }} aria-label={t("内置翻译悬浮窗")}>
       <header>
-        <strong>内置翻译</strong>
-        <span className="muted">不依赖 Luna</span>
+        <strong>{t("内置翻译")}</strong>
+        <span className="muted">{t("不依赖 Luna")}</span>
         <button type="button" onClick={() => { setOpen(false); setPendingCloud(null); }}>
-          收起
+          {t("收起")}
         </button>
       </header>
       {clipboardOn && clipScope === "cloud" ? (
         <div className="gga-translate-listening" role="status">
-          <span>云端剪贴板监听中：复制的内容会发往云端翻译</span>
-          <button type="button" onClick={() => void stopClipboard()}>暂停</button>
+          <span>{t("云端剪贴板监听中：复制的内容会发往云端翻译")}</span>
+          <button type="button" onClick={() => void stopClipboard()}>{t("暂停")}</button>
         </div>
       ) : null}
       {current ? (
@@ -182,77 +186,76 @@ export function TranslateOverlay() {
           <p className="gga-translate-src">{current.text}</p>
           <p className="gga-translate-tgt">{current.translation}</p>
           <p className="muted">
-            {KIND_LABEL[current.backend] ?? current.backend}
-            {current.cached ? " · 缓存" : ""}{current.source ? ` · ${current.source}` : ""}
+            {kindLabel(current.backend, t)}
+            {current.cached ? t(" · 缓存") : ""}{current.source ? t(" · {source}", { source: current.source }) : ""}
           </p>
         </div>
       ) : (
-        <p className="muted">还没有译文。启用后端后，Luna 原文或剪贴板复制会自动翻到这里。</p>
+        <p className="muted">{t("还没有译文。启用后端后，Luna 原文或剪贴板复制会自动翻到这里。")}</p>
       )}
       {error ? <p className="error">{error}</p> : null}
       <div className="gga-translate-row">
         <input value={manual} onChange={(e) => setManual(e.target.value)}
-          placeholder="手动输入原文" aria-label="手动输入原文" />
-        <button type="button" onClick={() => void translateManual()}>翻译</button>
+          placeholder={t("手动输入原文")} aria-label={t("手动输入原文")} />
+        <button type="button" onClick={() => void translateManual()}>{t("翻译")}</button>
         <button type="button" disabled={pendingCloud !== null}
           onClick={() => void (clipboardOn ? stopClipboard() : startClipboard())}>
-          剪贴板{clipboardOn ? "关" : "开"}
+          {t("剪贴板")}{clipboardOn ? t("关") : t("开")}
         </button>
       </div>
       {pendingCloud ? (
-        <div className="gga-translate-confirm" role="alertdialog" aria-label="开启云端剪贴板翻译？">
+        <div className="gga-translate-confirm" role="alertdialog" aria-label={t("开启云端剪贴板翻译？")}>
           <p>
-            <strong>开启云端剪贴板翻译？</strong>
-            开启后，你复制的文本会发送到当前配置的云端翻译服务
-            {pendingCloud.length
-              ? `（${pendingCloud.map((k) => KIND_LABEL[k] ?? k).join("、")}）` : ""}
-            ，这些文字会离开这台电脑。默认不发送，点「确认并开启」后才开始监听，
-            每次重新开启都需要再次确认。程序会自动跳过密码、验证码、密钥等常见敏感内容，
-            但无法保证 100% 识别；开启期间请勿复制私密内容。只想本地翻译可取消，改用本地 Ollama。
+            <strong>{t("开启云端剪贴板翻译？")}</strong>
+            {t("开启后，你复制的文本会发送到当前配置的云端翻译服务{backends}，这些文字会离开这台电脑。默认不发送，点「确认并开启」后才开始监听，每次重新开启都需要再次确认。程序会自动跳过密码、验证码、密钥等常见敏感内容，但无法保证 100% 识别；开启期间请勿复制私密内容。只想本地翻译可取消，改用本地 Ollama。", {
+              backends: pendingCloud.length
+                ? t("（{names}）", { names: pendingCloud.map((k) => kindLabel(k, t)).join("、") })
+                : "",
+            })}
           </p>
           <div className="gga-translate-row">
-            <button type="button" autoFocus onClick={() => setPendingCloud(null)}>取消</button>
-            <button type="button" onClick={() => void startClipboard(true)}>确认并开启</button>
+            <button type="button" autoFocus onClick={() => setPendingCloud(null)}>{t("取消")}</button>
+            <button type="button" onClick={() => void startClipboard(true)}>{t("确认并开启")}</button>
           </div>
         </div>
       ) : null}
       <fieldset>
-        <legend>翻译后端（按优先级降级）</legend>
+        <legend>{t("翻译后端（按优先级降级）")}</legend>
         {backends.map((b) => (
           <label key={b.kind} className="gga-translate-backend">
             <input type="checkbox" checked={b.enabled}
               onChange={(e) => void save(backends.map((x) =>
                 x.kind === b.kind ? { ...x, enabled: e.target.checked } : x))} />
-            {KIND_LABEL[b.kind] ?? b.kind}
-            {b.unofficial ? <em>非官方，默认关</em> : null}
+            {kindLabel(b.kind, t)}
+            {b.unofficial ? <em>{t("非官方，默认关")}</em> : null}
             {b.kind !== "microsoft_free" && b.kind !== "google_free" ? (
               <>
-                <input value={b.base_url} aria-label={`${b.kind} 端点`}
+                <input value={b.base_url} aria-label={t("{kind} 端点", { kind: b.kind })}
                   onChange={(e) => setBackends(backends.map((x) =>
                     x.kind === b.kind ? { ...x, base_url: e.target.value } : x))}
                   onBlur={() => void save(backends)} />
-                <input value={b.model} aria-label={`${b.kind} 模型`} placeholder="模型名"
+                <input value={b.model} aria-label={t("{kind} 模型", { kind: b.kind })} placeholder={t("模型名")}
                   onChange={(e) => setBackends(backends.map((x) =>
                     x.kind === b.kind ? { ...x, model: e.target.value } : x))}
                   onBlur={() => void save(backends)} />
               </>
             ) : null}
-            {b.has_key ? <span className="muted">key 已存</span> : null}
+            {b.has_key ? <span className="muted">{t("key 已存")}</span> : null}
           </label>
         ))}
         <div className="gga-translate-row">
           <input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)}
-            placeholder="OpenAI 兼容 API key（加密落库，只写不读）" aria-label="API key" />
-          <button type="button" onClick={() => void save(backends, true)}>存 key</button>
+            placeholder={t("OpenAI 兼容 API key（加密落库，只写不读）")} aria-label="API key" />
+          <button type="button" onClick={() => void save(backends, true)}>{t("存 key")}</button>
         </div>
         <p className="muted">{note}</p>
       </fieldset>
       <div className="gga-translate-row">
-        <label>字号
+        <label>{t("字号")}
           <input type="range" min={12} max={32} value={fontSize}
             onChange={(e) => setFontSize(Number(e.target.value))} />
         </label>
-        <label>透明度
+        <label>{t("透明度")}
           <input type="range" min={40} max={100} value={Math.round(opacity * 100)}
             onChange={(e) => setOpacity(Number(e.target.value) / 100)} />
         </label>

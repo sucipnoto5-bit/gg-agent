@@ -175,7 +175,7 @@ describe("背景系统", () => {
     expect(src).not.toContain("只保存在这台电脑上");
     expect(src).not.toContain("setWarning");
     expect(src).not.toContain("setNote");
-    expect(src).toContain("wallpaperImportErrorDetail(error, label)");
+    expect(src).toContain("wallpaperImportErrorDetail(error, label, t)");
     expect(src).toContain("showImportError(e, file.name)");
     const css = readFileSync(new URL("../src/shell/shell.css", import.meta.url), "utf8");
     expect(css).toContain("dialog.wall-import-error");

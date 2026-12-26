@@ -1,4 +1,5 @@
 import type { WallpaperDeleteJob } from "../api";
+import { tZh, type T } from "../i18n";
 
 export type { WallpaperDeleteJob } from "../api";
 
@@ -27,11 +28,12 @@ export function progressPercent(job: Pick<WallpaperDeleteJob, "progress">): numb
   return Math.min(100, Math.max(0, Math.round(job.progress)));
 }
 
-export function jobHeadline(job: Pick<WallpaperDeleteJob, "status">): string {
+/** 卸载弹窗标题：和 model.ts 一样带可选 t（默认中文），组件里传 useT() 的版本。 */
+export function jobHeadline(job: Pick<WallpaperDeleteJob, "status">, t: T = tZh): string {
   switch (job.status) {
-    case "done": return "壁纸已卸载完成";
-    case "error": return "壁纸卸载未完成";
-    default: return "正在卸载壁纸";
+    case "done": return t("壁纸已卸载完成");
+    case "error": return t("壁纸卸载未完成");
+    default: return t("正在卸载壁纸");
   }
 }
 

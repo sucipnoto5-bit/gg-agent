@@ -3,9 +3,14 @@ import type {
   LunaHookAssessment, LunaWsStatus, PatchAnnotation, PatchCompatibility, UnityXunityPlan, VndbMatch, VndbRelease,
 } from "../types/api";
 import type { TaskState } from "../components";
+import { tZh, type T } from "../i18n";
+
+// 这个文件里的文案函数都带一个可选的 t（默认中文）：组件里传 useT() 拿到的当前语言，
+// 单测和纯逻辑调用不传，拿到的仍是中文原文。
 
 // 独立「存档」页已移除：游戏自带存档，存档位置只在体检与卸载确认里出现；
 // 旧偏好里的「存档」会在 readPreferences 里按 pages 过滤掉，不用迁移。
+// 页面 id 用中文原文当标识符（偏好存储、导航定位都用它），显示文字经 t() 翻译 —— i18n:ignore
 export const pages = ["Agent", "游戏库", "获取游戏", "解压", "翻译工坊", "存储与清理", "设置"] as const;
 export type Page = typeof pages[number];
 export type Drawer = "tasks" | "search" | "add" | "workspace" | null;
@@ -33,7 +38,22 @@ export type Preferences = {
   order: Page[];
   hidden: Page[];
 };
-export const fixedPages: Page[] = ["Agent", "游戏库", "设置"];
+export const fixedPages: Page[] = ["Agent", "游戏库", "设置"]; // i18n:ignore 页面 id
+
+// 侧栏导航用各语言的短词（原版设计就是 获取/翻译/存储 的短标签），
+// 与页面全名分开：长名（Хранилище и очистка 这类）在 66px 窄栏里放不下。
+export function pageNavName(page: Page, t: T = tZh): string {
+  if (page === "Agent") return "Agent";
+  const short: Partial<Record<Page, string>> = {
+    游戏库: t("游戏库"),
+    获取游戏: t("获取"),
+    解压: t("解压"),
+    翻译工坊: t("翻译"),
+    存储与清理: t("存储"),
+    设置: t("设置"),
+  };
+  return short[page] ?? page;
+}
 export function visiblePages(prefs: Preferences) {
   return prefs.order.filter(page => !prefs.hidden.includes(page) || fixedPages.includes(page) || page === prefs.home);
 }
@@ -112,27 +132,27 @@ export function readPreferences(): Preferences {
   }
 }
 
-export function taskDisplay(job: Job): { state: TaskState; label?: string } {
+export function taskDisplay(job: Job, t: T = tZh): { state: TaskState; label?: string } {
   if (job.status === "failed") {
-    if (job.error?.code === "interrupted") return { state: "blocked", label: "被中断" };
+    if (job.error?.code === "interrupted") return { state: "blocked", label: t("被中断") };
     return job.error?.code === "password_required"
-      ? { state: "needs_you", label: "需要密码" } : { state: "blocked", label: "失败" };
+      ? { state: "needs_you", label: t("需要密码") } : { state: "blocked", label: t("失败") };
   }
   // 已取消不是失败也不算完成：归到「没在跑」的闲置态，靠文字说清楚。
-  if (job.status === "cancelled") return { state: "idle", label: "已取消" };
+  if (job.status === "cancelled") return { state: "idle", label: t("已取消") };
   if (job.status === "queued") return { state: "idle" };
   if (job.status === "running") {
-    return job.cancel_requested ? { state: "working", label: "正在取消" } : { state: "working" };
+    return job.cancel_requested ? { state: "working", label: t("正在取消") } : { state: "working" };
   }
   // 已交棒网盘引擎：是终态但不是「完成」，等对方，归闲置态靠文案说清。
-  if (job.status === "submitted") return { state: "idle", label: "已提交网盘" };
+  if (job.status === "submitted") return { state: "idle", label: t("已提交网盘") };
   if (job.kind === "volume-verify") {
-    if (job.result?.status === "no_checklist") return { state: "needs_you", label: "需要校验列表" };
-    if (job.result?.status === "problems") return { state: "blocked", label: "发现分卷问题" };
-    return { state: "done", label: "校验通过" };
+    if (job.result?.status === "no_checklist") return { state: "needs_you", label: t("需要校验列表") };
+    if (job.result?.status === "problems") return { state: "blocked", label: t("发现分卷问题") };
+    return { state: "done", label: t("校验通过") };
   }
   if (job.result?.route === "pan-engine" && job.result.state === "submitted") {
-    return { state: "idle", label: "已提交网盘" };
+    return { state: "idle", label: t("已提交网盘") };
   }
   return { state: "done" };
 }
@@ -156,37 +176,39 @@ export function topDirs(paths: string[]): string[] {
 }
 
 // 只展示受控提示，不直接渲染引擎输出、查询字符串或任意异常文本。
-export function taskDetail(job: Job) {
-  if (job.error?.code === "password_required") return "需要解压密码：到解压页重新输入，或在任务中心补密码后重试。";
-  if (job.error?.code === "interrupted") return "本地服务重启时任务被打断，可以重试。";
-  if (job.status === "failed") return "请检查文件和本地运行环境，再重新发起任务。";
-  if (job.status === "running" && job.cancel_requested) return "已请求取消，等当前步骤停下。";
+export function taskDetail(job: Job, t: T = tZh) {
+  if (job.error?.code === "password_required") return t("需要解压密码：到解压页重新输入，或在任务中心补密码后重试。");
+  if (job.error?.code === "interrupted") return t("本地服务重启时任务被打断，可以重试。");
+  if (job.status === "failed") return t("请检查文件和本地运行环境，再重新发起任务。");
+  if (job.status === "running" && job.cancel_requested) return t("已请求取消，等当前步骤停下。");
   if (job.status === "cancelled") {
-    return taskActions(job).retry ? "任务已取消，可以重试。" : "任务已取消；这类任务需要到对应页面重新发起。";
+    return taskActions(job).retry ? t("任务已取消，可以重试。") : t("任务已取消；这类任务需要到对应页面重新发起。");
   }
-  if (job.result?.state === "submitted") return "等待网盘返回文件，暂未确认下载完成。";
-  if (job.status !== "done") return job.status === "queued" ? "等待处理" : "正在处理";
+  if (job.result?.state === "submitted") return t("等待网盘返回文件，暂未确认下载完成。");
+  if (job.status !== "done") return job.status === "queued" ? t("等待处理") : t("正在处理");
   if (job.kind === "volume-verify") {
-    if (job.result?.status === "no_checklist") return "没有可解析的校验列表，无法点名分卷。";
-    if (job.result?.status === "problems") return "报告含有缺卷、坏卷、多余卷或无法判定项。";
-    return "已完成逐卷校验。";
+    if (job.result?.status === "no_checklist") return t("没有可解析的校验列表，无法点名分卷。");
+    if (job.result?.status === "problems") return t("报告含有缺卷、坏卷、多余卷或无法判定项。");
+    return t("已完成逐卷校验。");
   }
-  if (job.kind === "extract") return job.result?.deployed ? "已解压并加入游戏库" : "已解压至工作区";
-  return "已保存至下载区";
+  if (job.kind === "extract") return job.result?.deployed ? t("已解压并加入游戏库") : t("已解压至工作区");
+  return t("已保存至下载区");
 }
 
 // 任务中心筛选。已取消也是闲置态，所以「进行中」要把它排除；「已结束」含取消。
+// 筛选值是数据标识（比较用），按钮文字经 t() 显示 —— i18n:ignore
 export const taskFilters = ["全部", "进行中", "需处理", "已结束"] as const;
 export type TaskFilter = typeof taskFilters[number];
 export function taskFilterMatches(job: Job, filter: TaskFilter): boolean {
-  if (filter === "全部") return true;
-  if (filter === "已结束") {
+  if (filter === "全部") return true; // i18n:ignore 筛选值比较
+  if (filter === "已结束") { // i18n:ignore
     // 已提交网盘不算结束；旧库里 status=done 但 result.state=submitted 的行同样排除。
     return (job.status === "done" && job.result?.state !== "submitted")
       || job.status === "failed" || job.status === "cancelled";
   }
-  const { state } = taskDisplay(job);
-  if (filter === "进行中") return (state === "working" || state === "idle") && job.status !== "cancelled";
+  // 这里只用状态，不用标签文字
+  const { state } = taskDisplay(job, tZh);
+  if (filter === "进行中") return (state === "working" || state === "idle") && job.status !== "cancelled"; // i18n:ignore
   return state === "blocked" || state === "needs_you";
 }
 
@@ -213,9 +235,9 @@ export function openlistParent(path: string): string {
   const idx = clean.lastIndexOf("/");
   return idx <= 0 ? "/" : clean.slice(0, idx);
 }
-export function openlistCrumbs(path: string): Array<{ name: string; path: string }> {
+export function openlistCrumbs(path: string, t: T = tZh): Array<{ name: string; path: string }> {
   const parts = path.split("/").filter(Boolean);
-  const out = [{ name: "根目录", path: "/" }];
+  const out = [{ name: t("根目录"), path: "/" }];
   let cur = "";
   for (const p of parts) {
     cur += `/${p}`;
@@ -224,99 +246,109 @@ export function openlistCrumbs(path: string): Array<{ name: string; path: string
   return out;
 }
 
-export function taskKindLabel(kind: string): string {
-  const labels: Record<string, string> = { extract: "解压", download: "下载", "volume-verify": "分卷校验", openlist: "网盘", pan: "网盘" };
-  return labels[kind] ?? "任务";
+export function taskKindLabel(kind: string, t: T = tZh): string {
+  const labels: Record<string, string> = {
+    extract: t("解压"), download: t("下载"), "volume-verify": t("分卷校验"), openlist: t("网盘"), pan: t("网盘"),
+  };
+  return labels[kind] ?? t("任务");
 }
 
 // 历史落库后 total 是全量条数；快照之后新建的任务还没算进去，取大者。
-export function historyNote(total: number | undefined, shown: number): string {
+export function historyNote(total: number | undefined, shown: number, t: T = tZh): string {
   const count = Math.max(total ?? 0, shown);
-  return count > shown ? `共 ${count} 条任务记录，当前显示最近 ${shown} 条。`
-    : `共 ${count} 条任务记录，重启本地服务后仍会保留。`;
+  return count > shown ? t("共 {count} 条任务记录，当前显示最近 {shown} 条。", { count, shown })
+    : t("共 {count} 条任务记录，重启本地服务后仍会保留。", { count });
 }
 
 // 一键启动（issue #35 二期）：工具 id 的人话名，计划环与结果环共用。
-export function launchToolName(tool: LaunchToolId): string {
-  return { le: "Locale Emulator", lr: "Locale Remulator", ntleas: "Ntleas", direct: "直接启动" }[tool];
+export function launchToolName(tool: LaunchToolId, t: T = tZh): string {
+  return { le: "Locale Emulator", lr: "Locale Remulator", ntleas: "Ntleas", direct: t("直接启动") }[tool];
 }
 
 // 计划里一环怎么说：可尝试 / 跳过原因（后端 message 已是人话，直接用）。
-export function launchAttemptLine(attempt: LaunchAttempt): string {
-  const profile = attempt.profile?.name ? `（配置：${attempt.profile.name}）` : "";
-  return `${launchToolName(attempt.tool)} · ${attempt.status === "ready" ? "可尝试" : "跳过"} · ${attempt.message}${profile}`;
+export function launchAttemptLine(attempt: LaunchAttempt, t: T = tZh): string {
+  const profile = attempt.profile?.name ? t("（配置：{name}）", { name: attempt.profile.name }) : "";
+  return `${launchToolName(attempt.tool, t)} · ${attempt.status === "ready" ? t("可尝试") : t("跳过")} · ${attempt.message}${profile}`;
 }
 
 // 执行结果里一环怎么说：launched_* 是事实陈述，failed 给退出码与分类建议。
-export function launchResultLine(tried: LaunchAttemptResult): string {
+export function launchResultLine(tried: LaunchAttemptResult, t: T = tZh): string {
+  const tool = launchToolName(tried.tool, t);
   switch (tried.status) {
-    case "launched_admin": return `${launchToolName(tried.tool)} 已按管理员启动`;
-    case "launched_running": return `${launchToolName(tried.tool)} 运行中（进程 ${tried.pid ?? "?"}）`;
-    case "launched_exited_zero": return `${launchToolName(tried.tool)} 工具正常退出（游戏可能已关）`;
-    case "spawn_failed": return `${launchToolName(tried.tool)} 进程没拉起来`;
-    default:
-      return `${launchToolName(tried.tool)} 异常退出（退出码 ${tried.exit_code ?? "未知"}）`
-        + (tried.classification ? `：${tried.classification.message} ${tried.classification.suggestion}` : "");
+    case "launched_admin": return t("{tool} 已按管理员启动", { tool });
+    case "launched_running": return t("{tool} 运行中（进程 {pid}）", { tool, pid: tried.pid ?? "?" });
+    case "launched_exited_zero": return t("{tool} 工具正常退出（游戏可能已关）", { tool });
+    case "spawn_failed": return t("{tool} 进程没拉起来", { tool });
+    default: {
+      const head = t("{tool} 异常退出（退出码 {code}）", { tool, code: tried.exit_code ?? t("未知") });
+      return tried.classification
+        ? t("{head}：{message} {suggestion}", { head, message: tried.classification.message, suggestion: tried.classification.suggestion })
+        : head;
+    }
   }
 }
 
 // VNDB 匹配（issue #38）：五种状态各有下一步；限流/降级不冒充查无此作。
-export function vndbStatusLabel(status: VndbMatch["status"]): string {
+export function vndbStatusLabel(status: VndbMatch["status"], t: T = tZh): string {
   return {
-    matched: "已匹配",
-    ambiguous: "有多个候选",
-    not_found: "未找到",
-    degraded: "VNDB 暂时查不了",
-    rate_limited: "VNDB 限流中",
+    matched: t("已匹配"),
+    ambiguous: t("有多个候选"),
+    not_found: t("未找到"),
+    degraded: t("VNDB 暂时查不了"),
+    rate_limited: t("VNDB 限流中"),
   }[status];
 }
 
-export function vndbStatusLine(match: VndbMatch): string {
+export function vndbStatusLine(match: VndbMatch, t: T = tZh): string {
   if (match.status === "matched") {
-    if (!match.vn) return "VNDB 返回了已匹配状态，但没有条目信息。";
+    if (!match.vn) return t("VNDB 返回了已匹配状态，但没有条目信息。");
     const alt = match.vn.alttitle && match.vn.alttitle !== match.vn.title ? ` / ${match.vn.alttitle}` : "";
-    return `已匹配 VNDB 条目「${match.vn.title}${alt}」（标题匹配度 ${Math.round(match.vn.confidence * 100)}%）`;
+    return t("已匹配 VNDB 条目「{title}{alt}」（标题匹配度 {percent}%）", {
+      title: match.vn.title, alt, percent: Math.round(match.vn.confidence * 100),
+    });
   }
   if (match.status === "ambiguous") {
-    return `有 ${match.candidates.length} 个标题接近的候选，没有自动绑定；核对 VNDB 页面后把资料标题改成准确标题再匹配。`;
+    return t("有 {count} 个标题接近的候选，没有自动绑定；核对 VNDB 页面后把资料标题改成准确标题再匹配。", { count: match.candidates.length });
   }
   if (match.status === "not_found") {
-    return "VNDB 没找到标题足够接近的条目；可以把资料标题改成官方标题再试。";
+    return t("VNDB 没找到标题足够接近的条目；可以把资料标题改成官方标题再试。");
   }
   if (match.status === "rate_limited") {
-    const wait = match.retry_after ? `约 ${Math.ceil(match.retry_after)} 秒后` : "稍后";
-    return `VNDB 查询被限流，${wait}再试${match.detail ? `（${match.detail}）` : ""}。`;
+    const wait = match.retry_after ? t("约 {seconds} 秒后", { seconds: Math.ceil(match.retry_after) }) : t("稍后");
+    return t("VNDB 查询被限流，{wait}再试{detail}。", { wait, detail: match.detail ? `（${match.detail}）` : "" });
   }
-  return `VNDB 暂时查不了：${match.detail || "网络或服务异常"}。稍后重试；这不代表游戏不存在。`;
+  return t("VNDB 暂时查不了：{detail}。稍后重试；这不代表游戏不存在。", { detail: match.detail || t("网络或服务异常") });
 }
 
 // 缓存/过期缓存必须说清，别让过期数据冒充实时结果。
-export function vndbSourceNote(source: string): string {
-  if (source === "live") return "来源：VNDB 实时查询";
-  if (source === "cache") return "来源：VNDB 本地缓存";
-  if (source === "stale") return "来源：VNDB 过期缓存（暂时连不上 VNDB，数据可能不是最新）";
+export function vndbSourceNote(source: string, t: T = tZh): string {
+  if (source === "live") return t("来源：VNDB 实时查询");
+  if (source === "cache") return t("来源：VNDB 本地缓存");
+  if (source === "stale") return t("来源：VNDB 过期缓存（暂时连不上 VNDB，数据可能不是最新）");
   return "";
 }
 
-export function vndbCandidateLine(candidate: { title: string; alttitle: string; confidence: number }): string {
+export function vndbCandidateLine(
+  candidate: { title: string; alttitle: string; confidence: number }, t: T = tZh,
+): string {
   const alt = candidate.alttitle && candidate.alttitle !== candidate.title ? ` / ${candidate.alttitle}` : "";
-  return `${candidate.title}${alt}（匹配度 ${Math.round(candidate.confidence * 100)}%）`;
+  return t("{title}{alt}（匹配度 {percent}%）", { title: candidate.title, alt, percent: Math.round(candidate.confidence * 100) });
 }
 
-export function vndbLanguageName(code: string): string {
+export function vndbLanguageName(code: string, t: T = tZh): string {
   const names: Record<string, string> = {
-    ja: "日语", en: "英语", zh: "中文", "zh-Hans": "简体中文", "zh-Hant": "繁体中文", ko: "韩语",
-    ru: "俄语", es: "西班牙语", fr: "法语", de: "德语", it: "意大利语", vi: "越南语",
-    "pt-br": "葡语（巴西）", pl: "波兰语", tr: "土耳其语",
+    ja: t("日语"), en: t("英语"), zh: t("中文"), "zh-Hans": t("简体中文"), "zh-Hant": t("繁体中文"), ko: t("韩语"),
+    ru: t("俄语"), es: t("西班牙语"), fr: t("法语"), de: t("德语"), it: t("意大利语"), vi: t("越南语"),
+    "pt-br": t("葡语（巴西）"), pl: t("波兰语"), tr: t("土耳其语"),
   };
   return names[code] ?? code;
 }
 
 // VNDB 平台码 → 人话；认不出的原样显示，不猜。
-export function vndbPlatformName(code: string): string {
+export function vndbPlatformName(code: string, t: T = tZh): string {
   const names: Record<string, string> = {
     win: "Windows", ps2: "PS2", ps3: "PS3", ps4: "PS4", psp: "PSP", psv: "PS Vita",
-    swi: "Switch", and: "Android", ios: "iOS", mob: "手机", vnd: "网页", xb3: "Xbox 360",
+    swi: "Switch", and: "Android", ios: "iOS", mob: t("手机"), vnd: t("网页"), xb3: "Xbox 360",
   };
   return names[code] ?? code;
 }
@@ -324,41 +356,46 @@ export function vndbPlatformName(code: string): string {
 // 发行版形态是本地推断的，必须标「本地推断」并给证据；patch 指这条
 // release 本身是补丁发行（不是本体有无补丁），false 不说「无补丁」；
 // patch/official 未知就不说。rtype 是完整度（试玩/部分/完整）。
-export function vndbReleaseLine(release: VndbRelease): string {
+export function vndbReleaseLine(release: VndbRelease, t: T = tZh): string {
   const parts = [release.title || release.alttitle || release.id];
   if (release.alttitle && release.alttitle !== release.title) parts.push(release.alttitle);
   parts.push(release.edition_source === "inferred"
-    ? `${release.edition_label}（本地推断${release.edition_evidence ? `：${release.edition_evidence}` : ""}）`
+    ? t("{label}（本地推断{evidence}）", {
+      label: release.edition_label, evidence: release.edition_evidence ? t("：{detail}", { detail: release.edition_evidence }) : "",
+    })
     : release.edition_label);
-  const rtype = { trial: "试玩版", partial: "部分内容", complete: "完整版" }[release.rtype];
+  const rtype = { trial: t("试玩版"), partial: t("部分内容"), complete: t("完整版") }[release.rtype];
   if (rtype) parts.push(rtype);
   if (release.released) parts.push(release.released);
-  if (release.platforms.length) parts.push(release.platforms.map(vndbPlatformName).join("/"));
-  if (release.languages.length) parts.push(`语言：${release.languages.map(vndbLanguageName).join("/")}`);
+  if (release.platforms.length) parts.push(release.platforms.map(code => vndbPlatformName(code, t)).join("/"));
+  if (release.languages.length) parts.push(t("语言：{names}", { names: release.languages.map(code => vndbLanguageName(code, t)).join("/") }));
   if (release.mtl_languages.length) {
-    parts.push(`其中机翻：${release.mtl_languages.map(vndbLanguageName).join("/")}`);
+    parts.push(t("其中机翻：{names}", { names: release.mtl_languages.map(code => vndbLanguageName(code, t)).join("/") }));
   }
-  if (release.patch === true) parts.push("补丁发行（非完整本体）");
-  if (release.official === true) parts.push("官方");
-  else if (release.official === false) parts.push("非官方");
+  if (release.patch === true) parts.push(t("补丁发行（非完整本体）"));
+  if (release.official === true) parts.push(t("官方"));
+  else if (release.official === false) parts.push(t("非官方"));
   return parts.join(" · ");
 }
 
-export function patchSourceLabel(source: PatchAnnotation["source"]): string {
-  return { declared: "文案/站点声明", inferred: "规则推断", manual: "人工标注", unknown: "未标注" }[source];
+export function patchSourceLabel(source: PatchAnnotation["source"], t: T = tZh): string {
+  return {
+    declared: t("文案/站点声明"), inferred: t("规则推断"), manual: t("人工标注"), unknown: t("未标注"),
+  }[source];
 }
 
 // 标注行：类型带来源与置信度，未知不冒充人工；AI 相关明标。
-export function patchAnnotationLine(annotation: PatchAnnotation): string {
-  const editions = annotation.edition_labels.length ? annotation.edition_labels.join("、") : "未标注";
-  return `补丁类型：${annotation.patch_type_label}${annotation.is_ai ? "（AI 相关）" : ""}`
-    + ` · 适用发行版：${editions}`
-    + ` · 标注来源：${patchSourceLabel(annotation.source)}（置信度 ${Math.round(annotation.confidence * 100)}%）`;
+export function patchAnnotationLine(annotation: PatchAnnotation, t: T = tZh): string {
+  const editions = annotation.edition_labels.length
+    ? annotation.edition_labels.join(t("、")) : t("未标注");
+  return t("补丁类型：{type}{ai}", { type: annotation.patch_type_label, ai: annotation.is_ai ? t("（AI 相关）") : "" })
+    + t(" · 适用发行版：{editions}", { editions })
+    + t(" · 标注来源：{source}（置信度 {percent}%）", { source: patchSourceLabel(annotation.source, t), percent: Math.round(annotation.confidence * 100) });
 }
 
 // 兼容结论：ok 只说未发现冲突，不替用户保证装了就有用。
-export function patchCompatHeadline(compat: PatchCompatibility): string {
-  return compat.ok ? "版本与发行版未发现冲突。" : "不兼容，装上去大概率没用。";
+export function patchCompatHeadline(compat: PatchCompatibility, t: T = tZh): string {
+  return compat.ok ? t("版本与发行版未发现冲突。") : t("不兼容，装上去大概率没用。");
 }
 
 // 剪贴板错误（含 G5「一个后端都没启用」）：后端 message 已是人话，直接给用户看，
@@ -369,49 +406,50 @@ export function clipboardErrorText(code: string | null, message: string): string
 }
 
 // 翻译工坊（issue #36）文案层：状态说事实，错误给下一步。
-export function lunaHookLabel(state: LunaHookAssessment["state"]): string {
+export function lunaHookLabel(state: LunaHookAssessment["state"], t: T = tZh): string {
   return {
-    service_off: "服务未连上",
-    hook_ok: "HOOK 正常",
-    hook_silent: "连上了但没收到原文",
-    waiting: "等待原文",
+    service_off: t("服务未连上"),
+    hook_ok: t("HOOK 正常"),
+    hook_silent: t("连上了但没收到原文"),
+    waiting: t("等待原文"),
   }[state];
 }
 
-export function lunaStatusLine(status: LunaWsStatus): string {
+export function lunaStatusLine(status: LunaWsStatus, t: T = tZh): string {
   // 未启动时后端的 detail 是接口调用语（POST /api/…），不透出到界面。
-  if (!status.running) return "未启动。先探测 Luna 的网络服务，再点启动。";
-  const parts = [`${status.connected ? "已连接" : "未连接"}`];
-  if (typeof status.received === "number") parts.push(`收到 ${status.received} 句`);
-  if (status.reconnects) parts.push(`重连 ${status.reconnects} 次`);
+  if (!status.running) return t("未启动。先探测 Luna 的网络服务，再点启动。");
+  const parts = [status.connected ? t("已连接") : t("未连接")];
+  if (typeof status.received === "number") parts.push(t("收到 {count} 句", { count: status.received }));
+  if (status.reconnects) parts.push(t("重连 {count} 次", { count: status.reconnects }));
   return parts.join(" · ");
 }
 
-export function clipboardScopeLabel(scope: ClipboardStatus["backend_scope"]): string {
-  return { none: "无启用的后端", local: "只用本地后端", cloud: "含云端后端" }[scope];
+export function clipboardScopeLabel(scope: ClipboardStatus["backend_scope"], t: T = tZh): string {
+  return { none: t("无启用的后端"), local: t("只用本地后端"), cloud: t("含云端后端") }[scope];
 }
 
 // 后端 409 的话里带「confirm=true」接口语，转成人话；认不出结构就原样展示。
-export function clipboardConfirmLine(message: string): string {
+// 正则匹配的是后端返回的中文原文，不随界面语言变。
+export function clipboardConfirmLine(message: string, t: T = tZh): string {
   const m = message.match(/发到云端后端（([^）]+)）/) ;
   if (!m) return message;
-  return `剪贴板翻译会把复制的内容发到云端后端（${m[1]}）。确认后才开启；只用本地后端（如 Ollama）不用确认。`;
+  return t("剪贴板翻译会把复制的内容发到云端后端（{name}）。确认后才开启；只用本地后端（如 Ollama）不用确认。", { name: m[1] });
 }
 
 // 翻译失败按错误码给下一步，不贴原始异常。
-export function translateErrorGuidance(code: string): string {
-  if (code === "no_backend_enabled") return "还没有启用的翻译后端：在下方配置里启用一个（本地 Ollama 或云端 API）。";
-  if (code === "backend_disabled") return "这个后端没有启用：先在配置里勾选启用，或把后端换成自动。";
-  if (code === "empty_text") return "要翻译的文本是空的。";
-  return "翻译后端暂时不可用：检查网络或后端配置，稍后重试，或换个后端。";
+export function translateErrorGuidance(code: string, t: T = tZh): string {
+  if (code === "no_backend_enabled") return t("还没有启用的翻译后端：在下方配置里启用一个（本地 Ollama 或云端 API）。");
+  if (code === "backend_disabled") return t("这个后端没有启用：先在配置里勾选启用，或把后端换成自动。");
+  if (code === "empty_text") return t("要翻译的文本是空的。");
+  return t("翻译后端暂时不可用：检查网络或后端配置，稍后重试，或换个后端。");
 }
 
-export function translateBackendName(kind: string): string {
+export function translateBackendName(kind: string, t: T = tZh): string {
   return {
-    ollama: "Ollama 本地模型",
-    openai_compatible: "OpenAI 兼容 API（自备 key）",
-    microsoft_free: "微软免费端点（非官方）",
-    google_free: "谷歌免费端点（非官方）",
+    ollama: t("Ollama 本地模型"),
+    openai_compatible: t("OpenAI 兼容 API（自备 key）"),
+    microsoft_free: t("微软免费端点（非官方）"),
+    google_free: t("谷歌免费端点（非官方）"),
   }[kind] ?? kind;
 }
 
@@ -440,41 +478,42 @@ export function connectionGuide(
   conn: ConnState,
   runtime: string,
   retryCount: number,
+  t: T = tZh,
 ): { title: string; detail: string; hint?: string } {
-  if (conn === "checking") return { title: "正在连接本地服务…", detail: "" };
+  if (conn === "checking") return { title: t("正在连接本地服务…"), detail: "" };
   if (conn === "unauthorized") {
     if (runtime === "tauri") {
       return {
-        title: "需要本机连接码",
-        detail: "桌面版会自动带上连接码，出现这页说明自动传递没成功：完全关闭本程序后重新打开一次即可。",
+        title: t("需要本机连接码"),
+        detail: t("桌面版会自动带上连接码，出现这页说明自动传递没成功：完全关闭本程序后重新打开一次即可。"),
       };
     }
     return {
-      title: "需要本机连接码",
-      detail: "这不是账号密码，也不用注册——它是本机自己的访问口令，用来防止电脑上的其他程序或网页乱动你的文件。用浏览器打开时需要手填一次。",
-      hint: "去哪找：启动后台时窗口里会打印一行 GG_AGENT_TOKEN=××××（自己没定的话程序会随机生成并打印）。复制等号后面的部分填到下面即可；填错了会一直停在这一页。",
+      title: t("需要本机连接码"),
+      detail: t("这不是账号密码，也不用注册——它是本机自己的访问口令，用来防止电脑上的其他程序或网页乱动你的文件。用浏览器打开时需要手填一次。"),
+      hint: t("去哪找：启动后台时窗口里会打印一行 GG_AGENT_TOKEN=××××（自己没定的话程序会随机生成并打印）。复制等号后面的部分填到下面即可；填错了会一直停在这一页。"),
     };
   }
   if (conn === "not_configured") {
     return {
-      title: "还差一步：选一个放游戏的文件夹",
-      detail: "这个文件夹用来存放下载和解压出来的游戏，建议选空间大的磁盘。设置好之后就能开始下载和解压。",
-      hint: "设置方法见 README「三步上手」。",
+      title: t("还差一步：选一个放游戏的文件夹"),
+      detail: t("这个文件夹用来存放下载和解压出来的游戏，建议选空间大的磁盘。设置好之后就能开始下载和解压。"),
+      hint: t("设置方法见 README「三步上手」。"),
     };
   }
   if (conn === "unreachable") {
     const retry = retryCount > 0
-      ? ` 正在自动重连（第 ${retryCount} 次，每 5 秒一次），成功会自动恢复，不用一直点。`
+      ? t(" 正在自动重连（第 {count} 次，每 5 秒一次），成功会自动恢复，不用一直点。", { count: retryCount })
       : "";
+    const steps = runtime === "browser"
+      ? t("本程序分两层：眼前的界面和背后的本地服务。现在后台没响应。可以按顺序试：1) 先把后台启动起来（开发模式：python -m gg_agent.server）；2) 完全关闭本程序后重新打开；3) 重启电脑；4) 看是否被杀毒软件拦截。")
+      : t("程序的后台部分没有启动成功。可以按顺序试：1) 完全关闭本程序后重新打开；2) 重启电脑；3) 看是否被杀毒软件拦截。");
     return {
-      title: "后台没有启动成功",
-      detail: (runtime === "browser"
-        ? "本程序分两层：眼前的界面和背后的本地服务。现在后台没响应。可以按顺序试：1) 先把后台启动起来（开发模式：python -m gg_agent.server）；2) 完全关闭本程序后重新打开；3) 重启电脑；4) 看是否被杀毒软件拦截。"
-        : "程序的后台部分没有启动成功。可以按顺序试：1) 完全关闭本程序后重新打开；2) 重启电脑；3) 看是否被杀毒软件拦截。")
-      + ` 还不行就点「复制诊断信息」发给维护者求助。${retry}`,
+      title: t("后台没有启动成功"),
+      detail: t("{steps} 还不行就点「复制诊断信息」发给维护者求助。{retry}", { steps, retry }),
     };
   }
-  return { title: "未连接到本地服务", detail: "" };
+  return { title: t("未连接到本地服务"), detail: "" };
 }
 
 // Agent 内核状态（#114/#141）：当前连的是哪个内核、没接模型时下一步装什么。
@@ -482,32 +521,36 @@ export function availableKernels(kernels: AgentKernels | null): AgentKernel[] {
   return (kernels?.kernels ?? []).filter(k => k.available);
 }
 
-export function kernelConnectionLabel(kernels: AgentKernels | null, chosen?: string | null): string {
-  if (!kernels) return "正在检测 Agent 内核…";
+export function kernelConnectionLabel(kernels: AgentKernels | null, chosen?: string | null, t: T = tZh): string {
+  if (!kernels) return t("正在检测 Agent 内核…");
   const avail = availableKernels(kernels);
-  if (!avail.length) return "本地指令 · 未接模型";
+  if (!avail.length) return t("本地指令 · 未接模型");
   const active = avail.find(k => k.id === chosen) ?? avail[0];
-  return `当前连接：${active.title}（ACP 内核）`;
+  return t("当前连接：{title}（ACP 内核）", { title: active.title });
 }
 
 // 未接模型时的下一步：逐内核给装法（已装的标可用），不编路径。
-export function kernelSetupSteps(kernels: AgentKernels | null): { id: string; title: string; line: string }[] {
+export function kernelSetupSteps(
+  kernels: AgentKernels | null, t: T = tZh,
+): { id: string; title: string; line: string }[] {
   return (kernels?.kernels ?? []).map(k => ({
     id: k.id, title: k.title,
-    line: k.available ? "已安装，可直接选择使用" : k.install_hint,
+    line: k.available ? t("已安装，可直接选择使用") : k.install_hint,
   }));
 }
 
 // Unity/XUnity 判定行（issue #36）：后端与位数是判定事实，选包只报形态；
 // blocked 时把第一条原因给全，不让用户对着「不能装」猜。
-export function unityXunityLine(plan: UnityXunityPlan): string {
-  const backend = { mono: "Mono", il2cpp: "IL2CPP", conflict: "Mono/IL2CPP 特征冲突", unknown: "后端未判定" }[plan.inspection.backend];
-  const head = `Unity ${backend}${plan.inspection.bits ? ` · ${plan.inspection.bits} 位` : ""}`;
-  if (plan.status === "already_installed") return `${head} · 已装 XUnity.AutoTranslator`;
-  if (plan.status === "blocked") return `${head} · 暂不能自动装：${plan.blockers[0] ?? "见详情"}`;
+export function unityXunityLine(plan: UnityXunityPlan, t: T = tZh): string {
+  const backend = {
+    mono: "Mono", il2cpp: "IL2CPP", conflict: t("Mono/IL2CPP 特征冲突"), unknown: t("后端未判定"),
+  }[plan.inspection.backend];
+  const head = t("Unity {backend}{bits}", { backend, bits: plan.inspection.bits ? t(" · {bits} 位", { bits: plan.inspection.bits }) : "" });
+  if (plan.status === "already_installed") return t("{head} · 已装 XUnity.AutoTranslator", { head });
+  if (plan.status === "blocked") return t("{head} · 暂不能自动装：{reason}", { head, reason: plan.blockers[0] ?? t("见详情") });
   if (plan.status === "ready") {
     const pkgs = plan.packages.map((p) => p.asset_pattern).join(" + ");
-    return `${head} · 可装 XUnity（需官方包 ${pkgs}；下载与真机出中文待验证）`;
+    return t("{head} · 可装 XUnity（需官方包 {pkgs}；下载与真机出中文待验证）", { head, pkgs });
   }
   return head;
 }
@@ -527,10 +570,10 @@ export function emptyAgentStream(): AgentStreamState {
 }
 
 // turn_failed/failed 的内核错误必须透出来，不能吞成「已完成但没有返回文本」。
-export function agentTurnFailure(kind: string, data: Record<string, unknown>): string | null {
+export function agentTurnFailure(kind: string, data: Record<string, unknown>, t: T = tZh): string | null {
   if (kind !== "turn_failed" && kind !== "failed") return null;
   const err = typeof data.error === "string" ? data.error.trim() : "";
-  return err || "Agent 本轮执行失败（内核未给出具体原因）。";
+  return err || t("Agent 本轮执行失败（内核未给出具体原因）。");
 }
 
 // 兜底轮询必须等 prompt POST 已下发且会话离开 running/starting 后再收尾；
@@ -552,46 +595,49 @@ function compactLine(text: string): string {
   return (text || "").replace(/\r\n/g, "\n").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
-function clipHeadTail(text: string, maxChars: number): string {
+function clipHeadTail(text: string, maxChars: number, t: T = tZh): string {
   if (text.length <= maxChars) return text;
   const head = Math.floor(maxChars * 0.7);
   const tail = maxChars - head - 16;
-  return `${text.slice(0, head)}\n…（中间 ${text.length - head - tail} 字略）…\n${text.slice(-Math.max(0, tail))}`;
+  return `${text.slice(0, head)}${t("\n…（中间 {count} 字略）…\n", { count: text.length - head - tail })}${text.slice(-Math.max(0, tail))}`;
 }
 
-export function buildKernelHandoff(turns: HandoffSourceTurn[], maxChars = 12000): KernelHandoff {
-  const placeholders = new Set(["正在核对工作区…", "Agent 正在工作…"]);
+// 占位回复（界面在内核还没回话时显示的那两句）不算产出，交接时跳过；
+// 界面语言变了占位句也跟着变，所以这里用同一个 t 现取。
+export function buildKernelHandoff(turns: HandoffSourceTurn[], maxChars = 12000, t: T = tZh): KernelHandoff {
+  const placeholders = new Set([t("正在核对工作区…"), t("Agent 正在工作…")]);
   const items: string[] = [];
-  for (const t of turns) {
-    const userText = compactLine(t.prompt || "");
-    const rawAnswer = compactLine(t.answer?.text || "");
+  for (const turn of turns) {
+    const userText = compactLine(turn.prompt || "");
+    const rawAnswer = compactLine(turn.answer?.text || "");
     const answerText = placeholders.has(rawAnswer) ? "" : rawAnswer;
-    const tools = (t.answer?.tools ?? []).slice(-8)
-      .map(tool => `${clipHeadTail(compactLine(tool.title || "工具"), 80)}(${tool.status || "unknown"})`);
+    const tools = (turn.answer?.tools ?? []).slice(-8)
+      .map(tool => `${clipHeadTail(compactLine(tool.title || t("工具")), 80, t)}(${tool.status || "unknown"})`);
     // 只交接「已有产出」的轮次（有助手回复或工具动作）。纯占位的未完结轮次不带过去，
     // 否则新内核会看到一条悬而未答的旧指令，和本轮新指令混在一起回答。
     if (!answerText && !tools.length) continue;
     const parts: string[] = [];
-    if (userText) parts.push(`用户：${clipHeadTail(userText, 900)}`);
-    if (tools.length) parts.push(`  已执行工具：${tools.join("、")}`);
-    if (answerText) parts.push(`助手：${clipHeadTail(answerText, 1600)}`);
+    if (userText) parts.push(t("用户：{text}", { text: clipHeadTail(userText, 900, t) }));
+    if (tools.length) parts.push(t("  已执行工具：{tools}", { tools: tools.join(t("、")) }));
+    if (answerText) parts.push(t("助手：{text}", { text: clipHeadTail(answerText, 1600, t) }));
     items.push(parts.join("\n"));
   }
   if (!items.length || maxChars < 200) return { text: "", turns: 0, chars: 0 };
 
   // 预算分配：单条最多占预算 1/4，避免某一轮长回复把近期全部挤掉。
   const perTurnCap = Math.max(300, Math.floor(maxChars / 4));
-  let selected = items.map(s => (s.length > perTurnCap ? clipHeadTail(s, perTurnCap) : s));
+  let selected = items.map(s => (s.length > perTurnCap ? clipHeadTail(s, perTurnCap, t) : s));
   let omitted = 0;
   const joinAll = (arr: string[], omittedCount: number) =>
-    (omittedCount > 0 ? `[更早的 ${omittedCount} 轮对话已省略，以下保留最近对话原文]\n` : "") + arr.join("\n\n");
+    (omittedCount > 0 ? t("[更早的 {count} 轮对话已省略，以下保留最近对话原文]\n", { count: omittedCount }) : "")
+      + arr.join("\n\n");
   let body = joinAll(selected, omitted);
   while (selected.length > 1 && body.length > maxChars) {
     selected = selected.slice(1);
     omitted += 1;
     body = joinAll(selected, omitted);
   }
-  if (body.length > maxChars) body = clipHeadTail(body, maxChars);
+  if (body.length > maxChars) body = clipHeadTail(body, maxChars, t);
   return { text: body, turns: items.length - omitted, chars: body.length };
 }
 
@@ -633,41 +679,44 @@ export function applyAgentUpdate(state: AgentStreamState, update: Record<string,
 }
 
 // `mcp__gg-agent__library_games` → `gg-agent · library_games`；别的原样。
-export function agentToolName(title: string): string {
-  if (!title.startsWith("mcp__")) return title || "工具";
+export function agentToolName(title: string, t: T = tZh): string {
+  if (!title.startsWith("mcp__")) return title || t("工具");
   const rest = title.slice(5);
   const idx = rest.indexOf("__");
   return idx > 0 ? `${rest.slice(0, idx)} · ${rest.slice(idx + 2)}` : rest;
 }
 
-export function agentToolStatusLabel(status: string): string {
+export function agentToolStatusLabel(status: string, t: T = tZh): string {
   return ({
-    pending: "等待中", in_progress: "进行中", completed: "已完成", failed: "失败",
-  } as Record<string, string>)[status] ?? (status || "未知");
+    pending: t("等待中"), in_progress: t("进行中"), completed: t("已完成"), failed: t("失败"),
+  } as Record<string, string>)[status] ?? (status || t("未知"));
 }
 
-export function agentUsageLine(usage: { used: number; size: number } | null | undefined): string {
+export function agentUsageLine(
+  usage: { used: number; size: number } | null | undefined, t: T = tZh,
+): string {
   if (!usage || !usage.size) return "";
   const size = usage.size >= 1_000_000 ? `${(usage.size / 1_000_000).toFixed(1)}M`
     : usage.size >= 1000 ? `${(usage.size / 1000).toFixed(0)}K` : String(usage.size);
   const used = usage.used >= 1000 ? `${(usage.used / 1000).toFixed(1)}K` : String(usage.used);
-  return `上下文 Token ${used} / ${size}`;
+  return t("上下文 Token {used} / {size}", { used, size });
 }
 
 // 一轮的工作用时（内核事件时间戳之差，或前端计时兜底）。
-export function agentDurationLine(elapsedMs: number | null | undefined): string {
+export function agentDurationLine(elapsedMs: number | null | undefined, t: T = tZh): string {
   if (elapsedMs == null || !Number.isFinite(elapsedMs) || elapsedMs < 0) return "";
   if (elapsedMs < 60_000) {
     const seconds = elapsedMs / 1000;
-    return `用时 ${seconds < 10 ? (Math.max(100, elapsedMs) / 1000).toFixed(1) : Math.round(seconds)} 秒`;
+    return t("用时 {seconds} 秒", { seconds: seconds < 10 ? (Math.max(100, elapsedMs) / 1000).toFixed(1) : Math.round(seconds) });
   }
   const total = Math.round(elapsedMs / 1000);
-  return `用时 ${Math.floor(total / 60)} 分 ${total % 60} 秒`;
+  return t("用时 {minutes} 分 {seconds} 秒", { minutes: Math.floor(total / 60), seconds: total % 60 });
 }
 
 export function agentMetaLine(
   elapsedMs: number | null | undefined,
   usage: { used: number; size: number } | null | undefined,
+  t: T = tZh,
 ): string {
-  return [agentDurationLine(elapsedMs), agentUsageLine(usage)].filter(Boolean).join(" · ");
+  return [agentDurationLine(elapsedMs, t), agentUsageLine(usage, t)].filter(Boolean).join(" · ");
 }

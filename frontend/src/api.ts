@@ -8,6 +8,14 @@ import type {
 
 export type { ApiErrorBody, Job, SidecarEvent } from "./types/api";
 
+// api 层要在「消息构造时」就拿到当前语言的文案（Error.message 建好就固定），
+// 又不能反向 import i18n（会循环）。这里放一个模块级翻译钩子：
+// 默认恒等（中文原文），I18nProvider 在语言变化时经 setApiTranslator 注入当前翻译器。
+type ApiTranslate = (key: string, params?: Record<string, string | number | boolean | null | undefined>) => string;
+let apiTranslate: ApiTranslate = key => key;
+export function setApiTranslator(next: ApiTranslate): void { apiTranslate = next; }
+const t = ((key: string, params?: Record<string, string | number | boolean | null | undefined>) => apiTranslate(key, params)) as ApiTranslate;
+
 export class SidecarError extends Error {
   status: number;
   code: string;
@@ -23,7 +31,7 @@ export class SidecarError extends Error {
 /** 连不上和 token 错是两回事，UI 必须分开说，所以单独一种错误。 */
 export class SidecarUnreachable extends Error {
   constructor(cause: string) {
-    super(`侧车没响应（${cause}）。它可能没启动，或者端口/代理不对。`);
+    super(t("侧车没响应（{cause}）。它可能没启动，或者端口/代理不对。", { cause }));
   }
 }
 
@@ -155,8 +163,8 @@ export function uploadWallpaperFile(
       }
       reject(new SidecarError(xhr.status || 500, data?.error ?? { code: "http_error", message: `HTTP ${xhr.status}` }));
     };
-    xhr.onerror = () => reject(new SidecarUnreachable("上传请求失败"));
-    xhr.onabort = () => reject(new Error("上传已取消"));
+    xhr.onerror = () => reject(new SidecarUnreachable(t("上传请求失败")));
+    xhr.onabort = () => reject(new Error(t("上传已取消")));
     try { xhr.send(blob); }
     catch (e) { reject(new SidecarUnreachable(e instanceof Error ? e.message : String(e))); }
   });
@@ -198,8 +206,8 @@ export function uploadWallpaperSiteFile(
       }
       reject(new SidecarError(xhr.status || 500, data?.error ?? { code: "http_error", message: `HTTP ${xhr.status}` }));
     };
-    xhr.onerror = () => reject(new SidecarUnreachable("上传请求失败"));
-    xhr.onabort = () => reject(new Error("上传已取消"));
+    xhr.onerror = () => reject(new SidecarUnreachable(t("上传请求失败")));
+    xhr.onabort = () => reject(new Error(t("上传已取消")));
     try { xhr.send(blob); }
     catch (e) { reject(new SidecarUnreachable(e instanceof Error ? e.message : String(e))); }
   });
@@ -531,7 +539,7 @@ export function subscribeEvents(
 }
 
 export function formatBytes(n: number | null | undefined): string {
-  if (n === null || n === undefined) return "未知";
+  if (n === null || n === undefined) return t("未知");
   if (n < 1024) return `${n} B`;
   const units = ["KB", "MB", "GB", "TB"];
   let v = n;
@@ -553,11 +561,11 @@ export function errorText(e: unknown): string {
 export function storageLocationErrorText(e: unknown): string {
   if (e instanceof SidecarError) {
     if (e.code === "invalid_workspace_path")
-      return `目录路径不能用：${e.message}（请改填目标盘上已建好的绝对目录，再点预检）`;
+      return t("目录路径不能用：{message}（请改填目标盘上已建好的绝对目录，再点预检）", { message: e.message });
     if (e.code === "open_location_failed")
-      return `${e.message}（可以直接点「复制路径」，到文件管理器里粘贴打开）`;
+      return t("{message}（可以直接点「复制路径」，到文件管理器里粘贴打开）", { message: e.message });
     if (e.code === "unknown_zone")
-      return "这个位置不支持直接打开，请从上方列出的分区里选择。";
+      return t("这个位置不支持直接打开，请从上方列出的分区里选择。");
   }
   return errorText(e);
 }

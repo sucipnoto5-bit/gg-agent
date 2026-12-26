@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Check } from "lucide-react";
+import { useT } from "../i18n";
 import "./GameCoverCard.css";
 
 export interface GameCoverCardProps {
@@ -62,6 +63,7 @@ function Landscape({ seed }: { seed: number }) {
 
 export function GameCoverCard({ title, subtitle, cover, selected = false, privacy = false,
   onClick, onToneChange, onSelectedToneChange }: GameCoverCardProps) {
+  const t = useT();
   const [sample, setSample] = useState<{ source: string; color?: string; failed?: boolean }>();
   const [hover, setHover] = useState(false);
   const [focus, setFocus] = useState(false);
@@ -98,7 +100,7 @@ export function GameCoverCard({ title, subtitle, cover, selected = false, privac
         ) : <Landscape seed={seed} />}
       </span>
       <span className="gga-cover-caption">
-        <strong>{privacy ? "游戏" : title}</strong>
+        <strong>{privacy ? t("游戏") : title}</strong>
         {!privacy && subtitle && <span>{subtitle}</span>}
       </span>
       {selected && <span className="gga-cover-check"><Check aria-hidden="true" size={16} strokeWidth={3} /></span>}

@@ -38,7 +38,17 @@ html[data-zen=on] .gga-translate-fab, html[data-zen=on] .gga-translate { opacity
 .logo { min-height: 66px; display: grid; place-items: center; }
 .rail-items { position: relative; width: calc(100% - 16px); display: flex; flex-direction: column; }
 .rail button, .bar button.icon, .status-line button, .panel-content > header button { border: 0; color: rgb(var(--muted)); background: transparent; }
-.rail-items button { position: relative; width: 100%; height: var(--nav-step); flex-direction: column; gap: 3px; padding: 0; font-size: 12px; white-space: nowrap; }
+.rail-items button { position: relative; width: 100%; min-width: 0; height: var(--nav-step); flex-direction: column; gap: 2px; padding: 0; font-size: 11px; white-space: normal; }
+/* 导航用各语言的短词；放不下折两行（超出两行才截断），不出现省略号 */
+.rail-items button span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  max-width: 100%;
+  padding: 0 3px;
+  overflow: hidden;
+  line-height: 1.15;
+}
 .rail-items button[aria-current] { color: rgb(var(--accent)); font-weight: 650; }
 .rail-items button:hover:not(:disabled) { background: transparent; color: rgb(var(--ink)); }
 .rail-pill { position: absolute; width: 100%; height: var(--nav-step); pointer-events: none; transition: transform var(--motion-nav) var(--ease-spring); }
@@ -156,7 +166,7 @@ button.frost:hover:not(:disabled) { background: #213352; }
   .rail { flex-direction: row; overflow: hidden; border: 0; border-top: 1px solid var(--edge); }
   .rail-items { width: 100%; flex-direction: row; }
   .rail-items button { flex: 1; min-width: 0; height: 62px; font-size: 11px; }
-  .rail-items button span { display: inline; }
+  .rail-items button span { padding: 0 3px; }
   .rail-pill { display: none; }
   .rail-items button[aria-current] { background: rgb(var(--accent) / .13); }
   .search-bar { width: auto; padding: 8px; margin-right: 0; }

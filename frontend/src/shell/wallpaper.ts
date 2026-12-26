@@ -1,15 +1,18 @@
 // 背景系统（issue #150）：内置原创背景清单、自定义文件分类、
 // Wallpaper Engine 本地壁纸目录解析、导入失败详细说明。纯函数层，方便单测钉住契约。
 
+import { tZh, type T } from "../i18n";
+
+// name 是界面上的中文名，同时当翻译键用（显示处经 t() 取当前语言）—— i18n:ignore
 export const builtinWallpapers = [
-  { id: "art", name: "海边车站", src: "/dusk.svg" },
+  { id: "art", name: "海边车站", src: "/dusk.svg" }, // i18n:ignore 壁纸名数据
   // 「流光渐变」重做为极光夜幕：旧版是平铺的紫蓝渐变块。
-  { id: "flow", name: "极光夜幕", src: "/bg/aurora.svg" },
-  { id: "starry", name: "星湖月夜", src: "/bg/starry.svg" },
-  { id: "sakura", name: "樱雨黄昏", src: "/bg/sakura.svg" },
-  { id: "forest", name: "林间晨光", src: "/bg/forest.svg" },
-  { id: "neon", name: "霓虹夜城", src: "/bg/neon.svg" },
-  { id: "paper", name: "素纸山岚", src: "/bg/paper.svg" },
+  { id: "flow", name: "极光夜幕", src: "/bg/aurora.svg" }, // i18n:ignore 壁纸名数据
+  { id: "starry", name: "星湖月夜", src: "/bg/starry.svg" }, // i18n:ignore
+  { id: "sakura", name: "樱雨黄昏", src: "/bg/sakura.svg" }, // i18n:ignore
+  { id: "forest", name: "林间晨光", src: "/bg/forest.svg" }, // i18n:ignore
+  { id: "neon", name: "霓虹夜城", src: "/bg/neon.svg" }, // i18n:ignore
+  { id: "paper", name: "素纸山岚", src: "/bg/paper.svg" }, // i18n:ignore
 ] as const;
 export type BuiltinWallpaperId = typeof builtinWallpapers[number]["id"];
 
@@ -77,21 +80,21 @@ export type WeProject = {
   reason: string;
 };
 
-export function parseWeProject(text: string): WeProject | null {
+export function parseWeProject(text: string, t: T = tZh): WeProject | null {
   let value: Record<string, unknown>;
   try { value = JSON.parse(text); } catch { return null; }
   if (!value || typeof value !== "object") return null;
   const type = typeof value.type === "string" ? value.type.toLowerCase() : "";
   const file = typeof value.file === "string" ? value.file.replace(/\\/g, "/") : "";
   const preview = typeof value.preview === "string" ? value.preview : "";
-  const title = typeof value.title === "string" && value.title ? value.title : "Wallpaper Engine 壁纸";
+  const title = typeof value.title === "string" && value.title ? value.title : t("Wallpaper Engine 壁纸");
   if (!type && !file) return null;
   if (type === "web") {
     const entry = file || "index.html";
     if (!isSiteAssetPath(entry) || !/\.html?$/i.test(entry)) {
       return {
         title, type, file, preview, supported: false, mode: "preview",
-        reason: "这是网页类壁纸，但 project.json 里的入口不是合法的 .html 文件，只能改用它的预览图做静态背景。",
+        reason: t("这是网页类壁纸，但 project.json 里的入口不是合法的 .html 文件，只能改用它的预览图做静态背景。"),
       };
     }
     return { title, type, file: entry, preview, supported: true, mode: "web", reason: "" };
@@ -101,10 +104,10 @@ export function parseWeProject(text: string): WeProject | null {
     return { title, type, file, preview, supported: true, mode: "media", reason: "" };
   }
   const reason = type === "scene"
-    ? "这是场景类壁纸（.pkg 专有场景包），GGA 不解包场景引擎；可以改用它的预览图做静态背景。"
+    ? t("这是场景类壁纸（.pkg 专有场景包），GGA 不解包场景引擎；可以改用它的预览图做静态背景。")
     : type === "application"
-      ? "这是程序类壁纸（exe），GGA 不运行外部程序做背景。"
-      : "没认出这个壁纸的主文件类型。";
+      ? t("这是程序类壁纸（exe），GGA 不运行外部程序做背景。")
+      : t("没认出这个壁纸的主文件类型。");
   return { title, type, file, preview, supported: false, mode: "preview", reason };
 }
 
@@ -218,25 +221,27 @@ export function wallpaperUploadPercent(loaded: number, total: number): number | 
 // 直接展示在居中报错弹框里，不再在壁纸区底部堆提示文字。
 type ImportErrorLike = { message?: unknown; code?: unknown };
 
-export function wallpaperImportErrorDetail(error: unknown, label: string): string {
-  const target = label ? `「${label}」` : "这个文件";
+export function wallpaperImportErrorDetail(error: unknown, label: string, t: T = tZh): string {
+  const target = label ? t("「{label}」", { label }) : t("这个文件");
   const info = (error && typeof error === "object" ? error : {}) as ImportErrorLike;
   const message = typeof info.message === "string" ? info.message.trim() : "";
   const code = typeof info.code === "string" ? info.code.trim() : "";
   if (code === "disk_full") {
-    return `${target}没能保存：${message || "磁盘剩余空间不足"}。请清理工作区所在磁盘（壁纸保存在工作区的 .wallpapers 目录）的剩余空间后再导入。`;
+    return t("{target}没能保存：{reason}。请清理工作区所在磁盘（壁纸保存在工作区的 .wallpapers 目录）的剩余空间后再导入。", {
+      target, reason: message || t("磁盘剩余空间不足"),
+    });
   }
   if (code === "body_too_large") {
-    return `${target}没能导入：${message || "文件太大"}。`;
+    return t("{target}没能导入：{reason}。", { target, reason: message || t("文件太大") });
   }
   if (code === "workspace_not_configured") {
-    return `${target}没能导入：${message || "侧车没配置工作区"}。请重新打开应用，或先在设置里确认工作区。`;
+    return t("{target}没能导入：{reason}。请重新打开应用，或先在设置里确认工作区。", { target, reason: message || t("侧车没配置工作区") });
   }
   if (code === "wallpaper_deleting") {
-    return `${target}正在卸载中，等卸载完成后再导入同名壁纸。`;
+    return t("{target}正在卸载中，等卸载完成后再导入同名壁纸。", { target });
   }
   if (message) {
-    return `${target}没能导入：${message}${code ? `（错误码：${code}）` : ""}`;
+    return t("{target}没能导入：{message}{code}", { target, message, code: code ? t("（错误码：{code}）", { code }) : "" });
   }
-  return `${target}没能导入：文件可能已损坏、不是支持的格式，或者磁盘剩余空间不足。请换一个文件或检查磁盘后再试。`;
+  return t("{target}没能导入：文件可能已损坏、不是支持的格式，或者磁盘剩余空间不足。请换一个文件或检查磁盘后再试。", { target });
 }
