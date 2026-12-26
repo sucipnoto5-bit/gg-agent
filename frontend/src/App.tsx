@@ -17,6 +17,7 @@ import {
   type VaultState,
 } from "./api";
 import { AppShell } from "./shell/AppShell";
+import { downloadHandoffUrl, openDownloadHandoff } from "./shell/downloadHandoff";
 import { TaskActions } from "./shell/Panels";
 import { combineJobs, clipboardConfirmLine, clipboardErrorText, clipboardScopeLabel,
   connectionGuide, glossaryLines, glossaryParse,
@@ -260,6 +261,7 @@ function DownloadPage({ jobs, onJob, refreshKey, status, initialText }: {
   const [found, setFound] = useState<any>(null);
   const [tasks, setTasks] = useState<any[]>([]);
   const [error, setError] = useState("");
+  const handoff = downloadHandoffUrl(text);
 
   useEffect(() => {
     api.downloads().then((d) => setTasks(d.tasks)).catch((e) => setError(errorText(e)));
@@ -277,14 +279,21 @@ function DownloadPage({ jobs, onJob, refreshKey, status, initialText }: {
           value={text}
           onChange={(e) => setText(e.target.value)}
         />
-        {linkKind(text) && <p className="muted">{linkKind(text)}</p>}
+        {handoff ? (
+          <p className="muted">这是樱之歌的下载页面，不是文件直链。若站点要求验证，请在浏览器完成；下载后将压缩包放入工作区的 downloads 目录，再到「解压」页处理。</p>
+        ) : linkKind(text) && <p className="muted">{linkKind(text)}</p>}
         <div className="row">
           <button
             className="primary"
             disabled={!text.trim()}
             onClick={async () => {
               setError("");
+              setFound(null);
               try {
+                if (handoff) {
+                  await openDownloadHandoff(handoff);
+                  return;
+                }
                 await api.download(text, sha.trim() || undefined);
                 setFound("已开始下载，进度看下面任务列表。");
               } catch (e) {
@@ -292,7 +301,7 @@ function DownloadPage({ jobs, onJob, refreshKey, status, initialText }: {
               }
             }}
           >
-            下载
+            {handoff ? "在浏览器打开下载页" : "下载"}
           </button>
         </div>
         <details className="download-advanced">
