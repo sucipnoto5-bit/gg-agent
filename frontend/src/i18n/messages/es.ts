@@ -1106,4 +1106,7 @@ export const es: Messages = {
   "恢复默认": "Restaurar",
   "已保存": "Guardado",
   "正在读取提示词…": "Cargando prompts…",
+  "资源目录": "Catálogo de recursos",
+  "搜索关键词": "Palabra clave",
+  "实验": "Experimental",
 };

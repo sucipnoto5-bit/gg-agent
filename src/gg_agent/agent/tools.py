@@ -104,6 +104,7 @@ class ToolRegistry:
             "action_plan": (self.action_plan, False),
             "list_skills": (self.list_skills, False),
             "read_skill": (self.read_skill, False),
+            "resource_catalog": (self.resource_catalog, False),
             "download": (self.download, True),
             "extract": (self.extract, True),
             "deploy": (self.deploy, True),
@@ -216,6 +217,11 @@ class ToolRegistry:
         from gg_agent.skills import read_skill
 
         return read_skill(skill_name, self.ws.root)
+
+    def resource_catalog(self, query: str = "") -> dict:
+        from gg_agent.catalog import list_sources
+
+        return list_sources(self.ws.root, query=query)
 
     def search(self, title: str, offline_results: list | None = None) -> list[dict]:
         return offline_results if offline_results is not None else search_vndb(title)

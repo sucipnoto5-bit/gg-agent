@@ -1106,4 +1106,7 @@ export const en: Messages = {
   "恢复默认": "Restore default",
   "已保存": "Saved",
   "正在读取提示词…": "Loading prompts…",
+  "资源目录": "Resource catalog",
+  "搜索关键词": "Search keyword",
+  "实验": "Experimental",
 };

@@ -3893,6 +3893,13 @@ class SidecarApp:
             return {"running": False, "connected": False, "detail": "原文消费端本来就没在跑"}
         return self._luna_ws.stop()
 
+    def catalog(self, query: dict) -> dict:
+        from gg_agent.catalog import list_sources
+
+        values = query.get("q") or []
+        q = values[0] if isinstance(values, list) and values else str(values or "")
+        return list_sources(self.ws.root, query=q)
+
     def skills(self) -> dict:
         from gg_agent.skills import discover_skills
 
@@ -5051,6 +5058,7 @@ def make_server(
                     ("GET", "/api/agent/mcp-servers"): lambda: (200, app.mcp_servers()),
                     ("GET", "/api/prompts"): lambda: (200, app.prompts()),
                     ("GET", "/api/skills"): lambda: (200, app.skills()),
+                    ("GET", "/api/catalog"): lambda: (200, app.catalog(query)),
                     ("POST", "/api/prompts"): lambda: (200, app.prompt_save(body)),
                     ("POST", "/api/agent/mcp-servers/toggle"): lambda: (
                         200,

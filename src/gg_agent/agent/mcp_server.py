@@ -100,6 +100,23 @@ _TOOL_SPECS: dict[str, dict] = {
             "required": ["skill_name"],
         },
     },
+    "resource_catalog": {
+        "description": (
+            "合法资源目录：VNDB/itch.io/Ren'Py/DLsite/Steam 等官方/社区索引入口"
+            "（只给元数据与跳转，不分发本体；实验条目仅链接），只读。"
+            "List legal resource catalog entries (metadata/links only)."
+        ),
+        "annotations": _annotations(ro=True, destr=False, idem=True, world=False),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "可选：填入各站搜索链接的关键词 / Search keyword",
+                },
+            },
+        },
+    },
     "download": {
         "description": (
             "把分享文案或直链下载到工作区 downloads/（产生新文件，访问外部网络）。"
