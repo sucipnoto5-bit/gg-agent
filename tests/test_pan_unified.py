@@ -1342,3 +1342,210 @@ def test_oauth_callback_port_bound_at_construction_and_cancel_is_final(monkeypat
         b.cancel()
         a._stop_server()
         b._stop_server()
+
+
+def test_web_login_cancel_is_final_and_cleanup_is_race_safe(monkeypatch):
+    """网页登录取消后不能被迟到回填翻回成功；并发清理浏览器进程只执行一次。"""
+    import threading
+    import time
+
+    from gg_agent.m1_downloader import web_login as wl
+
+    sess = wl.WebLoginSession("uc", lambda p, c: {"loggedIn": True})
+    sess.cancel()
+    sess._set("confirmed", "迟到的成功", {"loggedIn": True})
+    sess._set("failed", "迟到的失败")
+    snap = sess.snapshot()
+    assert snap["state"] == "cancelled"
+    assert snap["account"] == {}
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    class SlowProc:
+        def __init__(self):
+            self.rc = None
+            self.terminated = 0
+
+        def poll(self):
+            return self.rc
+
+        def terminate(self):
+            self.terminated += 1
+            entered.set()
+            release.wait(2)
+            self.rc = 0
+
+        def wait(self, timeout=None):
+            return self.rc if self.rc is not None else 0
+
+        def kill(self):
+            self.rc = -9
+
+    class FakeTmp:
+        def __init__(self):
+            self.cleaned = 0
+
+        def cleanup(self):
+            self.cleaned += 1
+
+    proc = SlowProc()
+    tmp = FakeTmp()
+    sess._proc = proc
+    sess._tmpdir = tmp
+    t1 = threading.Thread(target=sess._cleanup)
+    t2 = threading.Thread(target=sess._cleanup)
+    t1.start()
+    assert entered.wait(1)
+    t2.start()
+    time.sleep(0.1)
+    release.set()
+    t1.join(2)
+    t2.join(2)
+    assert proc.terminated == 1
+    assert tmp.cleaned == 1
+    assert sess._proc is None and sess._tmpdir is None
+
+
+def test_web_login_start_after_cancel_never_launches_browser(monkeypatch):
+    from gg_agent.m1_downloader import web_login as wl
+
+    launched = []
+    sess = wl.WebLoginSession("uc", lambda p, c: {})
+    monkeypatch.setattr(sess, "_launch", lambda start_url="": launched.append(1) or 1234)
+    sess.cancel()
+    sess.start()
+    if sess._thread.is_alive():
+        sess._thread.join(timeout=1)
+    assert launched == []
+
+
+def test_cleanup_sessions_does_not_hold_lock_during_openlist_delete(svc):
+    """清理过期分享会话时，OpenList 网络删除不能占着全局锁阻塞登录/轮询。"""
+    import threading
+    import time
+
+    from gg_agent import pan_service
+
+    entered = threading.Event()
+    release = threading.Event()
+    deleted = []
+
+    class BlockingOL:
+        def delete_storage(self, sid):
+            deleted.append(sid)
+            entered.set()
+            release.wait(3)
+
+    svc.ol = type("Sup", (), {"client": lambda self: BlockingOL()})()
+    svc._sessions["stale"] = {
+        "route": "openlist",
+        "storageId": 7,
+        "created_at": time.time() - pan_service.SESSION_TTL - 100,
+    }
+    svc._sessions["fresh"] = {"route": "engine", "created_at": time.time()}
+
+    t = threading.Thread(target=svc._cleanup_sessions)
+    t.start()
+    assert entered.wait(1)
+    got_lock = threading.Event()
+
+    def take_lock():
+        with svc._lock:
+            got_lock.set()
+
+    t2 = threading.Thread(target=take_lock)
+    t2.start()
+    try:
+        assert got_lock.wait(0.3), "清理会话持锁执行网络 IO，阻塞了其它会话操作"
+    finally:
+        release.set()
+    t.join(2)
+    t2.join(2)
+    assert deleted == [7]
+    assert "stale" not in svc._sessions and "fresh" in svc._sessions
+
+
+def test_detect_tg_proxy_returns_on_first_success_without_waiting(monkeypatch):
+    """命中可用代理后立刻返回，不被其它慢探测线程拖到 timeout。"""
+    import time
+    import urllib.error
+    import urllib.request
+
+    from gg_agent import pan_service
+
+    cands = [f"http://127.0.0.1:{p}" for p in (7897, 7890, 10809, 2080)]
+    monkeypatch.setattr(pan_service, "_tg_proxy_candidates", lambda: cands)
+
+    class FakeResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class FakeOpener:
+        def __init__(self, proxy):
+            self.proxy = proxy
+
+        def open(self, req, timeout=1.5):
+            if self.proxy == cands[0]:
+                return FakeResp()
+            time.sleep(0.6)
+            raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, None)
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda ph: FakeOpener(ph.proxies["https"]))
+    t0 = time.monotonic()
+    got = pan_service.detect_tg_proxy(timeout=1.0)
+    elapsed = time.monotonic() - t0
+    assert got == cands[0]
+    assert elapsed < 0.25, f"命中代理后仍等待慢探测：{elapsed:.2f}s"
+
+
+def test_detect_tg_proxy_rejects_proxy_auth_errors(monkeypatch):
+    """代理自身 407 认证失败不能当成已连通 Telegram 的可用代理。"""
+    import urllib.error
+    import urllib.request
+
+    from gg_agent import pan_service
+
+    cands = ["http://127.0.0.1:7897", "http://127.0.0.1:7890"]
+    monkeypatch.setattr(pan_service, "_tg_proxy_candidates", lambda: cands)
+
+    class FakeOpener:
+        def __init__(self, proxy):
+            self.proxy = proxy
+
+        def open(self, req, timeout=1.5):
+            raise urllib.error.HTTPError(req.full_url, 407, "Proxy Auth Required", {}, None)
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda ph: FakeOpener(ph.proxies["https"]))
+    assert pan_service.detect_tg_proxy(timeout=0.5) == ""
+
+
+def test_uc_save_items_reports_only_successful_batches():
+    """UC 部分批次失败时，saved 必须只含真正成功的文件，不能按下标从原列表截取。"""
+    from gg_agent.m1_downloader import pan_extra
+
+    uc = pan_extra.UCClient("k=v")
+    uc.ensure_dir = lambda sub_dir: "did"
+
+    def fake_call(method, path, body=None, params=None):
+        if path == "/share/sharepage/save":
+            if body["pdir_fid"] == "p1":
+                raise pan_extra.ExtraPanError("目标目录不可写")
+            return {"task_id": "t-ok"}
+        if path == "/task":
+            return {"status": 2}
+        return {}
+
+    uc._call = fake_call
+    items = [
+        {"id": "f1", "name": "fail.zip", "pdirFid": "p1", "token": "t1"},
+        {"id": "f2", "name": "ok1.zip", "pdirFid": "p2", "token": "t2"},
+        {"id": "f3", "name": "ok2.zip", "pdirFid": "p2", "token": "t3"},
+    ]
+    res = uc.save_items("share1", "stok", items, "/dst")
+    assert res["count"] == 2
+    assert [x["name"] for x in res["saved"]] == ["ok1.zip", "ok2.zip"]
+    assert len(res["errors"]) == 1 and "fail.zip" in res["errors"][0]

@@ -752,7 +752,9 @@ class WebLoginSession:
         self.account: dict = {}
         self.created_at = time.time()
         self._cancelled = False
+        self._started = False
         self._lock = threading.Lock()
+        self._cleanup_lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
         self._profile = ""
         self._tmpdir: tempfile.TemporaryDirectory | None = None
@@ -760,6 +762,10 @@ class WebLoginSession:
 
     # ---- 对外接口 ----
     def start(self) -> None:
+        with self._lock:
+            if self._cancelled or self._started:
+                return
+            self._started = True
         self._thread.start()
 
     def snapshot(self) -> dict:
@@ -783,40 +789,49 @@ class WebLoginSession:
     # ---- 内部 ----
     def _set(self, state: str, message: str = "", account: dict | None = None) -> None:
         with self._lock:
+            # 已取消的会话不能被迟到的回填/异常翻回 confirmed 或 failed
+            if self._cancelled and state != "cancelled":
+                return
             self.state = state
             self.message = message
             if account is not None:
                 self.account = account
 
     def _cleanup(self) -> None:
-        proc = self._proc
-        if proc is not None and proc.poll() is None:
-            # 先优雅关闭让浏览器写出配置并释放 profile 文件锁，未退出再收进程树。
-            with contextlib.suppress(Exception):
-                proc.terminate()
-            with contextlib.suppress(Exception):
-                proc.wait(timeout=4)
-            if proc.poll() is None and sys.platform == "win32":
-                # Edge/Chrome 会拉起一串子进程，必须连同进程树一起收掉，否则会留在后台
+        # 取消线程与工作线程 finally 可能同时收尾：用独立锁保证进程/临时目录只清理一次，
+        # 且不占用 snapshot/cancel 状态锁，避免杀浏览器期间轮询被堵住。
+        with self._cleanup_lock:
+            proc = self._proc
+            tmpdir = self._tmpdir
+            self._proc = None
+            self._tmpdir = None
+            if proc is not None and proc.poll() is None:
+                # 先优雅关闭让浏览器写出配置并释放 profile 文件锁，未退出再收进程树。
                 with contextlib.suppress(Exception):
-                    subprocess.run(
-                        ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        timeout=8,
-                        check=False,
-                    )
-            if proc.poll() is None:
+                    proc.terminate()
                 with contextlib.suppress(Exception):
-                    proc.kill()
-        tmpdir = self._tmpdir
-        self._tmpdir = None
-        if tmpdir is not None:
-            # 临时 profile 含登录 Cookie，清进隔离区反而留凭证残留；用标准库临时目录自清理。
-            with contextlib.suppress(Exception):
-                tmpdir.cleanup()
+                    proc.wait(timeout=4)
+                if proc.poll() is None and sys.platform == "win32":
+                    # Edge/Chrome 会拉起一串子进程，必须连同进程树一起收掉，否则会留在后台
+                    with contextlib.suppress(Exception):
+                        subprocess.run(
+                            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            timeout=8,
+                            check=False,
+                        )
+                if proc.poll() is None:
+                    with contextlib.suppress(Exception):
+                        proc.kill()
+            if tmpdir is not None:
+                # 临时 profile 含登录 Cookie，清进隔离区反而留凭证残留；用标准库临时目录自清理。
+                with contextlib.suppress(Exception):
+                    tmpdir.cleanup()
 
     def _launch(self, start_url: str = "") -> int:
+        if self._cancelled:
+            raise WebLoginError("已取消")
         exe = find_browser()
         if not exe:
             raise WebLoginError("未找到可用的浏览器（Edge / Chrome），请安装后重试")
@@ -840,15 +855,21 @@ class WebLoginSession:
         kwargs: dict = {}
         if sys.platform == "win32":
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        self._proc = subprocess.Popen(
+        proc = subprocess.Popen(
             args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kwargs
         )
+        with self._lock:
+            self._proc = proc
+            cancelled = self._cancelled
+        if cancelled:
+            # 取消恰好发生在拉起浏览器期间：交给 _run 的 finally 统一回收进程树
+            raise WebLoginError("已取消")
         deadline = time.monotonic() + 25
         while time.monotonic() < deadline:
             if self._cancelled:
                 raise WebLoginError("已取消")
-            if self._proc.poll() is not None:
-                raise WebLoginError(f"浏览器启动后退出（code={self._proc.returncode}）")
+            if proc.poll() is not None:
+                raise WebLoginError(f"浏览器启动后退出（code={proc.returncode}）")
             try:
                 info = _http_json(f"http://127.0.0.1:{port}/json/version", timeout=1.5)
                 if info.get("webSocketDebuggerUrl"):
@@ -1321,6 +1342,8 @@ class WebLoginSession:
 
     def _run(self) -> None:
         try:
+            if self._cancelled:
+                return
             kind = self.spec.get("kind")
             start_url = self.start_url
             if kind == "oauth_tool" and not start_url:

@@ -15,6 +15,7 @@ import concurrent.futures
 import contextlib
 import json
 import os
+import queue
 import re
 import sys
 import threading
@@ -91,41 +92,56 @@ def _tg_proxy_candidates() -> list[str]:
 def detect_tg_proxy(timeout: float = 1.5) -> str:
     """并发探测本机代理，返回首个实测能连通 Telegram 的地址；没有则返回空串。
 
-    候选端口多达 10 个，串行探测在全部不可用时最坏要等 10×timeout 秒，
-    会长时间卡住调用它的 HTTP 线程；并发探测把最坏延迟压到一次 timeout。
+    并发探测把最坏延迟压到一次 timeout；且一旦某个代理先探通立即返回，
+    不再等其余慢探测线程（daemon 线程到点自行结束），避免用户感知卡顿。
+    只有 Telegram 官方返回的 401/404 才算隧道连通，代理自身报 407 等错误不算。
     """
     candidates = _tg_proxy_candidates()
     if not candidates:
         return ""
+    results: queue.Queue[str] = queue.Queue()
+    build_opener = urllib.request.build_opener
 
-    def probe(proxy: str) -> str:
+    def probe(proxy: str) -> None:
+        found = ""
         try:
-            opener = urllib.request.build_opener(
-                urllib.request.ProxyHandler({"http": proxy, "https": proxy})
-            )
+            opener = build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
             with opener.open(
                 urllib.request.Request(
                     "https://api.telegram.org/getMe", headers={"User-Agent": "Mozilla/5.0"}
                 ),
                 timeout=timeout,
             ):
-                return proxy
-        except urllib.error.HTTPError:
-            # 404/401 说明 CONNECT 隧道已打通 Telegram 官方 API
-            return proxy
+                found = proxy
+        except urllib.error.HTTPError as e:
+            code = e.code
+            with contextlib.suppress(Exception):
+                e.close()
+            # 404/401 说明 CONNECT 隧道已打通 Telegram 官方 API；
+            # 407（代理要认证）/502 等是代理自身错误，不能当可用代理下发。
+            if code in (401, 404):
+                found = proxy
         except Exception:
-            return ""
+            found = ""
+        results.put(found)
 
-    with concurrent.futures.ThreadPoolExecutor(
-        max_workers=min(8, len(candidates)), thread_name_prefix="tg-proxy-probe"
-    ) as pool:
-        futures = {pool.submit(probe, p): p for p in candidates}
-        for fut in concurrent.futures.as_completed(futures):
-            found = fut.result()
-            if found:
-                for pending in futures:
-                    pending.cancel()
-                return found
+    for proxy in candidates:
+        threading.Thread(
+            target=probe, args=(proxy,), daemon=True, name="tg-proxy-probe"
+        ).start()
+
+    # 所有候选同时探测，失败者也会回一个空串；收齐即返回，超时再兜底放弃。
+    deadline = time.monotonic() + timeout + 0.5
+    for _ in candidates:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            found = results.get(timeout=remaining)
+        except queue.Empty:
+            break
+        if found:
+            return found
     return ""
 
 
@@ -182,14 +198,25 @@ class PanService:
 
     def _cleanup_sessions(self) -> None:
         now = time.time()
+        to_delete: list[int] = []
         with self._lock:
             stale = [k for k, v in self._sessions.items() if now - v["created_at"] > SESSION_TTL]
             for k in stale:
                 s = self._sessions.pop(k, None)
                 if s and s.get("route") == "openlist":
-                    # 顺手清理临时分享挂载，不留在 OpenList 里越积越多
-                    with contextlib.suppress(Exception):
-                        self.ol.client().delete_storage(int(s["storageId"]))
+                    # 顺手清理临时分享挂载，不留在 OpenList 里越积越多。
+                    # 只收集 id，网络删除放到锁外，避免慢请求阻塞所有会话/登录接口。
+                    with contextlib.suppress(KeyError, TypeError, ValueError):
+                        to_delete.append(int(s["storageId"]))
+        if not to_delete:
+            return
+        try:
+            ol = self.ol.client()
+        except Exception:
+            return
+        for sid in to_delete:
+            with contextlib.suppress(Exception):
+                ol.delete_storage(sid)
 
     def _new_session(self, data: dict) -> str:
         self._cleanup_sessions()
