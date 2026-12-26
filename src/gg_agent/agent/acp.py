@@ -48,6 +48,17 @@ class KernelSpec:
     args: tuple[str, ...] = ()
     # 没装时的安装提示（给用户看的人话）
     install_hint: str = ""
+    # 一键安装：按顺序执行的命令 argv；空 = 没有自动安装方式，只能按提示手动装
+    install: tuple[tuple[str, ...], ...] = ()
+    # 登录方式：none / browser（命令拉起浏览器或扫码）/ manual（用户自己在终端登录）/ api_key
+    login_kind: str = "none"
+    # 拉起登录的命令（browser 方式）
+    login_command: tuple[str, ...] = ()
+    # 登录状态检查命令（可选）：输出含 login_not_ok → 未登录；含 login_ok → 已登录；否则看退出码
+    login_status: tuple[str, ...] = ()
+    login_ok: str = ""
+    login_not_ok: str = ""
+    login_hint: str = ""
 
 
 # 包名 2026-12-23 核实：旧 @zed-industries/* 已弃用，现行
@@ -58,12 +69,24 @@ KNOWN_KERNELS: tuple[KernelSpec, ...] = (
         "Codex",
         "codex-acp",
         install_hint="npm install -g @agentclientprotocol/codex-acp（并登录 Codex）",
+        install=(("npm", "install", "-g", "@agentclientprotocol/codex-acp"),),
+        login_kind="browser",
+        login_command=("codex", "login"),
+        login_status=("codex", "login", "status"),
+        login_not_ok="Not logged in",
+        login_hint="会打开浏览器完成 OpenAI 登录；登录完成后自动继续。",
     ),
     KernelSpec(
         "claude",
         "Claude Code",
         "claude-agent-acp",
         install_hint="npm install -g @agentclientprotocol/claude-agent-acp（并登录 Claude Code）",
+        install=(("npm", "install", "-g", "@agentclientprotocol/claude-agent-acp"),),
+        login_kind="browser",
+        login_command=("claude", "auth", "login"),
+        login_status=("claude", "auth", "status"),
+        login_ok='"loggedIn": true',
+        login_hint="会打开浏览器完成 Anthropic 登录；登录完成后自动继续。",
     ),
     KernelSpec(
         "gemini",
@@ -71,6 +94,11 @@ KNOWN_KERNELS: tuple[KernelSpec, ...] = (
         "gemini",
         ("--acp",),
         install_hint="npm install -g @google/gemini-cli（并登录 Gemini）",
+        install=(("npm", "install", "-g", "@google/gemini-cli"),),
+        login_kind="manual",
+        login_hint=(
+            "安装后在终端运行一次 gemini，按提示在浏览器完成 Google 登录（或设置 GEMINI_API_KEY）。"
+        ),
     ),
     # DeepSeek Harness（MIT，issue #114）：自带标准 ACP v1 服务端
     # （`dsh --profile acp`，JSON-RPC over stdio），会话里声明 MCP servers
@@ -81,6 +109,12 @@ KNOWN_KERNELS: tuple[KernelSpec, ...] = (
         "dsh",
         ("--profile", "acp"),
         install_hint="npm install -g @deepseek-ai/dsh（并在 dsh 配置里配好模型 provider/key）",
+        install=(("npm", "install", "-g", "@deepseek-ai/dsh"),),
+        login_kind="api_key",
+        login_hint=(
+            "在启动 GGA 的环境变量里设置 DEEPSEEK_API_KEY，"
+            "或在 dsh 的 profile 里配好模型 provider/key。"
+        ),
     ),
     # CodeBuddy CLI 自带 ACP v1 服务端（`codebuddy --acp`，ndJsonStream over stdio），
     # 登录态复用 `~/.codebuddy`；session/new 前要求已登录。
@@ -93,9 +127,20 @@ KNOWN_KERNELS: tuple[KernelSpec, ...] = (
             "npm install -g @tencent-ai/codebuddy-code --registry=https://registry.npmjs.org"
             "（并登录 CodeBuddy）"
         ),
+        install=(
+            (
+                "npm",
+                "install",
+                "-g",
+                "@tencent-ai/codebuddy-code",
+                "--registry=https://registry.npmjs.org",
+            ),
+        ),
+        login_kind="manual",
+        login_hint="安装后在终端运行一次 codebuddy，按提示在浏览器/扫码登录 CodeBuddy。",
     ),
     # AtomCode（atomgit，5.3+）内置隐藏 ACP v1/v2 服务端子命令 `atomcode acp`；
-    # 登录态复用 ~/.atomcode/auth.toml，模型通过 configOptions(category=model) +
+    # 登录态复用 `~/.atomcode/auth.toml`，模型通过 configOptions(category=model) +
     # session/set_config_option 暴露与切换。
     KernelSpec(
         "atomcode",
@@ -103,8 +148,34 @@ KNOWN_KERNELS: tuple[KernelSpec, ...] = (
         "atomcode",
         ("acp", "--no-telemetry"),
         install_hint="安装 AtomCode CLI 后运行 atomcode login 登录（内置 atomcode acp 子命令）",
+        login_kind="browser",
+        login_command=("atomcode", "login"),
+        login_status=("atomcode", "status"),
+        login_ok="Logged in as",
+        login_not_ok="Not logged in",
+        login_hint="会打开浏览器完成 AtomGit 登录；登录完成后自动继续。",
+    ),
+    # OpenCode（opencode-ai）：`opencode acp` 是标准 ACP 服务端；模型供应商用
+    # `opencode auth login` 登录后保存在它自己的配置里。
+    KernelSpec(
+        "opencode",
+        "OpenCode",
+        "opencode",
+        ("acp",),
+        install_hint="npm install -g opencode-ai（并运行 opencode auth login 登录）",
+        install=(("npm", "install", "-g", "opencode-ai"),),
+        login_kind="manual",
+        login_hint="运行 opencode auth login 选择模型供应商并登录。",
     ),
 )
+
+
+def _kernel_login(spec: KernelSpec) -> dict:
+    return {
+        "kind": spec.login_kind,
+        "command": list(spec.login_command),
+        "hint": spec.login_hint,
+    }
 
 
 def discover_kernels(env: dict | None = None, which=shutil.which) -> list[dict]:
@@ -125,6 +196,8 @@ def discover_kernels(env: dict | None = None, which=shutil.which) -> list[dict]:
                 "available": bool(found),
                 "path": found,
                 "install_hint": "检查 GG_AGENT_ACP_CMD 指向的命令是否存在",
+                "install": [],
+                "login": {"kind": "none", "command": [], "hint": ""},
             }
         ]
     out = []
@@ -138,6 +211,8 @@ def discover_kernels(env: dict | None = None, which=shutil.which) -> list[dict]:
                 "available": bool(found),
                 "path": found,
                 "install_hint": spec.install_hint,
+                "install": [list(argv) for argv in spec.install],
+                "login": _kernel_login(spec),
             }
         )
     preferred = (env.get("GG_AGENT_ACP_KERNEL") or "").strip()
@@ -549,7 +624,8 @@ class AgentSessionManager:
             "fallback": None
             if available
             else "未检测到 ACP Agent 内核（codex-acp / claude-agent-acp / gemini / "
-            "dsh / codebuddy / atomcode），当前使用本地指令（确定性流水线），不能自由对话。",
+            "dsh / codebuddy / atomcode / opencode），当前使用本地指令（确定性流水线），"
+            "不能自由对话。",
         }
 
     def _emit(self, session: AgentSession, kind: str, data: dict) -> None:

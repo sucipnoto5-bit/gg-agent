@@ -61,6 +61,7 @@ from pathlib import Path
 
 from gg_agent import __version__
 from gg_agent.agent.acp import AcpError, AgentSessionManager
+from gg_agent.agent.kernel_setup import KernelSetup
 from gg_agent.agent.tools import ConfirmationRequired, ToolRegistry, Workspace
 from gg_agent.core import db, safety
 from gg_agent.core.cancel import JobCancelled, check_cancel
@@ -329,6 +330,8 @@ class SidecarApp:
         # ACP Agent 内核（issue #56）：会话管理器常驻，内核子进程按会话起。
         # agent_env 注入点给测试（指向 mock ACP agent）；生产读进程环境。
         self._agent = AgentSessionManager(workspace.root, publish=publish_event, env=agent_env)
+        # 内核一键安装/登录引导（Agent 页未安装内核的弹窗）
+        self._kernel_setup = KernelSetup(self._agent, publish=publish_event)
         self._watch_stop = threading.Event()
         self._watch_thread: threading.Thread | None = None
         try:
@@ -1191,6 +1194,7 @@ class SidecarApp:
                 # Agent 会话钉的是旧工作区（cwd/fs 边界/MCP root），切换即关。
                 self._agent.close_all()
                 self._agent = AgentSessionManager(root, publish=publish_event, env=self._agent.env)
+                self._kernel_setup = KernelSetup(self._agent, publish=publish_event)
                 # 释放旧工作区数据库句柄，Windows 下用户才能移动/删除旧目录
                 db.close_connections(previous / "gg_agent.db")
                 self.ws = new_ws
@@ -4102,6 +4106,30 @@ class SidecarApp:
     def agent_kernels(self) -> dict:
         return self._agent.kernels()
 
+    def _kernel_id(self, body: dict) -> str:
+        kernel_id = body.get("id")
+        if not isinstance(kernel_id, str) or not kernel_id.strip():
+            raise _bad("invalid_kernel", "id 必须是非空字符串")
+        return kernel_id.strip()
+
+    def agent_kernel_install(self, body: dict) -> dict:
+        try:
+            return self._kernel_setup.start_install(self._kernel_id(body))
+        except ValueError as e:
+            raise _bad("unknown_kernel", str(e)) from e
+
+    def agent_kernel_login(self, body: dict) -> dict:
+        try:
+            return self._kernel_setup.start_login(self._kernel_id(body))
+        except ValueError as e:
+            raise _bad("unknown_kernel", str(e)) from e
+
+    def agent_kernel_test(self, body: dict) -> dict:
+        try:
+            return self._kernel_setup.test(self._kernel_id(body))
+        except ValueError as e:
+            raise _bad("unknown_kernel", str(e)) from e
+
     def agent_session_create(self, body: dict) -> dict:
         kernel_id = body.get("kernel_id")
         if kernel_id is not None and not isinstance(kernel_id, str):
@@ -4434,6 +4462,15 @@ def make_server(
                 routes = {
                     ("GET", "/api/status"): lambda: (200, app.status()),
                     ("GET", "/api/agent/kernels"): lambda: (200, app.agent_kernels()),
+                    ("POST", "/api/agent/kernels/install"): lambda: (
+                        202,
+                        app.agent_kernel_install(body),
+                    ),
+                    ("POST", "/api/agent/kernels/login"): lambda: (
+                        202,
+                        app.agent_kernel_login(body),
+                    ),
+                    ("POST", "/api/agent/kernels/test"): lambda: (200, app.agent_kernel_test(body)),
                     ("POST", "/api/agent/sessions"): lambda: (
                         201,
                         app.agent_session_create(body),

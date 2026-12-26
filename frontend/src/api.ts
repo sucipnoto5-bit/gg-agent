@@ -270,6 +270,12 @@ export const api = {
   checkPasswords: () => request<ApiResponse<"checkPasswords">>("POST", "/api/passwords/check"),
   // ACP Agent 内核（issue #56）：无内核时 kernels.available=false，前端降级本地指令。
   agentKernels: () => request<ApiResponse<"agentKernels">>("GET", "/api/agent/kernels"),
+  agentKernelInstall: (id: string) =>
+    post<"agentKernelInstall">("/api/agent/kernels/install", { id }),
+  agentKernelLogin: (id: string) =>
+    post<"agentKernelLogin">("/api/agent/kernels/login", { id }),
+  agentKernelTest: (id: string) =>
+    post<"agentKernelTest">("/api/agent/kernels/test", { id }),
   agentSessionCreate: (kernel_id?: string, model_id?: string) =>
     post<"agentSessionCreate">("/api/agent/sessions", { kernel_id, model_id }),
   agentSessionModel: (id: string, model_id: string) =>

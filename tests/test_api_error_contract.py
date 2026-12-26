@@ -129,6 +129,7 @@ API_ERROR_CODES = [
     "telegram_resolve_failed",
     "unauthorized",
     "uninstall_refused",
+    "unknown_kernel",
     "unknown_mcp_server",
     "unknown_zone",
     "volumes_missing",

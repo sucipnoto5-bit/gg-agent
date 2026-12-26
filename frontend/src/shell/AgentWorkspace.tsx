@@ -6,7 +6,7 @@ import {
 import { api, subscribeEvents } from "../api";
 import { PrelaunchReportView, TaskStatusBadge } from "../components";
 import type {
-  AgentKernels, AgentModelOption, AgentPermission, Game, Job, PrelaunchReport,
+  AgentKernel, AgentKernels, AgentModelOption, AgentPermission, Game, Job, PrelaunchReport,
 } from "../types/api";
 import {
   agentMetaLine, agentPollShouldFinish, agentToolName, agentToolStatusLabel, agentTurnFailure,
@@ -16,6 +16,7 @@ import {
 } from "./model";
 import { Tasks } from "./Panels";
 import { McpPanel } from "./McpPanel";
+import { KernelInstallModal } from "./KernelInstallModal";
 import {
   inspectPackage, intentOf, isPackage, matchNames, planSteps, prelaunchOnce, submitPlan, titleOf, workflowError,
   type InstallPlan, type PackageFile,
@@ -311,9 +312,10 @@ export function useAgentSession() {
   }
   // 换内核：关掉当前 ACP 会话，下一条消息用新内核建会话并注入 handoff 继承上下文；
   // 历史气泡保留。「新对话」（clear）才会清空交接。
-  function chooseKernel(id: string) {
-    const targetKernel = availableKernels(kernels).find(k => k.id === id);
-    if (busy || !targetKernel || id === (kernelChoice ?? availableKernels(kernels)[0]?.id)) return;
+  function chooseKernel(id: string, kernelsOverride?: AgentKernels) {
+    const list = kernelsOverride ?? kernels;
+    const targetKernel = availableKernels(list).find(k => k.id === id);
+    if (busy || !targetKernel || id === (kernelChoice ?? availableKernels(list)[0]?.id)) return;
     if (turns.length) {
       const h = buildKernelHandoff(turns);
       handoffRef.current = h.text ? h : null;
@@ -348,8 +350,13 @@ export function useAgentSession() {
       setModelHint(workflowError(err));
     });
   }
+  async function refreshKernels(): Promise<AgentKernels> {
+    const fresh = await api.agentKernels();
+    setKernels(fresh);
+    return fresh;
+  }
   return { draft, setDraft, share, setShare, turns, busy, clear, send, confirm, cancel,
-    kernels, kernelChoice, chooseKernel, resolvePermission,
+    kernels, kernelChoice, chooseKernel, resolvePermission, refreshKernels,
     sessionModels, currentModel, modelHint, chooseModel, handoffHint,
     choosePackage: (file: PackageFile) => void run(file.name, () => preview(file)),
     chooseGame: (game: Game) => void run(`体检 · ${game.name}`, () => checkGame(game)),
@@ -437,6 +444,7 @@ export function AgentWorkspace({ session, jobs, onJob, navigate, visible, privac
   const thread = useRef<HTMLDivElement>(null);
   const [showTasks, setShowTasks] = useState(false);
   const [showMcp, setShowMcp] = useState(false);
+  const [installTarget, setInstallTarget] = useState<AgentKernel | null>(null);
   const empty = !turns.length;
   const active = jobs.filter(j => j.status === "queued" || j.status === "running").length;
   const avail = availableKernels(session.kernels);
@@ -469,11 +477,11 @@ export function AgentWorkspace({ session, jobs, onJob, navigate, visible, privac
       </div>}
       <div className="agent-entry">
         {session.kernels && !session.kernels.available && <div className="agent-kernel-help" role="note" aria-label="接入 Agent 内核">
-          <p><strong>还没接入 AI 模型</strong>：现在只能用这些固定指令——找压缩包、查看游戏库、做启动前体检、查询任务。装任意一个内核后就能自由对话：</p>
+          <p><strong>还没接入 AI 模型</strong>：现在只能用这些固定指令——找压缩包、查看游戏库、做启动前体检、查询任务。装任意一个内核后就能自由对话：在下面的内核下拉里选一个，标「未安装」的会弹出安装引导（能自动安装的直接装，要登录的按提示操作）；也可以照下面的命令自己装：</p>
           <ul>{kernelSetupSteps(session.kernels).map(s => (
             <li key={s.id}><strong>{s.title}</strong>：{s.line}</li>
           ))}</ul>
-          <p className="muted">装好后点「新对话」或刷新页面；也可用环境变量 GG_AGENT_ACP_CMD 指定其他 ACP 命令。</p>
+          <p className="muted">自己装的：装好后点「新对话」或刷新页面；也可用环境变量 GG_AGENT_ACP_CMD 指定其他 ACP 命令。</p>
         </div>}
         <form className="agent-composer" onSubmit={e => { e.preventDefault(); send(draft); }}>
           <textarea ref={input} rows={2} aria-label="给 Agent 的指令" placeholder="例如：把海风来信装进游戏库" maxLength={4096}
@@ -485,12 +493,17 @@ export function AgentWorkspace({ session, jobs, onJob, navigate, visible, privac
             : session.kernels?.fallback ?? "正在检测 Agent 内核…"}>
             <Activity size={15} />{kernelConnectionLabel(session.kernels, session.kernelChoice)}</span>
             {(session.kernels?.kernels.length ?? 0) > 0 && <select aria-label="选择 Agent 内核"
-              title="切换 ACP 内核：保留当前聊天并交接上下文到新内核；点「新对话」才是彻底清空"
+              title="切换 ACP 内核：保留当前聊天并交接上下文到新内核；未安装的内核点击后弹出安装引导"
               disabled={busy} value={activeKernel?.id ?? ""}
-              onChange={e => session.chooseKernel(e.target.value)}>
+              onChange={e => {
+                const id = e.target.value;
+                const picked = session.kernels?.kernels.find(k => k.id === id);
+                if (picked && !picked.available) { setInstallTarget(picked); return; }
+                session.chooseKernel(id);
+              }}>
               {!activeKernel && <option value="" disabled>未连接模型</option>}
               {(session.kernels?.kernels ?? []).map(k => (
-                <option key={k.id} value={k.id} disabled={!k.available}
+                <option key={k.id} value={k.id}
                   title={k.available ? `切换到 ${k.title}` : k.install_hint}>
                   {k.title}{k.available ? "" : "（未安装）"}
                 </option>
@@ -515,5 +528,10 @@ export function AgentWorkspace({ session, jobs, onJob, navigate, visible, privac
     </div>
     {showTasks && <div className="agent-thread"><h2>后台任务</h2><Tasks jobs={jobs} privacy={privacy} onChange={onJob} /></div>}
     {showMcp && <div className="agent-thread"><McpPanel /></div>}
+    {installTarget && <KernelInstallModal
+      kernel={installTarget}
+      onClose={() => setInstallTarget(null)}
+      onConnected={async id => { const fresh = await session.refreshKernels(); session.chooseKernel(id, fresh); }}
+    />}
   </section>;
 }
