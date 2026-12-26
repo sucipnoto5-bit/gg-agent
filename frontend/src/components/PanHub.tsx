@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ExternalLink, Folder, RefreshCw, FileDown, Save, CheckCircle2 } from "lucide-react";
 import { api, errorText, SidecarError, type Job } from "../api";
 import { tZh, useT, type T } from "../i18n";
+import { ExperimentalSection } from "./ExperimentalSection";
 import { Panel } from "../shell/Panels";
 import type {
   EngineTaskView,
@@ -335,8 +336,11 @@ export function PanHub({ onJob, initialText, refreshKey }: PanHubProps) {
       </p>
       {loadNote && <p className="pan-error">{loadNote}</p>}
 
-      <div className="pan-row">
-        {providers.map((p) => {
+      {/* #140：Telegram 渠道属实验功能，默认折叠不占新手主路径 */}
+      {(() => {
+        const core = providers.filter((p) => p.channel !== "telegram");
+        const experimental = providers.filter((p) => p.channel === "telegram");
+        const renderBtn = (p: PanProviderInfo) => {
           const acc = accounts[p.id];
           const titleText = p.note || t("{name}：{status}", { name: p.name, status: statusShort(acc, t) });
           return (
@@ -355,8 +359,17 @@ export function PanHub({ onJob, initialText, refreshKey }: PanHubProps) {
               <small className="pan-substatus">{statusShort(acc, t).slice(0, 10)}</small>
             </button>
           );
-        })}
-      </div>
+        };
+        return <>
+          {core.length > 0 && <div className="pan-row">{core.map(renderBtn)}</div>}
+          {experimental.length > 0 && (
+            <ExperimentalSection storageKey="pan-telegram" title={t("Telegram 频道")}>
+              <div className="pan-row">{experimental.map(renderBtn)}</div>
+              <p className="muted small">{t("Telegram 渠道尚未完全稳定，登录与频道下载可能出现失败，失败不影响其他网盘使用。")}</p>
+            </ExperimentalSection>
+          )}
+        </>;
+      })()}
 
       {/* 分享解析、下载源、转存 */}
       <div className="panhub-share-box">

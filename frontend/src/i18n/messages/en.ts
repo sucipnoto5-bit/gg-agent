@@ -1091,4 +1091,10 @@ export const en: Messages = {
   "正在上传网页壁纸资源": "Uploading web wallpaper assets",
   "正在生成预览图…": "Generating preview image…",
   "正在写入壁纸仓库…": "Writing to the wallpaper repository…",
+  "实验功能": "Experimental",
+  "（可能不稳定，折叠着不代表不能用）": "(may be unstable; collapsed does not mean unusable)",
+  "Telegram 频道": "Telegram channels",
+  "Telegram 渠道尚未完全稳定，登录与频道下载可能出现失败，失败不影响其他网盘使用。": "The Telegram channel is not fully stable yet; login and channel downloads may fail, and failures do not affect other cloud drives.",
+  "剪贴板 / OCR 原文来源": "Clipboard / OCR text sources",
+  "内置 MCP / ACP": "Built-in MCP / ACP",
 };

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { request } from "../api";
 import { useT } from "../i18n";
+import { ExperimentalSection } from "../components/ExperimentalSection";
 
 export type McpServer = {
   id: string;
@@ -38,8 +39,8 @@ export function McpPanel() {
   }
   if (error) return <p role="alert">{error}</p>;
   if (!servers) return <p>{t("正在读取内置 MCP…")}</p>;
-  return <div>
-    <h2>{t("内置 MCP")}</h2>
+  // #140：MCP/ACP 属实验功能，默认折叠，状态记忆在 localStorage。
+  return <ExperimentalSection storageKey="mcp-servers" title={t("内置 MCP / ACP")}>
     <p>{t("Agent 会话启动时挂载已启用项。破坏性操作仍需你确认。")}</p>
     <ul>
       {servers.map(server => <li key={server.id}>
@@ -57,5 +58,5 @@ export function McpPanel() {
           {server.note ? ` · ${server.note}` : ""}</small>
       </li>)}
     </ul>
-  </div>;
+  </ExperimentalSection>;
 }

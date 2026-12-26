@@ -25,7 +25,7 @@ import { combineJobs, clipboardConfirmLine, clipboardErrorText, clipboardScopeLa
   isUserArea, lunaHookLabel, lunaStatusLine,
   taskDetail, taskDisplay, topDirs,
   translateBackendName, translateErrorGuidance } from "./shell/model";
-import { PanHub, PrelaunchReportView, SafetyConfirmModal, SecretField, TaskStatusBadge, TranslateOverlay } from "./components";
+import { PanHub, PrelaunchReportView, SafetyConfirmModal, SecretField, TaskStatusBadge, TranslateOverlay, ExperimentalSection } from "./components";
 import type {
   CleanupPlan,
   EnginePreview,
@@ -1174,24 +1174,27 @@ function TranslatePage({ refreshKey }: { refreshKey: number }) {
           })}
         </p> : null}
 
-        <h3>{t("剪贴板")}</h3>
-        <p role="status">{clipLine}</p>
-        <div className="row">
-          <button className="primary" disabled={busy === "clip" || !!clip?.running}
-            onClick={() => void startClip(false)}>
-            {busy === "clip" ? t("处理中…") : t("开启监听")}</button>
-          <button disabled={busy === "clip" || !clip?.running} onClick={() => void stopClip()}>{t("停止")}</button>
-        </div>
-        {clipError && <p role="alert">{clipError}</p>}
-        {clipConfirm && <div role="alert">
-          <p>{clipConfirm}</p>
-          <button className="primary" disabled={busy === "clip"} onClick={() => void startClip(true)}>
-            {t("确认，把复制内容发到云端")}</button>
-          <button disabled={busy === "clip"} onClick={() => setClipConfirm("")}>{t("先不开")}</button>
-        </div>}
+        {/* #140：剪贴板/OCR 来源属实验功能，默认折叠；Luna HOOK 是主路径保持展开 */}
+        <ExperimentalSection storageKey="translate-clipboard-ocr" title={t("剪贴板 / OCR 原文来源")}>
+          <h3>{t("剪贴板")}</h3>
+          <p role="status">{clipLine}</p>
+          <div className="row">
+            <button className="primary" disabled={busy === "clip" || !!clip?.running}
+              onClick={() => void startClip(false)}>
+              {busy === "clip" ? t("处理中…") : t("开启监听")}</button>
+            <button disabled={busy === "clip" || !clip?.running} onClick={() => void stopClip()}>{t("停止")}</button>
+          </div>
+          {clipError && <p role="alert">{clipError}</p>}
+          {clipConfirm && <div role="alert">
+            <p>{clipConfirm}</p>
+            <button className="primary" disabled={busy === "clip"} onClick={() => void startClip(true)}>
+              {t("确认，把复制内容发到云端")}</button>
+            <button disabled={busy === "clip"} onClick={() => setClipConfirm("")}>{t("先不开")}</button>
+          </div>}
 
-        <h3>OCR</h3>
-        <p className="muted">{info?.ocr.detail ?? t("OCR 来源未实现。")}</p>
+          <h3>OCR</h3>
+          <p className="muted">{info?.ocr.detail ?? t("OCR 来源未实现。")}</p>
+        </ExperimentalSection>
       </section>
       <section className="card">
         <h2>{t("翻译测试")}</h2>

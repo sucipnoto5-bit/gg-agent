@@ -1091,4 +1091,10 @@ export const es: Messages = {
   "正在上传网页壁纸资源": "Subiendo recursos del fondo web",
   "正在生成预览图…": "Generando imagen de previsualización…",
   "正在写入壁纸仓库…": "Escribiendo en el repositorio de fondos…",
+  "实验功能": "Experimental",
+  "（可能不稳定，折叠着不代表不能用）": "(puede ser inestable; estar plegado no significa que no funcione)",
+  "Telegram 频道": "Canales de Telegram",
+  "Telegram 渠道尚未完全稳定，登录与频道下载可能出现失败，失败不影响其他网盘使用。": "El canal de Telegram aún no es del todo estable: el inicio de sesión y la descarga de canales pueden fallar, y las fallas no afectan a otras nubes.",
+  "剪贴板 / OCR 原文来源": "Fuentes de texto: portapapeles / OCR",
+  "内置 MCP / ACP": "MCP / ACP integrados",
 };
