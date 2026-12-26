@@ -90,7 +90,7 @@ function post<K extends keyof ApiEndpoints>(path: string, body: ApiRequest<K>) {
 export type WallpaperItem = {
   id: string;
   name: string;
-  kind: "image" | "animated" | "video";
+  kind: "image" | "animated" | "video" | "web";
   ext: string;
   mime: string;
   size: number;
@@ -98,7 +98,26 @@ export type WallpaperItem = {
   width: number;
   height: number;
   created_at: number;
+  /** 网页类壁纸（Wallpaper Engine type=web）：站点入口文件与能力路径密钥 */
+  entry?: string;
+  site_key?: string;
+  files?: number;
 };
+
+declare const __GG_SIDECAR_ORIGIN__: string | undefined;
+
+/** 侧车直连源：网页壁纸 iframe 必须走独立源（8765），不能走同源 Vite 代理，
+ *  否则壁纸脚本能借代理注入的 token 调用应用 API。 */
+export function sidecarOrigin(): string {
+  if (base) return base.replace(/\/+$/, "");
+  return (typeof __GG_SIDECAR_ORIGIN__ === "string" && __GG_SIDECAR_ORIGIN__) || "http://127.0.0.1:8765";
+}
+
+/** 网页类壁纸站点入口 URL：路径里的 site_key 就是能力凭证，iframe 内相对路径资源自动继承。 */
+export function wallpaperSiteUrl(item: Pick<WallpaperItem, "id" | "site_key" | "entry">): string {
+  const entry = (item.entry || "index.html").split("/").map(encodeURIComponent).join("/");
+  return `${sidecarOrigin()}/api/wallpapers/${encodeURIComponent(item.id)}/site/${encodeURIComponent(item.site_key ?? "")}/${entry}`;
+}
 
 /** 壁纸媒体 URL：<video src> / CSS url() 可直接加载；Tauri 直连侧车时附 token 参数。 */
 export function wallpaperMediaUrl(id: string): string {
@@ -145,6 +164,56 @@ export function uploadWallpaperFile(
 
 export function saveWallpaperPoster(id: string, poster: string): Promise<{ item: WallpaperItem }> {
   return request("POST", "/api/wallpapers/meta", { id, poster });
+}
+
+// ── 网页类 Wallpaper Engine 壁纸：整站目录导入（begin → 逐文件上传 → commit/abort）──
+export type WallpaperSiteSession = { id: string; site_key: string; name: string };
+
+export function beginWallpaperSite(name: string): Promise<WallpaperSiteSession> {
+  return request("POST", "/api/wallpapers/site/begin", { name });
+}
+
+/** 原始二进制上传站点里的单个文件；用 XHR upload.onprogress 报真实已发送字节。 */
+export function uploadWallpaperSiteFile(
+  id: string, key: string, relPath: string, blob: Blob,
+  onProgress?: (loaded: number, total: number) => void,
+): Promise<{ file: { path: string; size: number; files: number; bytes: number } }> {
+  const q = new URLSearchParams({ key, path: relPath });
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${base}/api/wallpapers/site/${encodeURIComponent(id)}/file?${q.toString()}`);
+    xhr.setRequestHeader("Content-Type", blob.type || "application/octet-stream");
+    const token = getToken();
+    if (token) xhr.setRequestHeader("X-GG-Token", token);
+    xhr.upload.onprogress = event => {
+      if (event.lengthComputable) onProgress?.(event.loaded, event.total);
+    };
+    xhr.onload = () => {
+      type UploadResp = { file?: { path: string; size: number; files: number; bytes: number }; error?: ApiErrorBody };
+      let data: UploadResp | null = null;
+      try { data = JSON.parse(xhr.responseText) as UploadResp | null; } catch { /* 非 JSON 响应按 HTTP 错误处理 */ }
+      if (xhr.status >= 200 && xhr.status < 300 && data?.file) {
+        resolve({ file: data.file });
+        return;
+      }
+      reject(new SidecarError(xhr.status || 500, data?.error ?? { code: "http_error", message: `HTTP ${xhr.status}` }));
+    };
+    xhr.onerror = () => reject(new SidecarUnreachable("上传请求失败"));
+    xhr.onabort = () => reject(new Error("上传已取消"));
+    try { xhr.send(blob); }
+    catch (e) { reject(new SidecarUnreachable(e instanceof Error ? e.message : String(e))); }
+  });
+}
+
+export function commitWallpaperSite(
+  id: string,
+  body: { key: string; name: string; entry: string; poster?: string; width?: number; height?: number },
+): Promise<{ item: WallpaperItem }> {
+  return request("POST", `/api/wallpapers/site/${encodeURIComponent(id)}/commit`, body);
+}
+
+export function abortWallpaperSite(id: string, key: string): Promise<{ ok: boolean }> {
+  return request("POST", `/api/wallpapers/site/${encodeURIComponent(id)}/abort`, { key });
 }
 
 export type WallpaperDeleteJob = {
