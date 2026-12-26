@@ -89,7 +89,7 @@ from gg_agent.m2_extractor.passwords import (
 )
 from gg_agent.m2_extractor.scheduler import PasswordRequired, Scheduler
 from gg_agent.m2_extractor.volume_hash import verify_checklist
-from gg_agent.m2_extractor.volumes import apply_volume_repair, plan_volume_repair
+from gg_agent.m2_extractor.volumes import apply_volume_repair, archive_stem, plan_volume_repair
 from gg_agent.m3_translator.auto_enable import match_to_route
 from gg_agent.m3_translator.builtin import (
     BACKEND_KINDS,
@@ -2196,7 +2196,7 @@ class SidecarApp:
             body.get("archive"), ("downloads", "extracted"), field="archive", kind="file"
         )
         password = body.get("password") or None
-        dest = self.ws.root / "extracted" / archive.stem
+        dest = self.ws.root / "extracted" / archive_stem(archive.name)
         plan = self.scheduler.inspect(archive, password, dest=dest)
         plan["resolved_archive"] = self.rel(plan["resolved_archive"]) or plan["resolved_archive"]
         hints = []
@@ -2210,7 +2210,7 @@ class SidecarApp:
         vol = check_volumes(archive)
         return {
             "archive": self.rel(archive),
-            "dest": self.rel(dest) or f"extracted/{archive.stem}",
+            "dest": self.rel(dest) or f"extracted/{archive_stem(archive.name)}",
             "dest_exists": dest.exists() and any(dest.iterdir()),
             "volumes": (
                 {
@@ -2451,7 +2451,7 @@ class SidecarApp:
         # 重试时上次的残产物先移隔离区（可复原、零真删），不然
         # password_required 重试会被 extracted_exists 挡死。只动
         # extracted/<包名> 这一个确定目录，且在全部同步校验之后。
-        dest_dir = self.ws.root / "extracted" / archive.stem
+        dest_dir = self.ws.root / "extracted" / archive_stem(archive.name)
         quarantined_previous = None
         if retry_of and dest_dir.is_dir() and any(dest_dir.iterdir()):
             quarantined_previous = self.rel(

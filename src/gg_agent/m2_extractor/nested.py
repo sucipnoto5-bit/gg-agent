@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import contextlib
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from gg_agent.core.cancel import check_cancel
 from gg_agent.core.safety import SafetyError, recycle
 from gg_agent.m2_extractor.detect import detect_format
 from gg_agent.m2_extractor.scheduler import Scheduler, UnrarBackend  # noqa: F401
-from gg_agent.m2_extractor.volumes import VolumeReport, check_volumes  # noqa: F401
+from gg_agent.m2_extractor.volumes import VolumeReport, _match, check_volumes  # noqa: F401
 
 
 @dataclass
@@ -23,6 +24,58 @@ class NestedResult:
     layers: int = 0
     reports: list[str] = field(default_factory=list)
     details: list[dict] = field(default_factory=list)  # 逐包诊断/救援/改名，侧车透传
+
+
+def _assemble_scattered(path: Path, vol, dest: Path, scheduler, password_for):
+    """分卷散落找齐（学 DeepUnzip 编排，不嵌其代码）。
+
+    第一卷在 a/、其余卷藏在兄弟目录的 wrapper 包里是资源站常见形态。
+    在 path 的上两级内找：散落的同组卷文件 + 能打开的 wrapper 包
+    （解到暂存区再挑卷）。找到新卷才拼一套副本到 dest/.assemble，
+    原文件不动；找不到返回 None，调用方按原诊断走。
+    """
+    if vol is None or vol.kind not in ("split", "part"):
+        return None
+    if not vol.missing and len(vol.present) > 1:
+        return None
+    root = path.parent.parent
+    if not root.is_dir():
+        return None
+    staging = dest.parent / ".assemble" / vol.base
+    found: dict[int, Path] = {}
+    wrappers = []
+    for cand in sorted(root.rglob("*")):
+        if not cand.is_file() or cand == path:
+            continue
+        if ".quarantine" in cand.parts or ".assemble" in cand.parts:
+            continue
+        if len(cand.relative_to(root).parts) > 3:
+            continue
+        m = _match(cand.name)
+        if m and m[0] == vol.kind and m[1] == vol.base and m[2] not in vol.present:
+            found.setdefault(m[2], cand)
+        elif detect_format(cand) in ("zip", "7z", "rar", "rar5", "tar"):
+            wrappers.append(cand)
+    for i, wrapper in enumerate(wrappers[:20]):
+        wout = staging / f"wrapper{i}"
+        try:
+            r = scheduler.extract(
+                wrapper, wout, password=password_for(wrapper) if password_for else None
+            )
+        except Exception:
+            continue
+        for f in r.files:
+            m = _match(f.name)
+            if m and m[0] == vol.kind and m[1] == vol.base and m[2] not in vol.present:
+                found.setdefault(m[2], f)
+    if not found:
+        return None
+    assembled = staging / "set"
+    assembled.mkdir(parents=True, exist_ok=True)
+    for src in list(vol.paths) + [found[n] for n in sorted(found)]:
+        shutil.copy2(src, assembled / src.name)
+    first = assembled / vol.paths[0].name
+    return first, sorted(found)
 
 
 def extract_nested(
@@ -54,6 +107,14 @@ def extract_nested(
             result.reports.append(f"深度超限停止: {path.name}")
             return
         vol = check_volumes(path)
+        if depth == 1 and vol is not None:
+            got = _assemble_scattered(path, vol, out, s, password_for)
+            if got is not None:
+                path, extra = got
+                result.reports.append(
+                    f"分卷散落已找齐拼装：补回卷 {extra}（原文件未动，拼装副本在 .assemble）"
+                )
+                vol = check_volumes(path)
         if vol and not vol.complete:
             result.reports.append(f"分卷缺卷 {vol.base}: 缺 {vol.missing}，不硬解压")
             return

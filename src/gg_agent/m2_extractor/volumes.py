@@ -61,6 +61,29 @@ def _match(name: str) -> tuple[str, str, int] | None:
     return None
 
 
+_DOUBLE_SUFFIXES = (".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tar.lzma")
+
+
+def archive_stem(name: str) -> str:
+    """解压目标目录名：双后缀整段剥掉，分卷只留包名。
+
+    game.tar.gz -> game（不是 game.tar）；game.7z.001 -> game；
+    game.part01.rar -> game。普通包同 Path.stem。
+    """
+    lower = name.lower()
+    for suffix in _DOUBLE_SUFFIXES:
+        if lower.endswith(suffix):
+            return name[: -len(suffix)] or name
+    m = _match(name)
+    if m:
+        base = m[1]
+        for suffix in _DOUBLE_SUFFIXES:
+            if base.lower().endswith(suffix):
+                return base[: -len(suffix)] or base
+        return Path(base).stem if "." in base else base
+    return Path(name).stem
+
+
 def check_volumes(path: str | Path) -> VolumeReport | None:
     """分卷完整性。单个 .rar/.zip 不算分卷，要看见兄弟卷才算。"""
     p = Path(path)
