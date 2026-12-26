@@ -3,7 +3,7 @@ import {
   Activity, ArrowUp, Check, ChevronRight, FileArchive, History, Library,
   MessageSquarePlus, Sparkles, Stethoscope, Wrench, X,
 } from "lucide-react";
-import { api, subscribeEvents } from "../api";
+import { api, errorText, subscribeEvents } from "../api";
 import { PrelaunchReportView, TaskStatusBadge } from "../components";
 import { tZh, useT, type T } from "../i18n";
 import type {
@@ -12,7 +12,7 @@ import type {
 import {
   agentMetaLine, agentPollShouldFinish, agentToolName, agentToolStatusLabel, agentTurnFailure,
   applyAgentUpdate, availableKernels, buildKernelHandoff, emptyAgentStream, kernelConnectionLabel,
-  kernelSetupSteps, taskDetail, taskDisplay,
+  kernelFailureText, kernelSetupSteps, taskDetail, taskDisplay,
   type AgentStreamState, type KernelHandoff, type Page,
 } from "./model";
 import { Tasks } from "./Panels";
@@ -120,10 +120,25 @@ export function useAgentSession() {
 
   useEffect(() => {
     let active = true;
-    api.agentKernels().then(k => { if (active) setKernels(k); }).catch(() => {
-      if (active) setKernels({ kernels: [], available: false, fallback: t("侧车未连接，当前使用本地指令。") });
-    });
-    return () => { active = false; };
+    const load = (first = false) => {
+      api.agentKernels().then(k => { if (active) setKernels(k); }).catch(() => {
+        // 只有首载失败才亮「侧车未连接」；轮询失败不打断已有状态
+        if (active && first) {
+          setKernels({ kernels: [], available: false, fallback: t("侧车未连接，当前使用本地指令。") });
+        }
+      });
+    };
+    load(true);
+    // 已装内核的自动发现：用户在终端里手动装好/登录后，30 秒内或切回
+    // 窗口时自动出现在内核下拉，不用手动刷新
+    const timer = setInterval(() => load(), 30_000);
+    const onFocus = () => load();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+    };
   }, [t]);
 
   function clear() {
@@ -143,7 +158,7 @@ export function useAgentSession() {
     setHandoffHint("");
     if (sid) void api.agentClose(sid).catch(() => undefined);
   }
-  async function run(prompt: string, action: () => Promise<Answer>, source = "") {
+  async function run(prompt: string, action: () => Promise<Answer>, source = "", jumpTo?: Page) {
     if (pending.current) return;
     const current = generation.current;
     pending.current = true;
@@ -154,7 +169,7 @@ export function useAgentSession() {
     const startedAt = Date.now();
     let answer: Answer;
     try { answer = await action(); }
-    catch (error) { answer = { text: workflowError(error, t), page: "解压" }; } // i18n:ignore 页面 id
+    catch (error) { answer = { text: workflowError(error, t), ...(jumpTo ? { page: jumpTo } : {}) }; } // i18n:ignore 页面 id
     if (generation.current !== current) return;
     pending.current = false;
     setBusy(false);
@@ -166,8 +181,17 @@ export function useAgentSession() {
   // turn_done/turn_failed 收尾；SSE 断了靠轮询 session 事件补齐。
   async function runAcp(text: string): Promise<Answer> {
     const activeHandoff = handoffRef.current;
+    const kernelTitle = kernels?.kernels.find(k => k.id === kernelChoice)?.title
+      ?? kernelChoice
+      ?? t("ACP 内核");
     if (!sessionId.current) {
-      const created = await api.agentSessionCreate(kernelChoice ?? undefined, modelChoice ?? undefined);
+      let created;
+      try {
+        created = await api.agentSessionCreate(kernelChoice ?? undefined, modelChoice ?? undefined);
+      } catch (err) {
+        // 内核错误如实呈现：不伪装成本地失败，也不乱跳页面
+        return { text: kernelFailureText(kernelTitle, errorText(err), t) };
+      }
       sessionId.current = created.session.id;
       lastSeq.current = created.session.seq;
       setSessionModels(created.session.models ?? []);
@@ -255,7 +279,7 @@ export function useAgentSession() {
       promptAcknowledged = true;
     } catch (err) {
       cancelWatch();
-      throw err;
+      return { text: kernelFailureText(kernelTitle, errorText(err), t) };
     }
     await finished;
     if (!failure && activeHandoff && handoffRef.current === activeHandoff) {
@@ -284,7 +308,7 @@ export function useAgentSession() {
     if (kernels?.available) {
       void run(safe, () => runAcp(text));
     } else {
-      void run(safe, () => answerLocal(text, last, t), intentOf(text) === "link" ? text : "");
+      void run(safe, () => answerLocal(text, last, t), intentOf(text) === "link" ? text : "", "解压"); // i18n:ignore 页面 id
     }
   }
   function cancel() {

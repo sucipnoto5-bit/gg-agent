@@ -539,6 +539,19 @@ export function kernelSetupSteps(
   }));
 }
 
+// 内核建会话/发话失败的如实呈现：带内核名与原因；认证类失败给登录指引。
+// 斜杠/横杠指令我们不拦——原样进内核，报什么就透什么。
+export function kernelFailureText(kernelTitle: string, reason: string, t: T = tZh): string {
+  const auth = /auth|login|登录|credential|unauthorized|401/i.test(reason);
+  return t("连接 {kernel} 失败：{reason}。{next}", {
+    kernel: kernelTitle,
+    reason,
+    next: auth
+      ? t("这个内核还没登录：登录一次再回来重试；装法与登录方式见内核下拉里的说明。")
+      : t("确认内核还在本机、本地服务在运行，然后从内核下拉重试或点「新对话」。"),
+  });
+}
+
 // Unity/XUnity 判定行（issue #36）：后端与位数是判定事实，选包只报形态；
 // blocked 时把第一条原因给全，不让用户对着「不能装」猜。
 export function unityXunityLine(plan: UnityXunityPlan, t: T = tZh): string {
