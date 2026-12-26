@@ -11,30 +11,141 @@ import subprocess
 import urllib.request
 from pathlib import Path
 
-# 引擎特征：文件名片段 → 引擎类型（顺序即优先级）
+# 引擎特征（顺序即优先级）。只收强特征：单独的 Game.exe、.arc、.pack、
+# .int、.pfs 这类多引擎共用名不判——unknown 走 Luna 自动 HOOK，
+# 比错判成某引擎再套错专用码强。共用扩展名靠文件头魔数区分（见下）。
 ENGINE_MARKERS = [
     ("unityplayer.dll", "unity"),
+    ("tyrano/tyrano.js", "tyranoscript"),
     (".rpa", "renpy"),
-    ("game.rgss3a", "rpgmaker"),
-    ("data.xp3", "kirikiri"),
-    ("krkr.exe", "kirikiri"),
-    ("game.exe", "rpgmaker"),  # 兜底：RPG Maker 默认主程序名
+    ("rpg_core.js", "rpgmaker"),
+    ("rmmz_core.js", "rpgmaker"),
+    ("scene.pck+gameexe.dat", "siglus"),
+    ("rio.arc", "advhd"),
+    ("sysprg.arc", "bgi"),
+    ("majiro.env", "majiro"),
+    (".cst", "catsystem"),
+    ("root.pfs", "artemis"),
+    (".ypf", "yuris"),
+    ("nscript.dat", "nscripter"),
+    (".wolf", "wolf_rpg"),
+    (".lpb/.lsb", "livemaker"),
+    (".xp3", "kirikiri"),
+]
+
+# 共用扩展名 → (魔数前缀, 引擎)。只读文件头 64 字节、只查候选扩展名，
+# 且每类最多查 32 个文件，避免大目录全量读盘。
+_MAGIC_MARKERS = [
+    (".arc", b"MajiroArcV", "majiro"),
+    (".mjo", b"MajiroObj", "majiro"),
+    (".int", b"KIF", "catsystem"),
+    (".cst", b"CatScene", "catsystem"),
+    (".pfs", b"pf6", "artemis"),
+    (".pfs", b"pf8", "artemis"),
+    (".pack", b"PackFile", "qlie"),
+    (".pack", b"FilePackVer", "qlie"),
 ]
 
 
+def _has_magic(files: list[Path], suffix: str, magic: bytes) -> bool:
+    checked = 0
+    for f in files:
+        if f.suffix.lower() != suffix or checked >= 32:
+            continue
+        checked += 1
+        try:
+            with f.open("rb") as fh:
+                if fh.read(64).startswith(magic):
+                    return True
+        except OSError:
+            continue
+    return False
+
+
 def detect_engine(game_dir: str | Path) -> str:
-    """扫描游戏目录文件特征判断引擎类型；认不出返回 unknown。"""
+    """扫描游戏目录文件特征判断引擎类型；认不出返回 unknown。
+
+    路径感知：Tyrano 与吉里吉里都用 data/scenario/*.ks +
+    data/system/Config.tjs，靠 tyrano/ 目录区分；Wolf 未加密版靠
+    Data/BasicData + Data/MapData 双目录；RPG Maker MZ 的核心是
+    rmmz_core.js（MV 是 rpg_core.js），旧版只认 MV 会漏 MZ。
+    Kirikiri2/Z 与旧吉里吉里同为 .xp3，静态分不开，统一报 kirikiri，
+    版本细分等 Windows 真机样本（见引擎矩阵 issue）。
+    """
     root = Path(game_dir)
-    names = {f.name.lower() for f in root.rglob("*") if f.is_file()}
+    if not root.is_dir():
+        return "unknown"
+    files = [f for f in root.rglob("*") if f.is_file()]
+    rels = {f.relative_to(root).as_posix().lower() for f in files}
+    names = {f.name.lower() for f in files}
+
+    def any_suffix(*suffixes: str) -> bool:
+        return any(n.endswith(suffixes) for n in names)
+
+    def any_rel(pred) -> bool:
+        return any(pred(r) for r in rels)
+
     if "unityplayer.dll" in names:
         return "unity"
-    if any(n.endswith(".rpa") for n in names):
+    # Tyrano 先于吉里吉里：两者脚本布局相同，tyrano/ 是分水岭
+    if any_rel(lambda r: r.startswith("tyrano/") or "/tyrano/" in r) and (
+        "tyrano.js" in names or "libs.js" in names or any_suffix(".ks")
+    ):
+        return "tyranoscript"
+    if any_suffix(".rpa", ".rpy", ".rpyc"):
         return "renpy"
-    if any(n.endswith((".rgss3a", ".rgss2a", ".rgssa")) for n in names) or "rpg_core.js" in names:
-        return "rpgmaker"  # VX Ace 及以前看封包，MV/MZ 看 rpg_core.js
-    if any(n.endswith(".xp3") for n in names):
-        return "kirikiri"  # 封包不一定叫 data.xp3（arc.xp3 等）
-    # 不拿 Game.exe 当兜底：Wolf/自制引擎/改名游戏全会被误判成 rpgmaker，
+    if (
+        any_suffix(".rgss3a", ".rgss2a", ".rgssad", ".rgssa")
+        or "rpg_core.js" in names
+        or "rmmz_core.js" in names
+        or "game.rmmzproject" in names
+        or "game.rpgproject" in names
+    ):
+        return "rpgmaker"
+    if "siglusengine.exe" in names or {"scene.pck", "gameexe.dat"} <= names:
+        return "siglus"
+    if "rio.arc" in names or "advhd.exe" in names or "advhd.dll" in names or any_suffix(".ws2"):
+        return "advhd"
+    if "bgi.exe" in names or any(
+        n.startswith("sysprg") and n.endswith(".arc") for n in names
+    ):
+        return "bgi"
+    if "majiro.env" in names or any_suffix(".mjo"):
+        return "majiro"
+    if any_suffix(".cst"):
+        return "catsystem"
+    if any(n.startswith("root.pfs") for n in names) or (
+        any_suffix(".ast") and "system.ini" in names
+    ):
+        return "artemis"
+    if any_suffix(".ypf", ".ybn"):
+        return "yuris"
+    if (
+        "nscript.dat" in names
+        or "nscr_sec.dat" in names
+        or "arc.nsa" in names
+        or "arc.sar" in names
+        or any_suffix(".ns2")
+    ):
+        return "nscripter"
+    if any_suffix(".wolf") or (
+        any_rel(lambda r: "/basicdata/" in f"/{r}") and any_rel(lambda r: "/mapdata/" in f"/{r}")
+    ):
+        return "wolf_rpg"
+    if any_suffix(".lpb", ".lsb"):
+        return "livemaker"
+    # 共用扩展名靠魔数；查不到魔数就不猜（.arc 可能是 BGI/AdvHD/Majiro）
+    for suffix, magic, engine in _MAGIC_MARKERS:
+        if _has_magic(files, suffix, magic):
+            return engine
+    if any_suffix(".xp3") or "startup.tjs" in names or any(
+        n.startswith("krkr") and n.endswith(".exe") for n in names
+    ):
+        return "kirikiri"
+    # 松散 KAG 脚本（无 xp3、无 tyrano/）：data/scenario/*.ks + Config.tjs
+    if any_rel(lambda r: "/scenario/" in f"/{r}" and r.endswith(".ks")) and "config.tjs" in names:
+        return "kirikiri"
+    # 不拿 Game.exe 当兜底：自制引擎/改名游戏全会被误判，
     # unknown 让上层走自动 HOOK，比错的专用码强。
     return "unknown"
 

@@ -76,7 +76,7 @@ def test_sse_full_queue_never_blocks_publisher():
 def test_engine_detection_no_game_exe_false_positive(tmp_path):
     for name, files, want in [
         ("plain", ["Game.exe"], "unknown"),
-        ("wolf", ["Game.exe", "Data.wolf"], "unknown"),
+        ("wolf", ["Game.exe", "Data.wolf"], "wolf_rpg"),  # #198 起 Data.wolf 是强特征
         ("krkr", ["game.exe", "arc.xp3"], "kirikiri"),
         ("mv", ["Game.exe", "www/js/rpg_core.js"], "rpgmaker"),
     ]:

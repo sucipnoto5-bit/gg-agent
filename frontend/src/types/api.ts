@@ -454,7 +454,24 @@ export interface ParsedShare {
   detail: string;
 }
 
-export type GameEngine = "unity" | "renpy" | "rpgmaker" | "kirikiri" | "unknown";
+export type GameEngine =
+  | "unity"
+  | "renpy"
+  | "rpgmaker"
+  | "kirikiri"
+  | "tyranoscript"
+  | "wolf_rpg"
+  | "nscripter"
+  | "artemis"
+  | "catsystem"
+  | "majiro"
+  | "yuris"
+  | "livemaker"
+  | "bgi"
+  | "qlie"
+  | "siglus"
+  | "advhd"
+  | "unknown";
 /** Unity 自动装 XUnity 判定/选包计划（issue #36）：只读计划，下载安装待真机。 */
 export interface UnityXunityPlan {
   status: "ready" | "already_installed" | "blocked" | "not_unity";
