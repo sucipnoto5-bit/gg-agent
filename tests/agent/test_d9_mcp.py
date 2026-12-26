@@ -58,22 +58,27 @@ def test_mcp_end_to_end(tmp_path):
         names = [t["name"] for t in c.call("tools/list")["result"]["tools"]]
         assert {
             "search_resources",
-            "download",
-            "extract",
-            "deploy",
+            "download_plan",
+            "download_execute",
+            "extract_plan",
+            "extract_execute",
+            "deploy_plan",
+            "deploy_execute",
             "cleanup_plan",
             "cleanup_execute",
         } <= set(names)
-        ex = json.loads(c.tool("extract", archive=str(fx["nested"]))["content"][0]["text"])
-        assert any("game.exe" in f for f in ex["files"])
-        dep = json.loads(
-            c.tool("deploy", extracted=ex["dest"], game_name="McpGame")["content"][0]["text"]
-        )
-        assert "McpGame" in dep["path"]
-        plan = json.loads(c.tool("cleanup_plan")["content"][0]["text"])
-        denied = c.tool("cleanup_execute", plan=plan, confirmation_token="forged")
-        assert denied.get("isError")  # 外部 agent 伪造 token 删不了
-        assert (tmp_path / "ws" / "games" / "McpGame").exists()
+        # 两段式（#179）：外部 Agent 只能出计划；execute 没 token 过不去，
+        # 什么都不会落盘。
+        plan = json.loads(c.tool("extract_plan", archive=str(fx["nested"]))["content"][0]["text"])
+        assert plan["action"] == "extract" and plan["plan_id"]
+        denied = c.tool("extract_execute", plan=plan, confirmation_token="forged")
+        assert denied.get("isError")  # 外部 agent 伪造 token 解不了
+        assert not (tmp_path / "ws" / "extracted" / "nested").exists()
+        # 解压没做，产物不存在：deploy_plan 在计划阶段就报出来。
+        # isError 响应的 content text 是人话报错，不是 plan JSON。
+        dep_resp = c.tool("deploy_plan", extracted=str(fx["nested"]), game_name="McpGame")
+        assert dep_resp.get("isError")
+        assert not (tmp_path / "ws" / "games" / "McpGame").exists()
     finally:
         c.p.terminate()
 
@@ -98,7 +103,7 @@ def test_mcp_tools_list_has_descriptions_and_annotations(tmp_path):
     c = Client(tmp_path / "ws")
     try:
         tools = {t["name"]: t for t in c.call("tools/list")["result"]["tools"]}
-        assert len(tools) == 16
+        assert len(tools) == 19
         # 描述不再是 "GG-Agent <name>" 占位
         for t in tools.values():
             assert not t["description"].startswith("GG-Agent ")
@@ -106,9 +111,11 @@ def test_mcp_tools_list_has_descriptions_and_annotations(tmp_path):
         assert "只读" in lib["description"] and "read-only" in lib["description"]
         assert lib["annotations"]["readOnlyHint"] is True
         assert lib["annotations"]["openWorldHint"] is False
-        dl = tools["download"]
+        dl = tools["download_plan"]
         assert dl["annotations"]["openWorldHint"] is True
         assert dl["inputSchema"]["properties"]["text"]["description"]
+        for name in ("download_execute", "extract_execute", "deploy_execute"):
+            assert tools[name]["annotations"]["destructiveHint"] is True
         cx = tools["cleanup_execute"]
         assert cx["annotations"]["destructiveHint"] is True
         assert cx["inputSchema"]["properties"]["confirmation_token"]["description"]
@@ -186,7 +193,8 @@ def test_mcp_tool_errors_are_humanized(tmp_path):
     c = Client(tmp_path / "ws")
     try:
         # 文件不存在：不外露 FileNotFoundError 类名，给下一步
-        r = c.tool("extract", archive=str(tmp_path / "nope.zip"))
+        # 两段式（#179）：extract 直调已拆，计划期就报不存在
+        r = c.tool("extract_plan", archive=str(tmp_path / "nope.zip"))
         assert r.get("isError")
         text = r["content"][0]["text"]
         assert "FileNotFoundError" not in text

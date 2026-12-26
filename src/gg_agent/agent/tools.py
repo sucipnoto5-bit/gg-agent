@@ -47,6 +47,9 @@ _SOURCE_ARCHIVE_SUFFIXES = (
 )
 _VOLUME_SUFFIX = re.compile(r"\.(?:\d{3}|r\d{2}|z\d{2})$")
 
+# 两段式计划卡（#179）的有效期：超了就得重新出计划。
+PLAN_TTL_SECONDS = 3600
+
 
 def is_source_archive(path: str | Path) -> bool:
     name = Path(path).name.lower()
@@ -93,11 +96,18 @@ class ToolRegistry:
         # 取消接线时发现）。不注入时 extract_nested 自建默认调度器。
         self.scheduler = scheduler
         self._tokens: dict[str, str] = {}
+        self._plans: dict[str, dict] = {}
         self.tools = {
             "search_resources": (self.search, False),
-            "download": (self.download, False),
-            "extract": (self.extract, False),
-            "deploy": (self.deploy, False),
+            # download/extract/deploy 两段式（#179）：先 *_plan 出计划卡
+            # （目标路径、动作、影响面，存计划仓），用户确认后 *_execute
+            # 才动手；execute 全部标记 destructive。
+            "download_plan": (self.download_plan, False),
+            "download_execute": (self.download_execute, True),
+            "extract_plan": (self.extract_plan, False),
+            "extract_execute": (self.extract_execute, True),
+            "deploy_plan": (self.deploy_plan, False),
+            "deploy_execute": (self.deploy_execute, True),
             "cleanup_plan": (self.cleanup_plan, False),
             "cleanup_execute": (self.cleanup_execute, True),
             # #101 扩充：只读为主，备份是新增文件不删东西，均非破坏性；
@@ -197,6 +207,106 @@ class ToolRegistry:
             conn.commit()
         self.ws.log("m5", "deploy", op, "success", dest)
         return {"path": str(dest), "operation_id": op}
+
+    # -- 两段式计划卡（#179）：download/extract/deploy --------------------
+    # 同 cleanup_plan/cleanup_execute 的机制：计划卡带 plan_id（对内容
+    # 哈希），执行时重算哈希防篡改、校验一次性确认 token（只有本地
+    # GUI/CLI 能经 issue_confirmation 签发，外部 Agent 自取自用不了）。
+    def _store_plan(self, plan: dict) -> None:
+        now = time.time()
+        for key in [
+            k for k, v in self._plans.items() if now - v["created_at"] > PLAN_TTL_SECONDS
+        ]:
+            self._plans.pop(key, None)
+        self._plans[plan["plan_id"]] = {"plan": plan, "created_at": now}
+
+    def _get_plan(self, plan_id: str) -> dict:
+        entry = self._plans.get(plan_id)
+        if entry is None or time.time() - entry["created_at"] > PLAN_TTL_SECONDS:
+            self._plans.pop(plan_id, None)
+            raise ConfirmationRequired("计划不存在或已过期，先重新调 *_plan 出一份计划")
+        return entry["plan"]
+
+    def _make_plan(self, action: str, target: str, impact: list[str], params: dict) -> dict:
+        card = {"action": action, "target": target, "impact": impact, "params": params}
+        card["plan_id"] = hashlib.sha256(
+            json.dumps(card, sort_keys=True, ensure_ascii=False).encode()
+        ).hexdigest()[:16]
+        self._store_plan(card)
+        return card
+
+    def _execute_plan(self, plan: dict, confirmation_token: str) -> dict:
+        # 先验哈希再验 token：改了内容连哈希都过不了，token 不会被白消费
+        core = {k: plan.get(k) for k in ("action", "target", "impact", "params")}
+        actual = hashlib.sha256(
+            json.dumps(core, sort_keys=True, ensure_ascii=False).encode()
+        ).hexdigest()[:16]
+        if actual != plan.get("plan_id"):
+            raise ConfirmationRequired("计划卡被篡改（哈希不符），拒绝执行")
+        if self._tokens.pop(confirmation_token, None) != plan.get("plan_id"):
+            raise ConfirmationRequired(
+                "需要本地确认后签发的一次性确认 token：先调 "
+                f"{plan.get('action')}_plan 出计划，用户在本地确认后再重试"
+            )
+        stored = self._get_plan(plan["plan_id"])
+        return dict(stored.get("params") or {})
+
+    def download_plan(self, text: str) -> dict:
+        params = {"text": text}
+        return self._make_plan(
+            "download",
+            str(self.ws.root / "downloads"),
+            ["访问外部网络下载，在 downloads/ 新建文件（不删除已有内容）"],
+            params,
+        )
+
+    def download_execute(self, plan: dict, confirmation_token: str = "") -> dict:
+        params = self._execute_plan(plan, confirmation_token)
+        return self.download(params["text"])
+
+    def extract_plan(self, archive: str) -> dict:
+        src = Path(archive)
+        if not src.is_file():
+            raise FileNotFoundError(f"压缩包不存在: {src}")
+        dest = self.ws.root / "extracted" / src.stem
+        params = {"archive": str(src)}
+        return self._make_plan(
+            "extract",
+            str(dest),
+            [f"解压到 extracted/{src.stem}/，产生新文件；不删除源包"],
+            params,
+        )
+
+    def extract_execute(self, plan: dict, confirmation_token: str = "") -> dict:
+        params = self._execute_plan(plan, confirmation_token)
+        return self.extract(params["archive"])
+
+    def deploy_plan(self, extracted: str, game_name: str) -> dict:
+        # 计划阶段就做与 deploy 相同的校验：路径穿越和覆盖冲突在这里
+        # 报出来，别等用户确认完才炸。
+        if (
+            game_name in ("", ".", "..")
+            or "/" in game_name
+            or "\\" in game_name
+            or ":" in game_name
+        ):
+            raise ConfirmationRequired("游戏名含路径分隔符，拒绝（路径穿越）")
+        src, dest = Path(extracted), self.ws.root / "games" / game_name
+        if not src.is_dir():
+            raise FileNotFoundError(f"解压产物不存在: {src}")
+        if dest.exists():
+            raise ConfirmationRequired("游戏区已有同名目录，覆盖需用户确认")
+        params = {"extracted": str(src), "game_name": game_name}
+        return self._make_plan(
+            "deploy",
+            str(dest),
+            [f"复制到 games/{game_name}/（新增目录，不覆盖已有内容），并登记游戏库"],
+            params,
+        )
+
+    def deploy_execute(self, plan: dict, confirmation_token: str = "") -> dict:
+        params = self._execute_plan(plan, confirmation_token)
+        return self.deploy(params["extracted"], params["game_name"])
 
     def cleanup_plan(self, paths: list[str] | None = None) -> dict:
         """清理计划。paths 为空 = 下载/解压区中间文件（源包除外，见下）；

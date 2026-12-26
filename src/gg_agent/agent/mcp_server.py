@@ -33,7 +33,8 @@ def _annotations(ro: bool, destr: bool, idem: bool, world: bool) -> dict:
 
 
 # 每个工具：什么时候用、参数怎么填、副作用与返回（中英各一句）+ 标注。
-# 与 ToolRegistry 的 destructive 标记一致：只有 cleanup_execute 是破坏性。
+# 与 ToolRegistry 的 destructive 标记一致：download/extract/deploy 两段式
+# （#179），只有 *_execute / cleanup_execute 是破坏性。
 _TOOL_SPECS: dict[str, dict] = {
     "search_resources": {
         "description": (
@@ -52,32 +53,58 @@ _TOOL_SPECS: dict[str, dict] = {
             "required": ["title"],
         },
     },
-    "download": {
+    "download_plan": {
         "description": (
-            "把分享文案或直链下载到工作区 downloads/（产生新文件，访问外部网络）。"
-            "Download a share text or direct URL into downloads/ (creates files, network)."
+            "两段式第一步：为一次下载生成计划卡（目标路径、动作、影响面），只列不做。"
+            "Two-phase step 1: build a plan card for one download (lists, does nothing)."
         ),
-        "annotations": _annotations(ro=False, destr=False, idem=False, world=True),
+        "annotations": _annotations(ro=True, destr=False, idem=False, world=True),
         "schema": {
             "type": "object",
             "properties": {
                 "text": {
                     "type": "string",
                     "description": (
-                        "整段分享文案或单个 http(s) 直链；直链直接下载，"
-                        "网盘文案需已配置网盘引擎 / Full share text or one direct URL"
+                        "整段分享文案或单个 http(s) 直链 / Full share text or one direct URL"
                     ),
                 },
             },
             "required": ["text"],
         },
     },
-    "extract": {
+    "download_execute": {
         "description": (
-            "解压压缩包到工作区 extracted/<名称>/（产生新文件，不删除源包）。"
-            "Extract an archive into extracted/<name>/ (creates files, keeps the source)."
+            "两段式第二步：执行已确认的下载计划。confirmation_token 只能来自本地确认，"
+            "外部 Agent 拿不到就先让用户在本地确认。"
+            "Execute a confirmed download plan; the token only comes from the local GUI/CLI."
         ),
-        "annotations": _annotations(ro=False, destr=False, idem=False, world=False),
+        "annotations": _annotations(ro=False, destr=True, idem=False, world=True),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "plan": {
+                    "type": "object",
+                    "description": (
+                        "download_plan 返回的计划卡，原样传入（篡改会被哈希校验拒绝）"
+                        " / Plan card from download_plan"
+                    ),
+                },
+                "confirmation_token": {
+                    "type": "string",
+                    "description": (
+                        "本地签发的一次性确认 token / One-time token from the local GUI/CLI"
+                    ),
+                },
+            },
+            "required": ["plan", "confirmation_token"],
+        },
+    },
+    "extract_plan": {
+        "description": (
+            "两段式第一步：为解压一个压缩包生成计划卡（目标路径、影响面），只列不做。"
+            "Two-phase step 1: build a plan card for extracting one archive (lists, does nothing)."
+        ),
+        "annotations": _annotations(ro=True, destr=False, idem=False, world=False),
         "schema": {
             "type": "object",
             "properties": {
@@ -89,12 +116,39 @@ _TOOL_SPECS: dict[str, dict] = {
             "required": ["archive"],
         },
     },
-    "deploy": {
+    "extract_execute": {
         "description": (
-            "把 extract 的产物目录复制入库为 games/<game_name>/（重名会被拒绝，"
-            "不覆盖）。Copy an extracted directory into games/<game_name>."
+            "两段式第二步：执行已确认的解压计划（不删源包）。confirmation_token "
+            "只能来自本地确认。Execute a confirmed extraction; token only from local GUI/CLI."
         ),
-        "annotations": _annotations(ro=False, destr=False, idem=False, world=False),
+        "annotations": _annotations(ro=False, destr=True, idem=False, world=False),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "plan": {
+                    "type": "object",
+                    "description": (
+                        "extract_plan 返回的计划卡，原样传入（篡改会被哈希校验拒绝）"
+                        " / Plan card from extract_plan"
+                    ),
+                },
+                "confirmation_token": {
+                    "type": "string",
+                    "description": (
+                        "本地签发的一次性确认 token / One-time token from the local GUI/CLI"
+                    ),
+                },
+            },
+            "required": ["plan", "confirmation_token"],
+        },
+    },
+    "deploy_plan": {
+        "description": (
+            "两段式第一步：为把解压产物入库为 games/<game_name>/ 生成计划卡"
+            "（路径穿越与重名冲突在计划阶段就会报），只列不做。Two-phase step 1: build a "
+            "plan card for deploying an extracted directory (lists, does nothing)."
+        ),
+        "annotations": _annotations(ro=True, destr=False, idem=False, world=False),
         "schema": {
             "type": "object",
             "properties": {
@@ -108,6 +162,33 @@ _TOOL_SPECS: dict[str, dict] = {
                 },
             },
             "required": ["extracted", "game_name"],
+        },
+    },
+    "deploy_execute": {
+        "description": (
+            "两段式第二步：执行已确认的入库计划（复制到 games/<game_name>/，重名被拒绝）。"
+            "confirmation_token 只能来自本地确认。Execute a confirmed deploy; token only "
+            "from the local GUI/CLI."
+        ),
+        "annotations": _annotations(ro=False, destr=True, idem=False, world=False),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "plan": {
+                    "type": "object",
+                    "description": (
+                        "deploy_plan 返回的计划卡，原样传入（篡改会被哈希校验拒绝）"
+                        " / Plan card from deploy_plan"
+                    ),
+                },
+                "confirmation_token": {
+                    "type": "string",
+                    "description": (
+                        "本地签发的一次性确认 token / One-time token from the local GUI/CLI"
+                    ),
+                },
+            },
+            "required": ["plan", "confirmation_token"],
         },
     },
     "cleanup_plan": {
@@ -364,8 +445,9 @@ def _humanize_tool_error(e: Exception) -> str:
     """工具报错转人话并给下一步，不外露 Python 类名（#167 第 5 条）。"""
     if isinstance(e, ConfirmationRequired):
         return (
-            f"需要用户确认：{e}。先调 cleanup_plan 出计划，"
-            "再由用户在存储与清理页确认后拿确认 token，才可重试。"
+            f"需要用户确认：{e}。先调对应的 *_plan 工具（如 cleanup_plan、"
+            "extract_plan）出计划，再由用户在本地（存储与清理页等确认入口）"
+            "确认后拿一次性 token，才可重试。"
         )
     if isinstance(e, FileNotFoundError):
         return f"文件或目录不存在：{e}。先用 library_games 确认路径，再重试。"
