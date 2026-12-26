@@ -35,16 +35,28 @@ export function classifyWallpaperFile(name: string, type: string): CustomKind | 
   return byExt[ext] ?? null;
 }
 
-// 上限按种类分：动图/视频进 IndexedDB（localStorage 装不下），
-// 太大的直接拒绝并给人话，不静默截断。
-export const customLimits: Record<CustomKind, number> = {
-  image: 16 * 1024 ** 2,
-  animated: 32 * 1024 ** 2,
-  video: 96 * 1024 ** 2,
-};
+// 外部导入壁纸存工作区 .wallpapers 目录（磁盘流式写入、按 Range 播放），
+// 不再塞进浏览器 IndexedDB，因此不再有 16/32/96 MB 这类小上限；侧车端只设 16 GB 防呆上限。
+export function resolveActiveWall<T extends { id?: string }>(
+  prefs: { wallpaper: string; customWallpaperId?: string },
+  walls: T[],
+): T | null {
+  if (prefs.wallpaper !== "local" || !walls.length) return null;
+  return walls.find(w => w.id && w.id === prefs.customWallpaperId) ?? walls[0] ?? null;
+}
 
-export function customLimitLine(kind: CustomKind): string {
-  return { image: "静态图片请小于 16 MB", animated: "GIF / 动图请小于 32 MB", video: "视频请小于 96 MB" }[kind];
+/** 移除一张外部壁纸后的选中项回退：优先剩余的第一张外部壁纸，没有则回内置「海边车站」。 */
+export function wallpaperAfterRemoval(
+  prefs: { wallpaper: string; customWallpaperId?: string },
+  wallsAfter: { id?: string }[],
+): { wallpaper: string; customWallpaperId: string } {
+  if (prefs.wallpaper !== "local") {
+    return { wallpaper: prefs.wallpaper, customWallpaperId: prefs.customWallpaperId ?? "" };
+  }
+  const first = wallsAfter[0];
+  return first
+    ? { wallpaper: "local", customWallpaperId: first.id ?? "" }
+    : { wallpaper: "art", customWallpaperId: "" };
 }
 
 // Wallpaper Engine 壁纸目录里有 project.json：type 决定形态，

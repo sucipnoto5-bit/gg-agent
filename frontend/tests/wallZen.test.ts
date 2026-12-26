@@ -55,9 +55,11 @@ describe("静置赏壁纸（wallZen）", () => {
       expect(readPreferences().wallZen).toBe(false);
       expect(readPreferences().wallZenDelay).toBe(2500);
       (globalThis as Record<string, unknown>).localStorage = stub({ wallZenDelay: 50 });
-      expect(readPreferences().wallZenDelay).toBe(800);
+      expect(readPreferences().wallZenDelay).toBe(100);
+      (globalThis as Record<string, unknown>).localStorage = stub({ wallZenDelay: 100 });
+      expect(readPreferences().wallZenDelay).toBe(100); // 0.1 秒
       (globalThis as Record<string, unknown>).localStorage = stub({ wallZenDelay: 99999 });
-      expect(readPreferences().wallZenDelay).toBe(8000);
+      expect(readPreferences().wallZenDelay).toBe(60000);
     } finally {
       if (prev === undefined) delete (globalThis as Record<string, unknown>).localStorage;
       else (globalThis as Record<string, unknown>).localStorage = prev;

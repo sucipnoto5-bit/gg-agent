@@ -86,6 +86,64 @@ function post<K extends keyof ApiEndpoints>(path: string, body: ApiRequest<K>) {
   return request<ApiResponse<K>>("POST", path, body);
 }
 
+// ── 外部导入壁纸仓库（磁盘存储 + Range 播放，支持 >1GB 视频）──────────────
+export type WallpaperItem = {
+  id: string;
+  name: string;
+  kind: "image" | "animated" | "video";
+  ext: string;
+  mime: string;
+  size: number;
+  poster: string;
+  width: number;
+  height: number;
+  created_at: number;
+};
+
+/** 壁纸媒体 URL：<video src> / CSS url() 可直接加载；Tauri 直连侧车时附 token 参数。 */
+export function wallpaperMediaUrl(id: string): string {
+  const p = `${base}/api/wallpapers/${encodeURIComponent(id)}/file`;
+  return memoryToken ? `${p}?token=${encodeURIComponent(memoryToken)}` : p;
+}
+
+export function listWallpapers(): Promise<{ items: WallpaperItem[] }> {
+  return request("GET", "/api/wallpapers");
+}
+
+/** 原始二进制流式上传（不把文件转成 JSON/base64，几 GB 视频也能传）。 */
+export async function uploadWallpaperFile(
+  blob: Blob, name: string, kind: string, width = 0, height = 0,
+): Promise<{ item: WallpaperItem }> {
+  const params = new URLSearchParams({ name, kind, width: String(width), height: String(height) });
+  try {
+    const resp = await fetch(`${base}/api/wallpapers/upload?${params.toString()}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": blob.type || "application/octet-stream",
+        "X-GG-Token": getToken(),
+      },
+      body: blob,
+    });
+    const data = (await resp.json().catch(() => null)) as
+      | { item?: WallpaperItem; error?: ApiErrorBody } | null;
+    if (!resp.ok || !data?.item) {
+      throw new SidecarError(resp.status, data?.error ?? { code: "http_error", message: `HTTP ${resp.status}` });
+    }
+    return { item: data.item };
+  } catch (e) {
+    if (e instanceof SidecarError) throw e;
+    throw new SidecarUnreachable(e instanceof Error ? e.message : String(e));
+  }
+}
+
+export function saveWallpaperPoster(id: string, poster: string): Promise<{ item: WallpaperItem }> {
+  return request("POST", "/api/wallpapers/meta", { id, poster });
+}
+
+export function deleteWallpaper(id: string): Promise<{ ok: boolean; id: string }> {
+  return request("POST", "/api/wallpapers/delete", { id });
+}
+
 // 只带给了值的筛选条件；一个都没给就不出现查询串，路径和原先一样。
 function jobsQuery(query: JobsQuery): string {
   const params = new URLSearchParams();

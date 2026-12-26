@@ -4,11 +4,12 @@ import {
   Languages, Library, PanelLeft, Plus, Search, Settings2, ShieldCheck,
 } from "lucide-react";
 import type { Game, Job, SidecarStatus } from "../types/api";
-import { Appearance, AmbientBackground, useWallpaper, wallStyle } from "./Appearance";
+import { Appearance, AmbientBackground, useWallpapers, wallStyle } from "./Appearance";
 import { Collection, GameDetails, Saves, useLibrary } from "./Collection";
 import { AddGame, CommandSearch, Panel, Tasks, WorkspacePicker } from "./Panels";
 import { AgentWorkspace, useAgentSession } from "./AgentWorkspace";
 import { pages, preferenceKey, readPreferences, visiblePages, type Drawer, type Page, type Preferences } from "./model";
+import { resolveActiveWall } from "./wallpaper";
 import { useWallpaperZen } from "./wallZen";
 import "./shell.css";
 
@@ -34,7 +35,8 @@ export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob,
   const [tone, setTone] = useState<string | null>(null);
   const [selectedTone, setSelectedTone] = useState<string | null>(null);
   const [warning, setWarning] = useState("");
-  const [wall, setWall] = useWallpaper();
+  const [walls, setWalls] = useWallpapers();
+  const wall = resolveActiveWall(prefs, walls);
   const session = useAgentSession();
   const library = useLibrary(connected, refresh);
   const content = useRef<HTMLElement>(null);
@@ -112,7 +114,7 @@ export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob,
           {page !== "游戏库" && page !== "Agent" && <h1>{page}</h1>}
           {connected && <AgentWorkspace session={privacy ? { ...session, turns: [] } : session} privacy={privacy}
             visible={page === "Agent"} jobs={jobs} onJob={updateJob} navigate={next => navigate(next, true)} />}
-          {page === "设置" && <Appearance prefs={prefs} change={change} wall={wall} setWall={setWall} />}
+          {page === "设置" && <Appearance prefs={prefs} change={change} walls={walls} setWalls={setWalls} />}
           {!connected && connection}
           {connected && page === "游戏库" && <Collection {...library} privacy={privacy} grid={prefs.grid}
             setGrid={grid => change({ grid })} changePage={navigate} add={() => setDrawer("add")}

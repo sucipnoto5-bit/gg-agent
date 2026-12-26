@@ -178,6 +178,11 @@ button.frost:hover:not(:disabled) { background: #213352; }
 @media (max-width: 460px) { .search-bar span { display: none; } }
 
 .wall-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 10px; margin: 10px 0; max-width: 760px; }
-.wall-thumb { display: grid; gap: 6px; padding: 6px; text-align: center; font-size: 12px; }
+.wall-thumb { display: grid; gap: 6px; padding: 6px; text-align: center; font-size: 12px; border: 2px solid transparent; border-radius: 12px; }
+.wall-thumb[aria-pressed=true] { border-color: rgb(var(--accent)); background: rgb(var(--accent) / .14); box-shadow: 0 0 0 2px rgb(var(--accent) / .25); }
+.wall-remove-btn { display: inline-flex; align-items: center; gap: 6px; }
+.wall-zen-field { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 8px 0 4px; }
+.wall-zen-input { display: inline-flex; align-items: center; gap: 6px; }
+.wall-zen-input input { width: 96px; padding: 6px 8px; border-radius: 8px; border: var(--hairline); background: rgb(var(--panel)); color: inherit; }
 .wall-thumb img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 8px; display: block; }
 .wall-thumb span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -3,9 +3,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createElement } from "react";
 import { describe, expect, it } from "vitest";
 import {
-  builtinWallpapers, classifyWallpaperFile, findWeFile, parseWeProject, wallSizeAdvice,
+  builtinWallpapers, classifyWallpaperFile, findWeFile, parseWeProject,
+  resolveActiveWall, wallpaperAfterRemoval, wallSizeAdvice,
 } from "../src/shell/wallpaper";
 import { AmbientBackground, wallStyle } from "../src/shell/Appearance";
+import { normalizeWallZenDelayMs, parseWallZenDelayInput } from "../src/shell/model";
 import { readPreferences } from "../src/shell/model";
 import { defaults } from "../src/shell/model";
 import type { CSSProperties } from "react";
@@ -143,5 +145,49 @@ describe("背景系统", () => {
       if (prev === undefined) delete (globalThis as Record<string, unknown>).localStorage;
       else (globalThis as Record<string, unknown>).localStorage = prev;
     }
+  });
+});
+
+describe("外部壁纸仓库与删除按钮边界", () => {
+  const walls = [{ id: "a1" }, { id: "b2" }];
+
+  it("只有选中外部导入壁纸时 resolveActiveWall 才返回对象，内置壁纸返回 null", () => {
+    expect(resolveActiveWall({ wallpaper: "art", customWallpaperId: "a1" }, walls)).toBeNull();
+    expect(resolveActiveWall({ wallpaper: "local", customWallpaperId: "b2" }, walls)).toBe(walls[1]);
+    expect(resolveActiveWall({ wallpaper: "local", customWallpaperId: "" }, walls)).toBe(walls[0]);
+    expect(resolveActiveWall({ wallpaper: "local", customWallpaperId: "missing" }, walls)).toBe(walls[0]);
+    expect(resolveActiveWall({ wallpaper: "local", customWallpaperId: "a1" }, [])).toBeNull();
+  });
+
+  it("删除当前外部壁纸后回退到剩余外部壁纸，删光回内置海边车站；删内置目标不变", () => {
+    expect(wallpaperAfterRemoval({ wallpaper: "local", customWallpaperId: "a1" }, [walls[1]]))
+      .toEqual({ wallpaper: "local", customWallpaperId: "b2" });
+    expect(wallpaperAfterRemoval({ wallpaper: "local", customWallpaperId: "b2" }, []))
+      .toEqual({ wallpaper: "art", customWallpaperId: "" });
+    expect(wallpaperAfterRemoval({ wallpaper: "flow", customWallpaperId: "a1" }, walls))
+      .toEqual({ wallpaper: "flow", customWallpaperId: "a1" });
+  });
+
+  it("源码契约：删除按钮只在 selectedCustom 非空时渲染，导入不再按 16/32/96MB 拒绝", () => {
+    const src = readFileSync(new URL("../src/shell/Appearance.tsx", import.meta.url), "utf8");
+    expect(src).toContain("{selectedCustom && <button className=\"wall-remove-btn\"");
+    expect(src).not.toContain("移除我的壁纸");
+    expect(src).not.toContain("customLimits");
+    expect(src).not.toContain("customLimitLine");
+    const wpSrc = readFileSync(new URL("../src/shell/wallpaper.ts", import.meta.url), "utf8");
+    expect(wpSrc).not.toContain("customLimits");
+  });
+
+  it("静置赏壁纸秒数输入支持 0.1 秒精度与手动任意小数", () => {
+    expect(parseWallZenDelayInput("0.1")).toBe(100);
+    expect(parseWallZenDelayInput("0.3")).toBe(300);
+    expect(parseWallZenDelayInput("1.5")).toBe(1500);
+    expect(parseWallZenDelayInput("0.15")).toBe(150);
+    expect(parseWallZenDelayInput("0")).toBeNull();
+    expect(parseWallZenDelayInput("")).toBeNull();
+    expect(parseWallZenDelayInput("abc")).toBeNull();
+    expect(parseWallZenDelayInput("99")).toBe(60000);
+    expect(normalizeWallZenDelayMs(50)).toBe(100);
+    expect(normalizeWallZenDelayMs(0.1 as unknown as number, 1600)).toBe(100);
   });
 });

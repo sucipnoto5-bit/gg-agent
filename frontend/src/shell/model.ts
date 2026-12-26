@@ -21,7 +21,10 @@ export type Preferences = {
   power: boolean;
   privacy: boolean;
   wallZen: boolean;
+  /** 静置进入赏壁纸的毫秒数，支持 0.1 秒精度（100–60000 ms）。 */
   wallZenDelay: number;
+  /** wallpaper === "local" 时选中的外部导入壁纸 id（壁纸仓库内可有多张）。 */
+  customWallpaperId: string;
   compact: boolean;
   grid: boolean;
   home: Page;
@@ -37,8 +40,24 @@ export const defaults: Preferences = {
   theme: "ocean", accent: "sky", wallpaper: "art", dim: 28, blur: 6,
   bgOpacity: 68, bgSaturation: 100, bgFit: "cover", bgPosition: "center",
   motion: true, power: false, privacy: false, wallZen: true, wallZenDelay: 1600,
-  compact: false, grid: true, home: "Agent",
+  customWallpaperId: "", compact: false, grid: true, home: "Agent",
 };
+export const WALL_ZEN_MIN_MS = 100;
+export const WALL_ZEN_MAX_MS = 60_000;
+
+export function normalizeWallZenDelayMs(value: unknown, fallback = 1600): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.min(WALL_ZEN_MAX_MS, Math.max(WALL_ZEN_MIN_MS, Math.round(value)));
+}
+
+/** 把用户输入的「秒」字符串解析为毫秒；空串/非数字/非正数返回 null（交回 onBlur 兜底）。 */
+export function parseWallZenDelayInput(raw: string): number | null {
+  const text = raw.trim();
+  if (!text || !/^\d*\.?\d*$/.test(text)) return null;
+  const seconds = Number(text);
+  if (!Number.isFinite(seconds) || seconds <= 0) return null;
+  return normalizeWallZenDelayMs(Math.round(seconds * 1000));
+}
 export const preferenceKey = "gga.appearance.v1";
 
 export function readPreferences(): Preferences {
@@ -65,7 +84,10 @@ export function readPreferences(): Preferences {
     if (Number.isFinite(value.dim)) result.dim = Math.min(90, Math.max(0, value.dim));
     if (Number.isFinite(value.blur)) result.blur = Math.min(30, Math.max(0, value.blur));
     if (Number.isFinite(value.wallZenDelay)) {
-      result.wallZenDelay = Math.min(8000, Math.max(800, Math.round(value.wallZenDelay)));
+      result.wallZenDelay = normalizeWallZenDelayMs(value.wallZenDelay, defaults.wallZenDelay);
+    }
+    if (typeof value.customWallpaperId === "string") {
+      result.customWallpaperId = value.customWallpaperId.slice(0, 64);
     }
     // 旧版把「亮度压暗 × 背景浓淡」相乘，默认 dim=56 / bgOpacity=40 只有约 17.6% 可见度。
     // 对仍是这套旧默认三件套的存储做一次迁移到新默认；用独立标记只迁一次，
