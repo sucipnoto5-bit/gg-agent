@@ -4323,6 +4323,22 @@ def make_server(
                 self.send_header("Access-Control-Allow-Origin", origin)
                 self.send_header("Vary", "Origin")
 
+        def _drain_small_body(self) -> None:
+            """鉴权失败提前回 401 前把小请求体读掉：不读完就关连接，Windows 会发 RST，
+            客户端偶发 ConnectionAbortedError 看不到 401。超大/流式请求体不读，直接断开。"""
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                return
+            if 0 < length <= 1024 * 1024 and not self.headers.get("Transfer-Encoding"):
+                with contextlib.suppress(OSError):
+                    remaining = length
+                    while remaining > 0:
+                        chunk = self.rfile.read(min(65536, remaining))
+                        if not chunk:
+                            break
+                        remaining -= len(chunk)
+
         def _send(self, code: int, obj, headers: dict | None = None) -> None:
             body = json.dumps(obj, ensure_ascii=False).encode()
             self.send_response(code)
@@ -4531,6 +4547,8 @@ def make_server(
             elif is_wp_media and not provided_token:
                 provided_token = (query.get("token") or [""])[0]
             if not secrets.compare_digest(provided_token, token):
+                if method in ("POST", "PUT", "PATCH"):
+                    self._drain_small_body()
                 return self._error(ApiError(401, "unauthorized", "token 缺失或不对"))
             try:
                 if method == "GET" and path == "/health":
