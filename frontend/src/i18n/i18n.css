@@ -1,0 +1,55 @@
+/* 语言切换（右上角旗标菜单 + 设置页语言区）。
+   菜单是原生 <dialog>.show()，非模态进浏览器顶层，样式重置 UA 默认框。 */
+[data-gga] .flag {
+  display: block;
+  width: 24px;
+  height: 16px;
+  border-radius: 2.5px;
+  outline: 1px solid rgb(var(--line) / .5);
+  outline-offset: -1px;
+}
+[data-gga] .lang-menu { position: relative; display: flex; }
+[data-gga] .lang-button { width: 38px; min-height: 34px; padding: 5px 7px; }
+dialog.lang-list {
+  position: fixed;
+  margin: 0;
+  padding: 5px;
+  border: 1px solid rgb(var(--line) / .4);
+  border-radius: var(--radius-control);
+  background: rgb(var(--raised) / .97);
+  box-shadow: var(--shadow-panel);
+  display: none; /* [open] 时由 UA 恢复为块级并进顶层 */
+  grid: none;
+}
+dialog.lang-list[open] { display: grid; }
+dialog.lang-list::backdrop { background: transparent; } /* 模态但不压暗界面 */
+.lang-item {
+  justify-content: start;
+  gap: 9px;
+  min-height: 34px;
+  padding: 5px 9px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  font-weight: 500;
+}
+.lang-item:hover { background: rgb(var(--accent) / .12); }
+.lang-item[aria-checked="true"] { color: rgb(var(--accent)); font-weight: 650; }
+.lang-item span { flex: 1; text-align: start; white-space: nowrap; }
+.lang-item .flag { flex: none; }
+.lang-check { flex: none !important; }
+
+/* 设置页语言区（复用 fieldset/choices 的外观） */
+[data-gga] .lang-choices { display: flex; flex-wrap: wrap; gap: 8px; }
+[data-gga] .lang-choice {
+  gap: 8px;
+  min-height: 36px;
+  padding: 6px 12px 6px 9px;
+  font-weight: 520;
+}
+[data-gga] .lang-choice[aria-pressed="true"] {
+  background: rgb(var(--accent) / .16);
+  border-color: rgb(var(--accent) / .7);
+  color: rgb(var(--accent));
+  font-weight: 620;
+}

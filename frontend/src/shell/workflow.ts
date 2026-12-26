@@ -1,5 +1,6 @@
 import { api, formatBytes, SidecarError } from "../api";
 import type { ExtractPlan, Job, PrelaunchReport, WorkspaceFile } from "../types/api";
+import { tZh, type T } from "../i18n";
 import { isUserArea } from "./model";
 
 // 按本次提交的回执去重，不能用不断被 SSE 替换的任务快照或游戏名作键。
@@ -53,59 +54,59 @@ export function matchNames<T>(text: string, items: T[], name: (item: T) => strin
   });
 }
 
-export function blockedPlan(plan: ExtractPlan) {
-  if (plan.safety_error) return "压缩包未通过安全检查，请在解压页查看原因。";
-  if (plan.volumes?.missing.length) return `还缺分卷 ${plan.volumes.missing.join("、")}，补齐后再试。`;
-  if (plan.dest_exists) return "解压目录已有内容。请在存储页核对，不能覆盖。";
-  if (plan.needs_password || plan.encrypted || plan.password_rejected) return "这个包需要密码。请在解压页使用密码库或密码框，不要把密码发进对话。";
-  if (plan.diagnosis?.code === "disk_full") return "磁盘空间不足，请先检查可用空间。";
-  if (plan.degraded || !plan.backend || !plan.entries.length) return "暂时无法安全解开这个包，请在解压页查看预检结果。";
+export function blockedPlan(plan: ExtractPlan, t: T = tZh) {
+  if (plan.safety_error) return t("压缩包未通过安全检查，请在解压页查看原因。");
+  if (plan.volumes?.missing.length) return t("还缺分卷 {names}，补齐后再试。", { names: plan.volumes.missing.join(t("、")) });
+  if (plan.dest_exists) return t("解压目录已有内容。请在存储页核对，不能覆盖。");
+  if (plan.needs_password || plan.encrypted || plan.password_rejected) return t("这个包需要密码。请在解压页使用密码库或密码框，不要把密码发进对话。");
+  if (plan.diagnosis?.code === "disk_full") return t("磁盘空间不足，请先检查可用空间。");
+  if (plan.degraded || !plan.backend || !plan.entries.length) return t("暂时无法安全解开这个包，请在解压页查看预检结果。");
   return null;
 }
 
-export async function inspectPackage(file: PackageFile): Promise<InstallPlan> {
+export async function inspectPackage(file: PackageFile, t: T = tZh): Promise<InstallPlan> {
   const title = titleOf(file).trim();
   if (!isPackage(file) || !title || /[\\/:*?"<>|]/.test(title) || title.startsWith(".")) {
-    throw new WorkflowNotice("请在解压页手动指定游戏名。");
+    throw new WorkflowNotice(t("请在解压页手动指定游戏名。"));
   }
   const [plan, { games }] = await Promise.all([api.extractPlan(file.path), api.games()]);
-  if (plan.archive !== file.path) throw new WorkflowNotice("压缩包已变化，请重新选择。");
-  const reason = blockedPlan(plan);
+  if (plan.archive !== file.path) throw new WorkflowNotice(t("压缩包已变化，请重新选择。"));
+  const reason = blockedPlan(plan, t);
   if (reason) throw new WorkflowNotice(reason);
   if (games.some(g => g.name.toLowerCase() === title.toLowerCase())) {
-    throw new WorkflowNotice("库里已有同名游戏。请先核对游戏目录，或到解压页另取名称。");
+    throw new WorkflowNotice(t("库里已有同名游戏。请先核对游戏目录，或到解压页另取名称。"));
   }
   return { file, title, dest: plan.dest, bytes: plan.total_bytes, count: plan.entries.length, format: plan.format };
 }
 
-export async function submitPlan(plan: InstallPlan) {
+export async function submitPlan(plan: InstallPlan, t: T = tZh) {
   const { files } = await api.files("downloads");
   const current = files.filter(isPackage).find(file => file.path === plan.file.path);
-  const changed = "压缩包或计划已变化，请重新预检。";
+  const changed = t("压缩包或计划已变化，请重新预检。");
   if (!current || current.size !== plan.file.size || current.mtime !== plan.file.mtime) throw new WorkflowNotice(changed);
-  const fresh = await inspectPackage(current);
+  const fresh = await inspectPackage(current, t);
   if (fresh.title !== plan.title || fresh.dest !== plan.dest || fresh.bytes !== plan.bytes ||
       fresh.count !== plan.count || fresh.format !== plan.format) throw new WorkflowNotice(changed);
   const { job } = await api.extractJob(current.path, undefined, fresh.title);
   return job;
 }
 
-export function planSteps(plan: InstallPlan) {
+export function planSteps(plan: InstallPlan, t: T = tZh) {
   return [
-    `${plan.file.path} · ${plan.format.toUpperCase()} · ${plan.count} 个条目`,
-    `解压到 ${plan.dest} · ${formatBytes(plan.bytes)}`,
-    `加入 games/${plan.title}，保留原压缩包`,
-    "只读体检，不启动游戏",
+    t("{path} · {format} · {count} 个条目", { path: plan.file.path, format: plan.format.toUpperCase(), count: plan.count }),
+    t("解压到 {dest} · {size}", { dest: plan.dest, size: formatBytes(plan.bytes) }),
+    t("加入 games/{title}，保留原压缩包", { title: plan.title }),
+    t("只读体检，不启动游戏"),
   ];
 }
 
-export function workflowError(error: unknown) {
+export function workflowError(error: unknown, t: T = tZh) {
   if (error instanceof SidecarError) {
-    if (error.code === "password_required") return "需要解压密码，请在解压页填写。";
-    if (error.status === 409) return "目标位置发生冲突，请核对后重新预检。";
+    if (error.code === "password_required") return t("需要解压密码，请在解压页填写。");
+    if (error.status === 409) return t("目标位置发生冲突，请核对后重新预检。");
   }
   // 只展示本地生成的提示，不回显服务端原始错误或分享文案。
-  return error instanceof WorkflowNotice ? error.message : "操作未能完成。请先核对任务和本地服务状态，再决定是否重试。";
+  return error instanceof WorkflowNotice ? error.message : t("操作未能完成。请先核对任务和本地服务状态，再决定是否重试。");
 }
 
 class WorkflowNotice extends Error {}
