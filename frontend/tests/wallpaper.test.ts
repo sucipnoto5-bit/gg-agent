@@ -99,7 +99,7 @@ describe("背景系统", () => {
     expect(pos("center", 8)["--bg-scale"]).toBe("1.08");
     expect(pos("center", 0)["--bg-scale"]).toBe("1");
     expect(pos("center", 8, true)["--bg-scale"]).toBe("1");
-    expect((wallStyle({ ...defaults, privacy: true }, null) as Record<string, string>)["--bg-dim"]).toBe(1);
+    expect((wallStyle({ ...defaults, privacy: true }, null) as Record<string, string>)["--bg-dim"]).toBe(defaults.dim / 100);
   });
 
   it("CSS 契约：卡片不再私画第二份壁纸或只画 84% 高，浓淡与压暗不相乘", () => {

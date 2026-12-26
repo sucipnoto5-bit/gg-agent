@@ -164,7 +164,7 @@ export function wallStyle(p: Preferences, wall: CustomWallpaper | null): CSSProp
     : `url(${still || builtinSrc(p.wallpaper)})`;
   return {
     "--art": art,
-    "--bg-dim": p.privacy ? 1 : p.dim / 100,
+    "--bg-dim": p.dim / 100,
     "--bg-blur": `${p.power ? 0 : p.blur}px`,
     "--bg-opacity": p.bgOpacity / 100,
     "--bg-saturation": p.bgSaturation / 100,

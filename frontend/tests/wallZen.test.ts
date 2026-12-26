@@ -73,3 +73,15 @@ describe("静置赏壁纸（wallZen）", () => {
     expect(css).toContain("[data-motion=reduced] .workbench[data-zen=on]");
   });
 });
+
+describe("低调隐私模式（伪装为日常界面）", () => {
+  it("不再渲染大字宣告卡片与顶栏「隐私模式」字样，且保留毛玻璃变量", () => {
+    const shell = readFileSync(new URL("../src/shell/AppShell.tsx", import.meta.url), "utf8");
+    const collection = readFileSync(new URL("../src/shell/Collection.tsx", import.meta.url), "utf8");
+    const tokens = readFileSync(new URL("../src/styles/tokens.css", import.meta.url), "utf8");
+    expect(shell).not.toContain("隐私模式已开启");
+    expect(shell).not.toContain('privacy ? "隐私模式" : page');
+    expect(collection).not.toContain("隐私模式已开启");
+    expect(tokens).not.toMatch(/data-privacy="on"[^}]*--glass-alpha:\s*1/);
+  });
+});

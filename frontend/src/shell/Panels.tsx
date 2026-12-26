@@ -138,9 +138,9 @@ export function Tasks({ jobs, total, privacy, onChange }: {
       return <article key={job.id}>
         <div className="task-row"><strong>{privacy ? "本地任务" : job.label}</strong><TaskStatusBadge {...taskDisplay(job)} /></div>
         {job.status === "running" && job.progress !== null && <progress max={1} value={job.progress} aria-label="任务进度" />}
-        <ToolCallLine summary={taskDetail(job)}
+        <ToolCallLine summary={privacy ? "本地后台任务" : taskDetail(job)}
           details={`${taskKindLabel(job.kind)} · ${new Date(job.created_at * 1000).toLocaleString()}${job.retry_of ? " · 重试自早前任务" : ""}`} />
-        {actionable && (privacy ? <p className="muted">隐私模式下无法辨认任务，退出后再取消或重试。</p> : <TaskActions job={job} onChange={onChange} />)}
+        {actionable && !privacy && <TaskActions job={job} onChange={onChange} />}
       </article>;
     })}
     <p className="muted">{historyNote(total, jobs.length)}</p>

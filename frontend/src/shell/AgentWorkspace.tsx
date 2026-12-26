@@ -416,9 +416,9 @@ function Reply({ answer, current, session, jobs, onJob, navigate }: {
   </div>;
 }
 
-export function AgentWorkspace({ session, jobs, onJob, navigate, visible }: {
+export function AgentWorkspace({ session, jobs, onJob, navigate, visible, privacy = false }: {
   session: Session; jobs: Job[]; onJob: (job: Job) => void;
-  navigate?: (page: Page) => void; visible: boolean;
+  navigate?: (page: Page) => void; visible: boolean; privacy?: boolean;
 }) {
   const { turns, draft, setDraft, busy, send, clear } = session;
   const input = useRef<HTMLTextAreaElement>(null);
@@ -501,7 +501,7 @@ export function AgentWorkspace({ session, jobs, onJob, navigate, visible }: {
         <div className="agent-foot">对话仅在当前窗口保留 · 后台任务可跨窗口查看</div>
       </div>
     </div>
-    {showTasks && <div className="agent-thread"><h2>后台任务</h2><Tasks jobs={jobs} privacy={false} onChange={onJob} /></div>}
+    {showTasks && <div className="agent-thread"><h2>后台任务</h2><Tasks jobs={jobs} privacy={privacy} onChange={onJob} /></div>}
     {showMcp && <div className="agent-thread"><McpPanel /></div>}
   </section>;
 }

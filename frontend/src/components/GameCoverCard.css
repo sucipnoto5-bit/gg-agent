@@ -52,17 +52,7 @@
 }
 [data-gga] .gga-cover-caption strong { font-weight: 650; }
 [data-gga] .gga-cover-caption > span { font-size: var(--type-meta); color: rgb(var(--muted)); font-variant-numeric: tabular-nums; }
-[data-gga] .gga-cover-private:not([hidden]), [data-gga][data-privacy="on"] .gga-cover-private[hidden] {
-  display: grid;
-  width: 100%;
-  aspect-ratio: 4 / 5;
-  place-content: center;
-  justify-items: center;
-  gap: 8px;
-  color: rgb(var(--muted));
-  background: rgb(var(--panel));
-}
-[data-gga][data-privacy="on"] :is(.gga-cover-art, .gga-cover-caption) { display: none; }
+
 [data-gga] .gga-cover-check {
   position: absolute;
   top: 8px;
