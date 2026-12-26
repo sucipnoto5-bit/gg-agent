@@ -106,9 +106,7 @@ def detect_engine(game_dir: str | Path) -> str:
         return "siglus"
     if "rio.arc" in names or "advhd.exe" in names or "advhd.dll" in names or any_suffix(".ws2"):
         return "advhd"
-    if "bgi.exe" in names or any(
-        n.startswith("sysprg") and n.endswith(".arc") for n in names
-    ):
+    if "bgi.exe" in names or any(n.startswith("sysprg") and n.endswith(".arc") for n in names):
         return "bgi"
     if "majiro.env" in names or any_suffix(".mjo"):
         return "majiro"
@@ -138,8 +136,10 @@ def detect_engine(game_dir: str | Path) -> str:
     for suffix, magic, engine in _MAGIC_MARKERS:
         if _has_magic(files, suffix, magic):
             return engine
-    if any_suffix(".xp3") or "startup.tjs" in names or any(
-        n.startswith("krkr") and n.endswith(".exe") for n in names
+    if (
+        any_suffix(".xp3")
+        or "startup.tjs" in names
+        or any(n.startswith("krkr") and n.endswith(".exe") for n in names)
     ):
         return "kirikiri"
     # 松散 KAG 脚本（无 xp3、无 tyrano/）：data/scenario/*.ks + Config.tjs

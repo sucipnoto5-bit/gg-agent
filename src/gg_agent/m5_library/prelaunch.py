@@ -1249,8 +1249,18 @@ def prelaunch_check(
         # YU-RIS/LiveMaker/QLIE/Artemis/Wolf）多为系统代码页时代产物，
         # 与 unknown 32 位同走转区提示；Unity/Ren'Py/Tyrano 一般不用。
         _locale_engines = {
-            "kirikiri", "nscripter", "bgi", "siglus", "advhd", "catsystem",
-            "majiro", "yuris", "livemaker", "qlie", "artemis", "wolf_rpg",
+            "kirikiri",
+            "nscripter",
+            "bgi",
+            "siglus",
+            "advhd",
+            "catsystem",
+            "majiro",
+            "yuris",
+            "livemaker",
+            "qlie",
+            "artemis",
+            "wolf_rpg",
         }
         if engine in _locale_engines or (engine == "unknown" and pe.bits == 32):
             tool = (
