@@ -130,7 +130,14 @@ from gg_agent.m5_library.prelaunch import prelaunch_check
 from gg_agent.m5_library.save_backup import SaveBackupError, SaveLocation
 from gg_agent.m5_library.uninstall import UninstallGate, build_uninstall_plan
 from gg_agent.parent_watch import ParentPidWatcher, config_from_env, watch_stdin_eof
-from gg_agent.wallpaper_store import RangeError, WallpaperError, WallpaperStore, parse_range
+from gg_agent.wallpaper_store import (
+    SITE_CSP,
+    RangeError,
+    WallpaperError,
+    WallpaperStore,
+    inject_site_host,
+    parse_range,
+)
 from gg_agent.workspaces import (
     RecentWorkspaces,
     WorkspacePathError,
@@ -4316,6 +4323,22 @@ def make_server(
                 self.send_header("Access-Control-Allow-Origin", origin)
                 self.send_header("Vary", "Origin")
 
+        def _drain_small_body(self) -> None:
+            """鉴权失败提前回 401 前把小请求体读掉：不读完就关连接，Windows 会发 RST，
+            客户端偶发 ConnectionAbortedError 看不到 401。超大/流式请求体不读，直接断开。"""
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                return
+            if 0 < length <= 1024 * 1024 and not self.headers.get("Transfer-Encoding"):
+                with contextlib.suppress(OSError):
+                    remaining = length
+                    while remaining > 0:
+                        chunk = self.rfile.read(min(65536, remaining))
+                        if not chunk:
+                            break
+                        remaining -= len(chunk)
+
         def _send(self, code: int, obj, headers: dict | None = None) -> None:
             body = json.dumps(obj, ensure_ascii=False).encode()
             self.send_response(code)
@@ -4372,6 +4395,78 @@ def make_server(
                         remaining = count
                         # 循环内检查卸载标记：一旦开始卸载立即中断发送并关闭文件句柄，
                         # 避免 Windows 下流式响应持锁导致 rename 进隔离区报 WinError 32
+                        while remaining > 0 and not app.wallpapers.is_deleting(wid):
+                            buf = f.read(min(512 * 1024, remaining))
+                            if not buf:
+                                break
+                            self.wfile.write(buf)
+                            remaining -= len(buf)
+            except WallpaperError as e:
+                raise ApiError(e.status, e.code, e.message) from e
+            except (ConnectionError, BrokenPipeError, OSError):
+                pass
+
+        def _wallpaper_site(
+            self, wid: str, site_key: str, encoded_rel: str, head_only: bool
+        ) -> None:
+            """网页类壁纸站点静态资源：能力路径鉴权，支持 Range，CSP 限制只连自己。"""
+            rel = urllib.parse.unquote(encoded_rel)
+            try:
+                with app.wallpapers.stream_guard(wid):
+                    found = app.wallpapers.site_file_path(wid, site_key, rel)
+                    if found is None:
+                        raise ApiError(404, "not_found", "壁纸资源不存在或已被移除")
+                    asset_path, _item, mime = found
+                    # HTML 注入 Wallpaper Engine 宿主属性桥（默认属性值来自 project.json），
+                    # 注入后整段返回，不走 Range；音视频等其它资源仍走 Range 流式读取。
+                    body_html: bytes | None = None
+                    if mime.startswith("text/html"):
+                        try:
+                            raw = asset_path.read_bytes()
+                        except OSError:
+                            raw = None
+                        if raw is not None and len(raw) <= 8 * 1024 * 1024:
+                            body_html = inject_site_host(raw, app.wallpapers.site_host_props(wid))
+                    size = len(body_html) if body_html is not None else asset_path.stat().st_size
+                    rng = None
+                    if body_html is None:
+                        try:
+                            rng = parse_range(self.headers.get("Range"), size)
+                        except RangeError:
+                            self.send_response(416)
+                            self.send_header("Content-Range", f"bytes */{size}")
+                            self.send_header("Content-Length", "0")
+                            self.send_header("Connection", "close")
+                            self.end_headers()
+                            self.close_connection = True
+                            return
+                    status = 206 if rng is not None else 200
+                    start, end = rng if rng is not None else (0, max(0, size - 1))
+                    count = (end - start + 1) if size else 0
+                    self.send_response(status)
+                    self.send_header("Content-Type", mime)
+                    self.send_header("Content-Length", str(count))
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header(
+                        "Cache-Control",
+                        "no-store" if mime.startswith("text/html") else "private, max-age=3600",
+                    )
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.send_header("Content-Security-Policy", SITE_CSP)
+                    if rng is not None:
+                        self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.close_connection = True
+                    if head_only or count == 0:
+                        return
+                    if body_html is not None:
+                        self.wfile.write(body_html)
+                        return
+                    with open(asset_path, "rb") as f:
+                        f.seek(start)
+                        remaining = count
+                        # 与媒体流相同：卸载开始立即中断并释放句柄（防 Windows 文件占用）
                         while remaining > 0 and not app.wallpapers.is_deleting(wid):
                             buf = f.read(min(512 * 1024, remaining))
                             if not buf:
@@ -4442,9 +4537,18 @@ def make_server(
             is_wp_media = method in ("GET", "HEAD") and bool(
                 re.fullmatch(r"/api/wallpapers/[0-9a-f]{16}/file", path)
             )
-            if is_wp_media and not provided_token:
+            # 网页壁纸站点资源：iframe 内相对路径请求带不了 X-GG-Token，改用路径里的
+            # 每张壁纸随机的 site_key（能力 URL）鉴权，只读 GET/HEAD，处理器内校验。
+            is_wp_site_asset = method in ("GET", "HEAD") and bool(
+                re.fullmatch(r"/api/wallpapers/[0-9a-f]{16}/site/[0-9a-f]{32}/.+", path)
+            )
+            if is_wp_site_asset:
+                provided_token = token
+            elif is_wp_media and not provided_token:
                 provided_token = (query.get("token") or [""])[0]
             if not secrets.compare_digest(provided_token, token):
+                if method in ("POST", "PUT", "PATCH"):
+                    self._drain_small_body()
                 return self._error(ApiError(401, "unauthorized", "token 缺失或不对"))
             try:
                 if method == "GET" and path == "/health":
@@ -4470,6 +4574,59 @@ def make_server(
                     if job is None:
                         raise ApiError(404, "not_found", "卸载任务不存在或已过期")
                     return self._send(200, {"job": job})
+                wp_site_asset = re.fullmatch(
+                    r"/api/wallpapers/([0-9a-f]{16})/site/([0-9a-f]{32})/(.+)", path
+                )
+                if wp_site_asset and method in ("GET", "HEAD"):
+                    return self._wallpaper_site(
+                        wp_site_asset.group(1),
+                        wp_site_asset.group(2),
+                        wp_site_asset.group(3),
+                        head_only=method == "HEAD",
+                    )
+                if path == "/api/wallpapers/site/begin" and method == "POST":
+                    body = self._body()
+                    return self._send(201, app.wallpapers.begin_site(str(body.get("name") or "")))
+                wp_site_file = re.fullmatch(r"/api/wallpapers/site/([0-9a-f]{16})/file", path)
+                if wp_site_file and method == "POST":
+                    length = int(self.headers.get("Content-Length") or 0)
+                    try:
+                        saved = app.wallpapers.save_site_file(
+                            wp_site_file.group(1),
+                            (query.get("key") or [""])[0],
+                            (query.get("path") or [""])[0],
+                            self.rfile,
+                            length,
+                        )
+                    except WallpaperError as e:
+                        raise ApiError(e.status, e.code, e.message) from e
+                    return self._send(201, {"file": saved})
+                wp_site_commit = re.fullmatch(r"/api/wallpapers/site/([0-9a-f]{16})/commit", path)
+                if wp_site_commit and method == "POST":
+                    body = self._body()
+                    try:
+                        item = app.wallpapers.commit_site(
+                            wp_site_commit.group(1),
+                            str(body.get("key") or ""),
+                            name=str(body.get("name") or ""),
+                            entry=str(body.get("entry") or "index.html"),
+                            poster=body.get("poster", ""),
+                            width=body.get("width") if isinstance(body.get("width"), int) else 0,
+                            height=body.get("height") if isinstance(body.get("height"), int) else 0,
+                        )
+                    except WallpaperError as e:
+                        raise ApiError(e.status, e.code, e.message) from e
+                    return self._send(201, {"item": item})
+                wp_site_abort = re.fullmatch(r"/api/wallpapers/site/([0-9a-f]{16})/abort", path)
+                if wp_site_abort and method == "POST":
+                    body = self._body()
+                    try:
+                        app.wallpapers.abort_site(
+                            wp_site_abort.group(1), str(body.get("key") or "")
+                        )
+                    except WallpaperError as e:
+                        raise ApiError(e.status, e.code, e.message) from e
+                    return self._send(200, {"ok": True})
                 if wp_file and method in ("GET", "HEAD"):
                     return self._wallpaper_media(wp_file.group(1), head_only=method == "HEAD")
                 if path == "/api/wallpapers/upload" and method == "POST":

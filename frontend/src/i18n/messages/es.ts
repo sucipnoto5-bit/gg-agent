@@ -1079,5 +1079,16 @@ export const es: Messages = {
   "樱雨黄昏": "Cerezos bajo lluvia al atardecer",
   "林间晨光": "Luz matinal en el bosque",
   "霓虹夜城": "Ciudad de neón",
-  "素纸山岚": "Montañas de niebla en papel"
+  "素纸山岚": "Montañas de niebla en papel",
+  "（网页）": "(web)",
+  "网页壁纸入口「{entry}」不在这个文件夹里，可能没下载完整。": "La entrada del fondo web \"{entry}\" no está en esta carpeta; puede que la descarga esté incompleta.",
+  "选择包含 project.json 的 Wallpaper Engine 本地壁纸文件夹：图片/视频类直接作背景；网页类（index.html）整站导入后在独立沙箱 iframe 里运行它自己的网页动画；场景/程序类改用预览图": "Elige una carpeta local de Wallpaper Engine con project.json: los fondos de imagen/vídeo se usan directamente como fondo; los fondos web (index.html) importan el sitio completo y ejecutan su propia animación web en un iframe aislado independiente; los de escena/aplicación usan la imagen de previsualización",
+  "这个文件夹里没有可导入的网页壁纸资源。": "Esta carpeta no tiene recursos de fondo web que se puedan importar.",
+  "这是场景类壁纸（.pkg 专有场景包），GGA 不解包场景引擎；可以改用它的预览图做静态背景。": "Este es un fondo de escena (paquete de escena propio .pkg); GGA no descomprime motores de escena. Puedes usar su imagen de previsualización como fondo estático.",
+  "这是网页类壁纸，但 project.json 里的入口不是合法的 .html 文件，只能改用它的预览图做静态背景。": "Este es un fondo web, pero la entrada de project.json no es un archivo .html válido; solo se puede usar su imagen de previsualización como fondo estático.",
+  "整个网页壁纸超过 16 GB 上限，无法导入。": "El fondo web completo supera el límite de 16 GB y no se puede importar.",
+  "正在创建网页壁纸…": "Creando fondo web…",
+  "正在上传网页壁纸资源": "Subiendo recursos del fondo web",
+  "正在生成预览图…": "Generando imagen de previsualización…",
+  "正在写入壁纸仓库…": "Escribiendo en el repositorio de fondos…",
 };

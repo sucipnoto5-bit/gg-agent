@@ -120,6 +120,15 @@ Tauri 桌面壳不走这条路：token 由 Rust 侧车启动时生成，前端�
 | GET / HEAD | `/api/wallpapers/{id}/file` | 从磁盘流式返回媒体，支持 `Range: bytes=start-end`（`206` + `Content-Range`）与 `416`；除 `X-GG-Token` 外仅本端点允许 `?token=`（供 `<video src>` / CSS `url()`） |
 | POST | `/api/wallpapers/delete` | `{id}` 启动后台卸载任务并立即返回 `202 {job}`（同壁纸重复提交幂等返回同一任务）；先标记卸载中拒绝新流并中断进行中的媒体流以释放文件句柄（防 Windows `WinError 32`），再经 `core.safety.recycle` 软删除进 `.quarantine`，成功后移出索引。`?sync=1` 保留同步 `{ok, id}` 兼容模式；未知 id 返回 `404 not_found` |
 | GET | `/api/wallpapers/jobs` / `/api/wallpapers/jobs/{job_id}` | 查询卸载任务进度（`status`: `queued/running/done/error`、`progress` 0–100、`stage`、`error`、`error_code`）；失败如 `file_in_use` 时保留仓库索引，可重新提交重试 |
+| POST | `/api/wallpapers/site/begin` | 网页类 Wallpaper Engine 壁纸（`project.json` 的 `type=web`）整站导入会话：`{name}` → `201 {id, site_key, name}`；文件落 `.wallpapers/sites/<id>/`，提交前不出现在列表里 |
+| POST | `/api/wallpapers/site/{id}/file?key=…&path=…` | 请求体为单文件原始二进制流（XHR `upload.onprogress` 报真实字节进度）；`path` 为站点内相对路径，仅允许白名单网页/媒体扩展名（拒绝 `..`、绝对路径/盘符、反斜杠、隐藏文件、`.exe` 等），单文件/整站上限 16 GB；项目根 `project.json` 原样上传（壁纸自校验要读） |
+| POST | `/api/wallpapers/site/{id}/commit` | `{key, name, entry, poster?, width?, height?}` 校验入口 `.html` 存在后落 `kind: "web"` 索引条目（`entry`、`site_key`、`files`），返回 `201 {item}`；入口缺失返回 `missing_entry` |
+| POST | `/api/wallpapers/site/{id}/abort` | `{key}` 中止会话并把半截站点目录 `recycle` 进 `.quarantine`，索引不落条目 |
+| GET / HEAD | `/api/wallpapers/{id}/site/{site_key}/{rel}` | 网页壁纸站点静态资源。**iframe 内资源请求带不了 `X-GG-Token`，鉴权=路径里随机的 `site_key`（能力 URL）**，只读 GET/HEAD、校验条目 `site_key` 与路径都在站点目录内，非入口 HTML 一律带 CSP（`connect-src 'self'`、`frame-src 'none'`、`object-src 'none'`）、`nosniff`；音视频支持 Range（`206`/`416`），HTML 响应会注入宿主属性桥（按 `project.json` 的 `general.properties` 默认值调用 `wallpaperPropertyListener.applyUserProperties`，模拟 Wallpaper Engine 宿主）且 `no-store` |
+
+网页类壁纸删除走同一个 `POST /api/wallpapers/delete` 后台任务：整目录 `recycle` 进 `.quarantine`，并复用 `stream_guard` 等静态资源流归零后再搬移（防 Windows 文件占用）。
+
+网页壁纸由独立源（侧车 `http://127.0.0.1:8765` 直连，不经 Vite 1420 同源代理）的 `sandbox="allow-scripts allow-same-origin"` iframe 加载（无 `allow-top-navigation` / `allow-popups`）；壁纸脚本与主应用不同源，读不到父页与内存 token，且 CSP `connect-src 'self'` 阻断外网/本机其他服务探测。
 
 ## 密码库
 

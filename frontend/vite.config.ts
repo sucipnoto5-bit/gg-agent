@@ -24,6 +24,10 @@ function proxyEntry() {
 
 export default defineConfig({
   plugins: [react()],
+  // 网页类壁纸 iframe 必须连侧车直连源（独立 origin），不能走同源 1420 代理
+  define: {
+    __GG_SIDECAR_ORIGIN__: JSON.stringify(new URL(sidecar).origin),
+  },
   clearScreen: false,
   server: {
     host: "127.0.0.1",

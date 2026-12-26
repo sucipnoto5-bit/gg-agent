@@ -3,9 +3,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createElement } from "react";
 import { describe, expect, it } from "vitest";
 import {
-  builtinWallpapers, classifyWallpaperFile, findWeFile, parseWeProject,
-  resolveActiveWall, wallpaperAfterRemoval, wallpaperImportErrorDetail, wallpaperUploadPercent,
+  builtinWallpapers, classifyWallpaperFile, collectSiteAssets, findWeFile,
+  isSiteAssetPath, parseWeProject, resolveActiveWall, siteRelFromPicker,
+  wallpaperAfterRemoval, wallpaperImportErrorDetail, wallpaperUploadPercent,
 } from "../src/shell/wallpaper";
+import { wallpaperSiteUrl } from "../src/api";
 import { AmbientBackground, WallpaperImportErrorDialog, WallpaperUploadTile, wallStyle } from "../src/shell/Appearance";
 import { isJobActive, jobHeadline, latestJobByWallpaper, nextPollDelay, progressPercent } from "../src/shell/wallpaperUninstallModel";
 import { normalizeWallZenDelayMs, parseWallZenDelayInput } from "../src/shell/model";
@@ -31,21 +33,89 @@ describe("背景系统", () => {
     expect(classifyWallpaperFile("a.html", "text/html")).toBeNull();
   });
 
-  it("Wallpaper Engine 视频/图片类可导入，场景/网页/程序类明说不支持", () => {
+  it("Wallpaper Engine 视频/图片类走主文件，网页类整站运行，场景/程序类改用预览图", () => {
     const video = parseWeProject(JSON.stringify(
       { title: "雨夜", type: "video", file: "rain.mp4", preview: "preview.jpg" }));
-    expect(video).toMatchObject({ supported: true, title: "雨夜", file: "rain.mp4" });
+    expect(video).toMatchObject({ supported: true, mode: "media", title: "雨夜", file: "rain.mp4" });
     const scene = parseWeProject(JSON.stringify(
       { title: "场景", type: "scene", file: "scene.pkg", preview: "preview.gif" }));
     expect(scene?.supported).toBe(false);
+    expect(scene?.mode).toBe("preview");
     expect(scene?.reason).toContain("场景");
     expect(scene?.preview).toBe("preview.gif");
-    expect(parseWeProject(JSON.stringify({ type: "web", file: "index.html" }))?.reason)
-      .toContain("不执行");
-    expect(parseWeProject(JSON.stringify({ type: "application", file: "a.exe" }))?.supported)
-      .toBe(false);
+    const web = parseWeProject(JSON.stringify({ title: "完美壁纸", type: "web", file: "index.html", preview: "preview.jpg" }));
+    expect(web).toMatchObject({ supported: true, mode: "web", file: "index.html", reason: "" });
+    // 网页类入口必须是合法 .html 路径，路径穿越/非 html 只能退回预览图
+    expect(parseWeProject(JSON.stringify({ type: "web", file: "../evil.html" }))?.mode).toBe("preview");
+    expect(parseWeProject(JSON.stringify({ type: "web", file: "run.exe" }))?.mode).toBe("preview");
+    expect(parseWeProject(JSON.stringify({ type: "web" }))?.file).toBe("index.html");
+    expect(parseWeProject(JSON.stringify({ type: "application", file: "a.exe" }))?.mode)
+      .toBe("preview");
     expect(parseWeProject("不是 json")).toBeNull();
     expect(parseWeProject("{}")).toBeNull();
+  });
+
+  it("网页壁纸站点资源收集：去根目录、跳过隐藏目录/可执行扩展/空文件，保留 project.json 与预览图", () => {
+    const f = (rel: string, size: number) => ({ name: rel.split("/").pop()!, size, webkitRelativePath: `884307090/${rel}` });
+    const files = [
+      f("project.json", 68846),
+      f("index.html", 10493),
+      f("preview.jpg", 490885),
+      f("video/1-test.webm", 1000),
+      f("video.webm", 0),
+      f("map/1 拷贝.png", 120),
+      f("js/lib/jquery-3.2.1.min.js", 9000),
+      f(".idea/workspace.xml", 460),
+      f("source/error.jpg", 416),
+      f("js/jquery.audiovisualizer.js.test", 100),
+      f("tool.exe", 10),
+      f("js/a.old", 10),
+      f("../escape.js", 10),
+    ];
+    const picked = collectSiteAssets(files, "index.html");
+    expect(picked.entryRel).toBe("index.html");
+    expect(picked.included.map(a => a.rel)).toEqual([
+      "index.html", "js/lib/jquery-3.2.1.min.js", "map/1 拷贝.png",
+      "preview.jpg", "project.json", "source/error.jpg", "video/1-test.webm",
+    ]);
+    expect(picked.totalBytes).toBe(10493 + 9000 + 120 + 490885 + 68846 + 416 + 1000);
+    expect(picked.skipped).toBe(6);
+    // 入口缺失要能被识别（前端据此弹详细报错框）
+    expect(collectSiteAssets([f("main.js", 10)], "index.html").entryRel).toBeNull();
+    expect(isSiteAssetPath("js\\main.js")).toBe(false);
+    expect(isSiteAssetPath("index.html")).toBe(true);
+    expect(isSiteAssetPath("a.exe")).toBe(false);
+    expect(isSiteAssetPath(".hidden/a.js")).toBe(false);
+    expect(siteRelFromPicker("884307090/sub/index.html", "index.html")).toBe("sub/index.html");
+  });
+
+  it("网页壁纸用独立源沙箱 iframe 运行：允许脚本与同源资源（壁纸要 ajax 读 project.json），无顶层跳转/弹窗权限", () => {
+    const web = {
+      id: "0123456789abcdef", kind: "web" as const, url: "http://127.0.0.1:8765/file",
+      siteUrl: wallpaperSiteUrl({ id: "0123456789abcdef", site_key: "a".repeat(32), entry: "index.html" }),
+      poster: "data:image/webp;base64,AAA", name: "完美壁纸",
+    };
+    expect(web.siteUrl).toContain("/api/wallpapers/0123456789abcdef/site/" + "a".repeat(32) + "/index.html");
+    expect(web.siteUrl).toMatch(/^https?:\/\//);
+    const html = renderToStaticMarkup(createElement(AmbientBackground, { tone: null, prefs: { ...defaults, wallpaper: "local" as const }, wall: web }));
+    expect(html).toContain("<iframe");
+    expect(html).toContain(`src="${web.siteUrl}"`);
+    expect(html).toContain(`sandbox="allow-scripts allow-same-origin"`);
+    expect(html).not.toContain("allow-top-navigation");
+    expect(html).not.toContain("allow-popups");
+    expect(html).toContain("allow=\"autoplay\"");
+    // 省电、关闭动态、隐私模式：不加载 iframe（停在预览海报/隐藏），避免后台跑脚本
+    for (const patch of [{ power: true }, { motion: false }, { privacy: true }]) {
+      const off = renderToStaticMarkup(createElement(AmbientBackground, {
+        tone: null, prefs: { ...defaults, wallpaper: "local" as const, ...patch }, wall: web,
+      }));
+      expect(off).not.toContain("<iframe");
+    }
+    // 省电时显示预览海报
+    const still = renderToStaticMarkup(createElement(AmbientBackground, {
+      tone: null, prefs: { ...defaults, wallpaper: "local" as const, power: true }, wall: web,
+    }));
+    expect(still).toContain("data:image/webp;base64,AAA");
   });
 
   it("在选中的壁纸目录里按相对路径和文件名找主文件", () => {
