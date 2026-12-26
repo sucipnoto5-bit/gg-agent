@@ -32,8 +32,8 @@ export function visiblePages(prefs: Preferences) {
 }
 export const defaults: Preferences = {
   order: [...pages], hidden: [],
-  theme: "ocean", accent: "sky", wallpaper: "art", dim: 56, blur: 8,
-  bgOpacity: 40, bgSaturation: 100, bgFit: "cover", bgPosition: "center",
+  theme: "ocean", accent: "sky", wallpaper: "art", dim: 28, blur: 6,
+  bgOpacity: 68, bgSaturation: 100, bgFit: "cover", bgPosition: "center",
   motion: true, power: false, privacy: false, compact: false, grid: true, home: "Agent",
 };
 export const preferenceKey = "gga.appearance.v1";
@@ -61,6 +61,21 @@ export function readPreferences(): Preferences {
     if (["center", "top", "bottom"].includes(value.bgPosition)) result.bgPosition = value.bgPosition;
     if (Number.isFinite(value.dim)) result.dim = Math.min(90, Math.max(0, value.dim));
     if (Number.isFinite(value.blur)) result.blur = Math.min(30, Math.max(0, value.blur));
+    // 旧版把「亮度压暗 × 背景浓淡」相乘，默认 dim=56 / bgOpacity=40 只有约 17.6% 可见度。
+    // 对仍是这套旧默认三件套的存储做一次迁移到新默认；用独立标记只迁一次，
+    // 迁移后用户手动调回 56/40 不再被覆盖。
+    try {
+      const flag = localStorage.getItem("gga.wallpaper.opacityV2");
+      if (result.dim === 56 && result.bgOpacity === 40 && result.blur === 8 && flag !== "1") {
+        result.dim = defaults.dim;
+        result.bgOpacity = defaults.bgOpacity;
+        result.blur = defaults.blur;
+        // 迁移结果与标记一起写回存储：StrictMode 下 useState 初始化器会连调两次，
+        // 不写回会让第二次调用读到未迁移的旧 localStorage 再覆盖回来。
+        localStorage.setItem(preferenceKey, JSON.stringify(result));
+        localStorage.setItem("gga.wallpaper.opacityV2", "1");
+      }
+    } catch { /* 存储不可写或测试桩无 setItem 时仍返回当次迁移后的值 */ }
     return result;
   } catch {
     return { ...defaults };

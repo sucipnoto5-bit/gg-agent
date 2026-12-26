@@ -8,11 +8,11 @@
 .agent-toolbar h1 svg, .agent-suggestions svg, .agent-sigil { color: rgb(var(--accent)); }
 .agent-toolbar button { padding: 7px 9px; min-width: 36px; background: var(--glass-bg); border-color: var(--edge); }
 .agent-toolbar [aria-pressed=true] { color: rgb(var(--accent)); }
-.agent-body { border-radius: 24px; background: rgb(var(--panel) / .55); border: var(--hairline); overflow: hidden; }
-.agent-start { position: relative; isolation: isolate; overflow: auto; background: rgb(var(--panel)); }
-.agent-start::before, .agent-start::after { content: ''; position: absolute; inset: 0 0 auto; height: 84%; z-index: -1; }
-.agent-start::before { background: var(--art) 65% center / cover no-repeat; }
-.agent-start::after { background: linear-gradient(0deg, rgb(var(--panel)), transparent 74%), linear-gradient(90deg, #071330b8, #14224e1f 86%); }
+.agent-body { border-radius: 24px; background: rgb(var(--panel) / .78); border: var(--hairline); overflow: hidden; }
+.agent-start { position: relative; isolation: isolate; overflow: auto; }
+.agent-body.agent-start { background: rgb(var(--panel) / .18); }
+/* 全高文字 scrim：不再另画一份 var(--art)，全局壁纸（含视频/动图）整卡连续透出 */
+.agent-start::after { content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none; background: radial-gradient(ellipse at 50% 40%, rgb(8 16 31 / .76) 0%, rgb(8 16 31 / .54) 46%, rgb(8 16 31 / .24) 100%), linear-gradient(0deg, rgb(8 16 31 / .76) 0%, rgb(8 16 31 / .12) 52%, rgb(8 16 31 / .2) 100%); }
 .agent-welcome, .agent-entry, .agent-thread article { width: min(810px, 100%); margin-inline: auto; }
 .agent-welcome { margin-top: auto; padding: clamp(32px, 9vh, 98px) clamp(18px, 3vw, 42px) 24px; color: #fff; text-shadow: 0 1px 10px #10203f; }
 .agent-welcome h2 { font-size: clamp(30px, 4vw, 52px); line-height: 1.2; margin: 14px 0 12px; letter-spacing: .04em; }
@@ -58,7 +58,7 @@
 .agent-options button { justify-content: flex-start; text-align: left; overflow-wrap: anywhere; }
 .agent-options svg:last-child { margin-left: auto; }
 .agent-outcome details { margin-top: 10px; }
-[data-theme=light] .agent-start::after, [data-theme=sakura] .agent-start::after { background: linear-gradient(0deg, rgb(var(--panel)), transparent 44%), linear-gradient(90deg, #091531c4, #081d432b); }
+/* 四个主题下 .agent-welcome 均为白字，统一沿用上面的深色 scrim 保证对比度 */
 @media (max-width: 759px) {
   .agent-toolbar { gap: 5px; padding-bottom: 10px; }
   .agent-welcome { padding: 36px 16px 14px; }

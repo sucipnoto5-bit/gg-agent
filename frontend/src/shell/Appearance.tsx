@@ -148,19 +148,18 @@ export function AmbientBackground({ tone, prefs, wall }: {
         : showCustom && wall.poster && wall.kind !== "image"
           ? <img className="wallpaper-media" src={wall.poster} alt="" />
           : <div className="wallpaper" />}
+    <div className="wall-dim" />
     <div className="glow" style={{ backgroundColor: tone ? `rgb(${tone})` : "rgb(var(--accent))" }} />
   </div>;
 }
 
 export function wallStyle(p: Preferences, wall: CustomWallpaper | null): CSSProperties {
-  // 本地视频/动图由全局 AmbientBackground 那一层媒体播放（切页面不卸载）；
-  // 静态 --art 只给本地静态图或内置背景用——否则 agent-start / horizon 的
-  // ::before 会把静态海报帧画在视频上面，看着像动图被冻住了。
-  const ambientActive = p.motion && !p.power && !p.privacy;
-  const liveMedia = p.wallpaper === "local" && !!wall && wall.kind !== "image"
-    && (ambientActive || !!wall.poster);
+  // 全窗口共用 AmbientBackground 一层壁纸：静态图/内置背景用 --art，本地视频/动图
+  // 由 ambient 媒体元素播放。卡片（agent-start / horizon）不再各自画一份 var(--art)，
+  // 而是透出全局壁纸 + 文字 scrim 渐变，因此视频/动图在卡片内也可见、位置亮度完全一致。
+  // local 壁纸尚未从 IndexedDB 读出时不回退到 dusk.svg，避免先闪一张内置图再跳变。
   const still = p.wallpaper === "local" && wall && wall.kind === "image" ? wall.url : "";
-  const art = p.privacy || liveMedia
+  const art = p.privacy || (p.wallpaper === "local" && !still)
     ? "none"
     : `url(${still || builtinSrc(p.wallpaper)})`;
   return {
@@ -170,7 +169,9 @@ export function wallStyle(p: Preferences, wall: CustomWallpaper | null): CSSProp
     "--bg-opacity": p.bgOpacity / 100,
     "--bg-saturation": p.bgSaturation / 100,
     "--bg-fit": p.bgFit,
-    "--bg-position": p.bgPosition === "center" ? "70% center" : `70% ${p.bgPosition}`,
+    // 柔焦外扩只在有模糊时开 1.08 遮边；0 模糊或完整显示（contain）不额外裁切画面边缘
+    "--bg-scale": p.blur > 0 && !p.power ? "1.08" : "1",
+    "--bg-position": p.bgPosition === "center" ? "50% center" : `50% ${p.bgPosition}`,
   } as CSSProperties;
 }
 
