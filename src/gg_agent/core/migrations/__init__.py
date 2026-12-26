@@ -21,6 +21,7 @@ MIGRATIONS = (
     "007_locale_launch",
     "008_save_locations",
     "009_translate_layer",
+    "010_translate_auto",
 )
 
 

@@ -90,6 +90,7 @@ from gg_agent.m2_extractor.passwords import (
 from gg_agent.m2_extractor.scheduler import PasswordRequired, Scheduler
 from gg_agent.m2_extractor.volume_hash import verify_checklist
 from gg_agent.m2_extractor.volumes import apply_volume_repair, plan_volume_repair
+from gg_agent.m3_translator.auto_enable import match_to_route
 from gg_agent.m3_translator.builtin import (
     BACKEND_KINDS,
     BackendConfig,
@@ -3759,6 +3760,65 @@ class SidecarApp:
             "detail": "LunaTranslator 真配置与一键启动待 Windows 真机；这里只给检测结果和配置预览",
         }
 
+    # -- 中文方案自动启用编排（issue #103） -------------------------------
+    def _persist_auto_enable(self, game_name: str, verdict: dict) -> bool:
+        """编排结论落库。表由迁移 010 建；表未就绪时如实返回 False 不假装。"""
+        try:
+            with db.connect(self.ws.db_path) as conn:
+                conn.execute(
+                    "INSERT INTO translate_auto(game_name,vndb_id,status,cn,route,detail) "
+                    "VALUES(?,?,?,?,?,?) "
+                    "ON CONFLICT(game_name) DO UPDATE SET vndb_id=excluded.vndb_id,"
+                    "status=excluded.status,cn=excluded.cn,route=excluded.route,"
+                    "detail=excluded.detail,updated_at=datetime('now')",
+                    (
+                        game_name,
+                        str(verdict.get("vndb_id") or ""),
+                        str(verdict.get("status") or ""),
+                        1 if verdict.get("cn") else 0,
+                        str(verdict.get("route") or ""),
+                        str(verdict.get("detail") or ""),
+                    ),
+                )
+                conn.commit()
+        except sqlite3.OperationalError:
+            return False  # 迁移 010 未就绪：结论只返回不落库，调用方看 persisted
+        return True
+
+    def translate_auto_enable(self, body: dict) -> dict:
+        """入库/启动前的"按开关"：VNDB 判定 → 自动选路线 → 自动启用。
+
+        判定有中文资源即自动开始（内置层启用中=自动翻；否则自动开 Luna
+        原文消费端）；无中文/查不到/限流都如实提示，不假装启用成功。
+        """
+        title = str(body.get("title") or "").strip()
+        game_name = str(body.get("game") or "").strip()
+        if not title and game_name:
+            with db.connect(self.ws.db_path) as conn:
+                row = conn.execute(
+                    "SELECT title FROM installed_games WHERE name=?", (game_name,)
+                ).fetchone()
+            title = (row["title"] if row else "") or ""
+        if not title:
+            # 没给标题就用游戏目录名兜底——目录名常就是游戏名
+            title = game_name
+        if not title:
+            raise _bad("invalid_title", "title 或 game 必须给一个非空字符串")
+
+        match = self._vndb.find_game(title).to_dict()
+        verdict = match_to_route(
+            match, builtin_ready=chain_scope(self._translate_configs()) != "none"
+        )
+
+        # 判定成功就自动开始，免用户点击：
+        # - builtin：内置层启用中，Luna 原文/剪贴板进来就自动翻，无需再开；
+        # - luna_ws：立即拉起原文消费端（重复调用幂等，已连接则原样返回）。
+        if verdict.get("cn") and verdict.get("route") == "luna_ws":
+            verdict["luna_ws"] = self.luna_ws_start({})
+        verdict["persisted"] = self._persist_auto_enable(game_name or title, verdict)
+        verdict["title"] = title
+        return verdict
+
     def vndb_match(self, body: dict) -> dict:
         """标题 → VNDB 条目 + 发行版列表（issue #38 第 2 项）。
 
@@ -4966,6 +5026,10 @@ def make_server(
                     ("POST", "/api/translate/patch-check"): lambda: (
                         200,
                         app.patch_check(body),
+                    ),
+                    ("POST", "/api/translate/auto-enable"): lambda: (
+                        200,
+                        app.translate_auto_enable(body),
                     ),
                 }
                 if job_match:
