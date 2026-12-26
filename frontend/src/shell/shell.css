@@ -29,7 +29,8 @@ html[data-zen=on] .gga-translate-fab, html[data-zen=on] .gga-translate { opacity
 [data-motion=reduced] .rail, [data-motion=reduced] .bar, [data-motion=reduced] .status-line, [data-motion=reduced] .stage-inner, [data-motion=reduced] .wallpaper, [data-motion=reduced] .wallpaper-media, [data-motion=reduced] .wall-dim { transition-duration: .2s; }
 [data-motion=reduced] .workbench[data-zen=on] .rail, [data-motion=reduced] .workbench[data-zen=on] .bar, [data-motion=reduced] .workbench[data-zen=on] .status-line, [data-motion=reduced] .workbench[data-zen=on] .stage-inner { filter: none; transform: none; }
 [data-privacy=on] .glow, [data-power=save] .glow { display: none; }
-[data-wall=flow] .wallpaper { animation: drift 26s ease-in-out infinite alternate; }
+/* 极光夜幕的漂移动画自带 scale(1.3)，只在铺满裁切（cover）时启用；完整显示 contain 时关掉，避免放大越界裁画面。 */
+[data-wall=flow][data-fit=cover] .wallpaper { animation: drift 26s ease-in-out infinite alternate; }
 @keyframes drift { from { transform: scale(1.3) translate3d(-8%, -4%, 0); } to { transform: scale(1.3) translate3d(8%, 5%, 0); } }
 .rail, .bar, .status-line { background: rgb(var(--panel) / .87); backdrop-filter: blur(var(--glass-blur-subtle)); }
 .rail { grid-area: nav; display: flex; flex-direction: column; align-items: center; gap: 20px; border-right: 1px solid var(--edge); overflow-y: auto; scrollbar-width: thin; }
@@ -138,7 +139,7 @@ button.frost:hover:not(:disabled) { background: #213352; }
 [data-compact=true] .rail-items button span { display: none; }
 [data-compact=true] { --nav-step: 48px; }
 [data-motion=reduced] .wallpaper, [data-power=save] .wallpaper { animation: none; }
-@media (prefers-reduced-motion: reduce) { [data-wall] .wallpaper { animation: none; } }
+@media (prefers-reduced-motion: reduce) { [data-wall=flow][data-fit=cover] .wallpaper { animation: none; } }
 @media (max-height: 600px) { .workbench { --nav-step: 46px; } .rail-items button span { display: none; } }
 @media (max-width: 1039px) {
   .workbench { grid-template-columns: 62px minmax(0,1fr); --nav-step: 50px; }

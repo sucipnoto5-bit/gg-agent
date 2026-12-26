@@ -245,8 +245,9 @@ export function wallStyle(p: Preferences, wall: CustomWallpaper | null): CSSProp
     "--bg-opacity": p.bgOpacity / 100,
     "--bg-saturation": p.bgSaturation / 100,
     "--bg-fit": p.bgFit,
-    // 柔焦外扩只在有模糊时开 1.08 遮边；0 模糊或完整显示（contain）不额外裁切画面边缘
-    "--bg-scale": p.blur > 0 && !p.power ? "1.08" : "1",
+    // 柔焦外扩（1.08）只为遮住 cover 铺满 + 模糊时边缘透出的虚化毛边；
+    // 完整显示 contain 再放大就是把画面四周裁掉 4%，所以 contain / 0 模糊 / 省电一律不缩放。
+    "--bg-scale": p.blur > 0 && !p.power && p.bgFit !== "contain" ? "1.08" : "1",
     "--bg-position": p.bgPosition === "center" ? "50% center" : `50% ${p.bgPosition}`,
   } as CSSProperties;
 }

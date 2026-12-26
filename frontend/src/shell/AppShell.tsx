@@ -86,6 +86,7 @@ export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob,
   return <div data-gga="" data-theme={prefs.theme} data-accent={prefs.accent}
     data-power={prefs.power ? "save" : "normal"} data-motion={prefs.motion ? "full" : "reduced"}
     data-privacy={privacy ? "on" : "off"} data-compact={prefs.compact} data-wall={prefs.wallpaper}
+    data-fit={prefs.bgFit}
     data-zen={zen ? "on" : "off"}
     className="workbench" style={wallStyle(prefs, wall)}>
     <AmbientBackground tone={privacy ? null : tone ?? selectedTone} prefs={prefs} wall={wall} />

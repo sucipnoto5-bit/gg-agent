@@ -133,6 +133,24 @@ describe("背景系统", () => {
     expect((wallStyle({ ...defaults, privacy: true }, null) as Record<string, string>)["--bg-dim"]).toBe(defaults.dim / 100);
   });
 
+  it("完整显示 contain 不放大外扩：带模糊也是 scale=1，覆盖 cover 才按需 1.08 遮柔焦边", () => {
+    const style = (p: Record<string, unknown>) =>
+      wallStyle({ ...defaults, ...p }, null) as Record<string, string>;
+    expect(defaults.bgFit).toBe("cover");
+    expect(style({ bgFit: "contain", blur: 8, power: false })["--bg-scale"]).toBe("1");
+    expect(style({ bgFit: "contain", blur: 30, power: false })["--bg-scale"]).toBe("1");
+    expect(style({ bgFit: "contain", blur: 0, power: false })["--bg-scale"]).toBe("1");
+    expect(style({ bgFit: "cover", blur: 8, power: false })["--bg-scale"]).toBe("1.08");
+    expect(style({ bgFit: "cover", blur: 0, power: false })["--bg-scale"]).toBe("1");
+    expect(style({ bgFit: "cover", blur: 8, power: true })["--bg-scale"]).toBe("1");
+    const shellCss = readFileSync(new URL("../src/shell/shell.css", import.meta.url), "utf8");
+    // 极光夜幕的 drift 自带 scale(1.3)，只在 cover 时启用，contain 绝不能套上放大动画
+    expect(shellCss).toContain("[data-wall=flow][data-fit=cover] .wallpaper { animation: drift");
+    expect(shellCss).not.toMatch(/\[data-wall=flow\]\s+\.wallpaper\s*\{/);
+    const shellTsx = readFileSync(new URL("../src/shell/AppShell.tsx", import.meta.url), "utf8");
+    expect(shellTsx).toContain("data-fit={prefs.bgFit}");
+  });
+
   it("CSS 契约：卡片不再私画第二份壁纸或只画 84% 高，浓淡与压暗不相乘", () => {
     const shellCss = readFileSync(new URL("../src/shell/shell.css", import.meta.url), "utf8");
     const agentCss = readFileSync(new URL("../src/shell/agent.css", import.meta.url), "utf8");
