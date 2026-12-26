@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import {
-  ArrowRight, BookOpen, ExternalLink, FolderSearch, LayoutGrid, List, Play, Plus, ScanLine, Search,
+  ArrowRight, BookOpen, ExternalLink, LayoutGrid, List, Play, Plus, ScanLine, Search,
   ShieldCheck, Sparkles, Stethoscope,
 } from "lucide-react";
 import { api, errorText, formatBytes } from "../api";
-import { FriendlyEmptyState, FourStepWriteTracker, GameCoverCard, PrelaunchReportView, Skeleton } from "../components";
+import { FriendlyEmptyState, GameCoverCard, PrelaunchReportView, Skeleton } from "../components";
 import type {
   Game, GameMetaResult, LaunchPlan, LaunchResult, PatchCheckResponse, PatchEdition, PrelaunchReport, VndbMatch,
 } from "../types/api";
@@ -240,7 +240,6 @@ export function GameDetails({ game, onManage, onUpdated }: {
     <dl><dt>本机状态</dt><dd>{game.exists ? "已安装" : "目录缺失"}</dd>
       <dt>空间占用</dt><dd>{formatBytes(game.size_bytes)}</dd>
       <dt>游戏目录</dt><dd>{game.path}</dd>
-      <dt>存档位置</dt><dd>{game.save_path ?? "未识别"}</dd>
       {game.version && <><dt>版本</dt><dd>{game.version}</dd></>}
       {game.maker && <><dt>厂商</dt><dd>{game.maker}</dd></>}
       {game.release_date && <><dt>发售日</dt><dd>{game.release_date}</dd></>}
@@ -377,15 +376,6 @@ export function GameDetails({ game, onManage, onUpdated }: {
     {report && <PrelaunchReportView report={report} />}
     <p className="muted">打开游戏目录尚未接入。</p>
   </section>;
-}
-
-export function Saves({ games }: { games: Game[] }) {
-  const known = games.filter(g => g.exists && g.save_path);
-  return <><section className="card"><h2>本机存档</h2>
-    <p className="muted">这里只列出扫描到的存档目录。未识别不代表没有存档。</p>
-    {known.length ? known.map(game => <p key={game.path}><strong>{game.name}</strong> · {game.save_path}</p>) :
-      <FriendlyEmptyState icon={<FolderSearch />} title="还没有识别到存档" description="重新扫描游戏区后，此处会显示已识别的位置。" />}
-    </section><section className="card"><FourStepWriteTracker /></section></>;
 }
 
 export function useLibrary(connected: boolean, refresh: number) {

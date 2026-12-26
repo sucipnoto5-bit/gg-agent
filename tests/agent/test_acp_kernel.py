@@ -55,9 +55,23 @@ def test_discover_kernels_custom_and_fallback():
         "dsh",
         "codebuddy",
         "atomcode",
+        "opencode",
     ]
     assert not any(k["available"] for k in empty)
     assert all(k["install_hint"] for k in empty)
+    # 每个内核都带一键安装命令与登录方式，界面靠它们弹安装/登录引导
+    assert all(isinstance(k["install"], list) for k in empty)
+    assert all(k["login"]["kind"] in {"browser", "manual", "api_key", "none"} for k in empty)
+    assert next(k for k in empty if k["id"] == "codex")["install"] == [
+        ["npm", "install", "-g", "@agentclientprotocol/codex-acp"]
+    ]
+    assert next(k for k in empty if k["id"] == "codex")["login"]["command"] == ["codex", "login"]
+    assert next(k for k in empty if k["id"] == "claude")["login"]["kind"] == "browser"
+    assert next(k for k in empty if k["id"] == "dsh")["login"]["kind"] == "api_key"
+    assert next(k for k in empty if k["id"] == "opencode")["command"] == ["opencode", "acp"]
+    assert next(k for k in empty if k["id"] == "opencode")["install"] == [
+        ["npm", "install", "-g", "opencode-ai"]
+    ]
     atomcode = next(k for k in empty if k["id"] == "atomcode")
     assert atomcode["command"] == ["atomcode", "acp", "--no-telemetry"]
     # DSH 走它自带的标准 ACP v1 服务端（dsh --profile acp），不是适配器
@@ -290,6 +304,54 @@ def test_sidecar_agent_endpoints(tmp_path, monkeypatch):
         assert code == 200
         code, err = call("GET", "/api/agent/sessions/deadbeef")
         assert code == 404 and err["error"]["code"] == "agent_session_not_found"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_sidecar_kernel_setup_endpoints(tmp_path, monkeypatch):
+    """未安装内核的安装/登录/连接测试端点：未知内核 422，手动登录不跑命令。"""
+    monkeypatch.setenv("GG_AGENT_CONFIG", str(tmp_path / "preferences" / "workspaces.json"))
+    server, token = make_server(workspace=tmp_path / "ws", token="t", agent_env=mock_env())
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+
+    def call(method, path, body=None):
+        req = urllib.request.Request(
+            base + path,
+            method=method,
+            data=json.dumps(body).encode() if body is not None else None,
+            headers={"X-GG-Token": token, "Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.status, json.loads(resp.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    try:
+        code, kernels = call("GET", "/api/agent/kernels")
+        assert code == 200
+        custom = kernels["kernels"][0]
+        assert custom["id"] == "custom" and custom["install"] == []
+        assert custom["login"] == {"kind": "none", "command": [], "hint": ""}
+        for bad in ({}, {"id": ""}, {"id": 3}):
+            code, err = call("POST", "/api/agent/kernels/install", bad)
+            assert code == 422 and err["error"]["code"] == "invalid_kernel"
+        code, err = call("POST", "/api/agent/kernels/install", {"id": "nope"})
+        assert code == 422 and err["error"]["code"] == "unknown_kernel"
+        code, err = call("POST", "/api/agent/kernels/login", {"id": "nope"})
+        assert code == 422 and err["error"]["code"] == "unknown_kernel"
+        code, err = call("POST", "/api/agent/kernels/test", {"id": "nope"})
+        assert code == 422 and err["error"]["code"] == "unknown_kernel"
+        # gemini 是手动登录：不跑命令，返回说明
+        code, login = call("POST", "/api/agent/kernels/login", {"id": "gemini"})
+        assert code == 202 and login["started"] is False and login["manual"] is True
+        assert "gemini" in login["hint"]
+        # 连接测试：mock_env 下只有 custom 内核，gemini 还没装
+        code, result = call("POST", "/api/agent/kernels/test", {"id": "gemini"})
+        assert code == 200 and result["ok"] is False and result["login_required"] is False
+        assert "还没检测到" in result["message"]
     finally:
         server.shutdown()
         server.server_close()

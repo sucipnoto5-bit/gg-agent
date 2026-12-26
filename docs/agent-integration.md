@@ -49,6 +49,20 @@ Agent 窗口（AppShell / AgentWorkspace）
   `session/set_config_option(configId="model")`。
 - 已实测可加载并调用 GGA 的 stdio MCP（`mcp__gg-agent__*`）。
 
+### 未安装内核：一键安装与登录引导
+
+- `GET /api/agent/kernels` 每个内核带 `install`（要执行的 argv 列表）和 `login`（`kind`：
+  `browser`/`manual`/`api_key`、`command`、`hint`）。Agent 页的内核下拉列出全部支持的内核
+  （Codex、Claude Code、Gemini CLI、DeepSeek Harness、CodeBuddy、AtomCode、OpenCode），
+  未安装的标「（未安装）」，选中后弹居中确认框。
+- `POST /api/agent/kernels/install {id}`：后台按 `install` 逐条执行（argv 不经 shell，
+  且必须在内核元数据清单里），输出逐行与阶段状态经 SSE `agent_kernel` 广播；装完自动做
+  连接测试（起一个 ACP 会话再关掉），报错像未登录时返回 `login_required`。
+- `POST /api/agent/kernels/login {id}`：`browser` 型内核拉起登录命令（如 `codex login`、
+  `claude auth login`、`atomcode login`，会自己打开浏览器或扫码），结束后用 `login_status`
+  命令确认；`manual`/`api_key` 型只返回说明，用户操作后点「我已登录，重试连接」。
+- `POST /api/agent/kernels/test {id}`：同步做一次连接测试，返回 `{ok, login_required, message}`。
+
 ### 换内核时的上下文交接（`handoff`）
 
 - 后端 ACP 会话严格与单一内核进程绑定；同一窗口换内核会关闭旧会话并在下一条消息新建会话。

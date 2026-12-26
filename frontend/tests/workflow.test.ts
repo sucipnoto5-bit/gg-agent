@@ -17,15 +17,17 @@ const plan: ExtractPlan = {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("Agent 工作区", () => {
-  it("首次打开 Agent，旧偏好保留启动页，损坏的导航项不吞掉固定入口", () => {
+  it("首次打开 Agent，旧偏好里的已删除存档页被清理，固定入口不丢", () => {
     expect(defaults.home).toBe("Agent");
+    expect(pages).not.toContain("存档");
     vi.stubGlobal("localStorage", { getItem: () => JSON.stringify({
       home: "存档", order: ["存档", "未知", "存档"], hidden: ["Agent", "存档", "翻译工坊", "设置"],
     }) });
     const prefs = readPreferences();
-    expect(prefs.home).toBe("存档");
+    expect(prefs.home).toBe("Agent");
     expect(prefs.order).toHaveLength(pages.length);
-    expect(visiblePages(prefs)).toEqual(["存档", "Agent", "游戏库", "获取游戏", "解压", "存储与清理", "设置"]);
+    expect(prefs.hidden).toEqual(["翻译工坊"]);
+    expect(visiblePages(prefs)).toEqual(["Agent", "游戏库", "获取游戏", "解压", "存储与清理", "设置"]);
   });
   it("本地指令区分查库、体检、入库和分享，不执行删除或否定指令", () => {
     expect(intentOf("把海风来信装进游戏库")).toBe("install");

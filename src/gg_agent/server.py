@@ -12,10 +12,11 @@
 - 清理/卸载是计划 → 确认 → 执行三步：计划存在服务端，GUI 拿不到也改不了
   计划本体；确认 token 本地生成、一次性、绑定计划哈希（agent.tools 与
   m5_library.uninstall 的既有确认门，这里不复制逻辑）。
-- 隔离区恢复/过期清理（issue #59）走同一套三步形状：计划是服务端快照，
+- 隔离区恢复/清理（issue #59）走同一套三步形状：计划是服务端快照，
   确认 token 一次性、绑定计划哈希、10 分钟过期，执行只认 plan_id+token，
-  GUI 传的路径到执行步一概不认。purge 是文件真删的唯一入口，只清超过
-  30 天保留期的条目（不整块清空，待 Sato 拍板），确认时还要显式
+  GUI 传的路径到执行步一概不认。purge 是文件真删的唯一入口：默认只清超过
+  30 天保留期的条目；带 `paths` 点名可删任意条目，带 `all: true` 清空
+  整个隔离区（保留期不能通过请求改小）。确认时还要显式
   acknowledge_permanent，执行前后写 op_log；真删本体只在
   core.safety.purge_quarantine_entries，路径严格限定在已知隔离区根内。
 - 密码（解压/提取码）只在内存里过手，不进 op_log、不进错误消息、不进 SSE。
@@ -61,6 +62,7 @@ from pathlib import Path
 
 from gg_agent import __version__
 from gg_agent.agent.acp import AcpError, AgentSessionManager
+from gg_agent.agent.kernel_setup import KernelSetup
 from gg_agent.agent.tools import ConfirmationRequired, ToolRegistry, Workspace
 from gg_agent.core import db, safety
 from gg_agent.core.cancel import JobCancelled, check_cancel
@@ -331,6 +333,8 @@ class SidecarApp:
         # ACP Agent 内核（issue #56）：会话管理器常驻，内核子进程按会话起。
         # agent_env 注入点给测试（指向 mock ACP agent）；生产读进程环境。
         self._agent = AgentSessionManager(workspace.root, publish=publish_event, env=agent_env)
+        # 内核一键安装/登录引导（Agent 页未安装内核的弹窗）
+        self._kernel_setup = KernelSetup(self._agent, publish=publish_event)
         self._watch_stop = threading.Event()
         self._watch_thread: threading.Thread | None = None
         try:
@@ -1029,8 +1033,8 @@ class SidecarApp:
                 },
                 "quarantine": {
                     "configured": True,
-                    "detail": "隔离区列表/恢复/过期清理 API 已接（计划→确认→执行，"
-                    "purge 只清超过 30 天的条目）；存储页隔离区卡片待前端切片",
+                    "detail": "隔离区列表/恢复/删除/过期清理已接到存储页（计划→确认→执行；"
+                    "过期条目可一键清理，未过期的也能手动删除或清空，真删都要二次确认）",
                 },
                 "save_backup": {
                     "configured": True,
@@ -1201,6 +1205,7 @@ class SidecarApp:
                 # Agent 会话钉的是旧工作区（cwd/fs 边界/MCP root），切换即关。
                 self._agent.close_all()
                 self._agent = AgentSessionManager(root, publish=publish_event, env=self._agent.env)
+                self._kernel_setup = KernelSetup(self._agent, publish=publish_event)
                 # 释放旧工作区数据库句柄，Windows 下用户才能移动/删除旧目录
                 db.close_connections(previous / "gg_agent.db")
                 self.ws = new_ws
@@ -3317,7 +3322,7 @@ class SidecarApp:
             "orphan_meta": {"count": len(scan.orphan_metas), "bytes": orphan_bytes},
             "retain_days": safety.QUARANTINE_RETAIN_DAYS,
             "warnings": scan.warnings,
-            "detail": "purge 只清超过保留期的条目，不整块清空隔离区（待 Sato 拍板）",
+            "detail": "超过保留期的条目会被清理；未过期的也可以在隔离区手动删除（真删需二次确认）",
         }
 
     def _parse_quarantine_path(self, value, *, field: str = "path") -> Path:
@@ -3409,11 +3414,17 @@ class SidecarApp:
             e for e in scan.orphan_metas if e.expired
         ]
         paths = body.get("paths")
-        if paths is not None:
+        want_all = body.get("all", False)
+        if not isinstance(want_all, bool):
+            raise _bad("invalid_args", "all 必须是布尔值")
+        if want_all and paths is not None:
+            raise _bad("invalid_args", "all 与 paths 不能同时给")
+        if want_all:
+            items = sorted(scan.entries + scan.orphan_metas, key=lambda e: str(e.location))
+        elif paths is not None:
             if not isinstance(paths, list) or not paths:
                 raise _bad("invalid_paths", "paths 要么不给（全部过期条目），要么是非空列表")
-            by_location = {e.location: e for e in expired}
-            known = {e.location for e in scan.entries + scan.orphan_metas}
+            known = {e.location: e for e in scan.entries + scan.orphan_metas}
             items = []
             seen: set[Path] = set()
             for raw in paths:
@@ -3421,14 +3432,9 @@ class SidecarApp:
                 if location in seen:
                     continue
                 seen.add(location)
-                if location not in by_location:
-                    if location in known:
-                        raise _bad(
-                            "quarantine_not_expired",
-                            f"条目未超过保留期，purge 不删：{raw}",
-                        )
+                if location not in known:
                     raise ApiError(404, "quarantine_entry_not_found", f"隔离区条目不存在：{raw}")
-                items.append(by_location[location])
+                items.append(known[location])
             items.sort(key=lambda e: str(e.location))
         else:
             items = sorted(expired, key=lambda e: str(e.location))
@@ -3440,8 +3446,8 @@ class SidecarApp:
             "total_bytes": sum(e.size + (0 if e.orphan_meta else e.meta_size) for e in items),
             "retain_days": safety.QUARANTINE_RETAIN_DAYS,
             "warnings": scan.warnings,
-            "detail": "真删只清超过保留期的条目，不整块清空隔离区（待 Sato 拍板）；"
-            "执行不可恢复，确认时需显式 acknowledge_permanent: true",
+            "detail": "真删选中的隔离区条目（手动删除不受保留期限制），执行后不可恢复；"
+            "确认时需显式 acknowledge_permanent: true",
         }
 
     def _quarantine_confirm(self, body: dict, store: dict, kind: str, what: str) -> dict:
@@ -3598,7 +3604,7 @@ class SidecarApp:
                 {"plan_id": plan["plan_id"], "items": planned},
                 op,
             )
-            result = safety.purge_quarantine_entries(items, roots)
+            result = safety.purge_quarantine_entries(items, roots, allow_unexpired=True)
             purged = [self._rel_lexical(e.location) for e in result["purged"]]
             skipped = [
                 {"path": self._rel_lexical(s["entry"].location), "reason": s["reason"]}
@@ -4112,6 +4118,30 @@ class SidecarApp:
     def agent_kernels(self) -> dict:
         return self._agent.kernels()
 
+    def _kernel_id(self, body: dict) -> str:
+        kernel_id = body.get("id")
+        if not isinstance(kernel_id, str) or not kernel_id.strip():
+            raise _bad("invalid_kernel", "id 必须是非空字符串")
+        return kernel_id.strip()
+
+    def agent_kernel_install(self, body: dict) -> dict:
+        try:
+            return self._kernel_setup.start_install(self._kernel_id(body))
+        except ValueError as e:
+            raise _bad("unknown_kernel", str(e)) from e
+
+    def agent_kernel_login(self, body: dict) -> dict:
+        try:
+            return self._kernel_setup.start_login(self._kernel_id(body))
+        except ValueError as e:
+            raise _bad("unknown_kernel", str(e)) from e
+
+    def agent_kernel_test(self, body: dict) -> dict:
+        try:
+            return self._kernel_setup.test(self._kernel_id(body))
+        except ValueError as e:
+            raise _bad("unknown_kernel", str(e)) from e
+
     def agent_session_create(self, body: dict) -> dict:
         kernel_id = body.get("kernel_id")
         if kernel_id is not None and not isinstance(kernel_id, str):
@@ -4558,6 +4588,15 @@ def make_server(
                 routes = {
                     ("GET", "/api/status"): lambda: (200, app.status()),
                     ("GET", "/api/agent/kernels"): lambda: (200, app.agent_kernels()),
+                    ("POST", "/api/agent/kernels/install"): lambda: (
+                        202,
+                        app.agent_kernel_install(body),
+                    ),
+                    ("POST", "/api/agent/kernels/login"): lambda: (
+                        202,
+                        app.agent_kernel_login(body),
+                    ),
+                    ("POST", "/api/agent/kernels/test"): lambda: (200, app.agent_kernel_test(body)),
                     ("POST", "/api/agent/sessions"): lambda: (
                         201,
                         app.agent_session_create(body),

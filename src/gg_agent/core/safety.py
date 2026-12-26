@@ -568,14 +568,15 @@ def purge_quarantine_entries(
     *,
     retain_days: int = QUARANTINE_RETAIN_DAYS,
     now: float | None = None,
+    allow_unexpired: bool = False,
 ) -> dict:
-    """真删快照里仍过期的条目（全应用文件真删的唯一入口）。
+    """真删快照里的条目（全应用文件真删的唯一入口）。
 
     每条执行时重读复核：位置仍在隔离区内、身份与快照一致、仍超过
-    保留期，三样有一条不对就跳过不删（计划后被恢复/换过/改过 meta
-    的条目不拿旧确认删）。条目连同它的 .meta 一起删；删完日期目录
-    空了顺手摘掉空壳。返回 purged/skipped/failed 三份清单，单条失败
-    不拖死整批，但如实报出来。
+    保留期（allow_unexpired=True 时手动删除不受保留期限制），有一条
+    不对就跳过不删（计划后被恢复/换过/改过 meta 的条目不拿旧确认删）。
+    条目连同它的 .meta 一起删；删完日期目录空了顺手摘掉空壳。返回
+    purged/skipped/failed 三份清单，单条失败不拖死整批，但如实报出来。
     """
     roots = list(roots)
     purged: list[QuarantineEntry] = []
@@ -591,7 +592,7 @@ def purge_quarantine_entries(
         if current.identity != snap.identity or current.orphan_meta != snap.orphan_meta:
             skipped.append({"entry": snap, "reason": "条目在计划后已变化，重新生成计划再确认"})
             continue
-        if not current.expired:
+        if not current.expired and not allow_unexpired:
             skipped.append({"entry": snap, "reason": "条目未超过保留期，不删"})
             continue
         if (
