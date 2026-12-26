@@ -212,7 +212,8 @@ def test_acp_cancel(tmp_path):
         manager.close_all()
 
 
-def test_sidecar_agent_endpoints(tmp_path):
+def test_sidecar_agent_endpoints(tmp_path, monkeypatch):
+    monkeypatch.setenv("GG_AGENT_CONFIG", str(tmp_path / "preferences" / "workspaces.json"))
     server, token = make_server(workspace=tmp_path / "ws", token="t", agent_env=mock_env())
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_address[1]}"
@@ -233,6 +234,20 @@ def test_sidecar_agent_endpoints(tmp_path):
     try:
         code, kernels = call("GET", "/api/agent/kernels")
         assert code == 200 and kernels["available"] and kernels["fallback"] is None
+
+        def tools_enabled(result):
+            status, payload = result
+            assert status == 200
+            assert [item["id"] for item in payload["servers"]] == ["gg-agent"]
+            return payload["servers"][0]["enabled"]
+
+        assert tools_enabled(call("GET", "/api/agent/mcp-servers"))
+        toggle = "/api/agent/mcp-servers/toggle"
+        code, error = call("POST", toggle, {"id": "playwright", "enabled": True})
+        assert code == 422 and error["error"]["code"] == "unknown_mcp_server"
+        assert not tools_enabled(call("POST", toggle, {"id": "gg-agent", "enabled": False}))
+        assert not tools_enabled(call("GET", "/api/agent/mcp-servers"))
+        assert tools_enabled(call("POST", toggle, {"id": "gg-agent", "enabled": True}))
 
         code, created = call("POST", "/api/agent/sessions", {})
         assert code == 201
@@ -278,6 +293,56 @@ def test_sidecar_agent_endpoints(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_published_events_carry_timestamps(tmp_path):
+    """前端要按事件时间戳算一轮用时：广播负载必须带 ts。"""
+    published = []
+    manager = AgentSessionManager(
+        tmp_path, publish=lambda kind, data: published.append((kind, data)), env=mock_env()
+    )
+    session = manager.create()
+    try:
+        manager.prompt(session.id, "你好")
+        wait_for(
+            lambda: any(
+                kind == "agent" and data["event_kind"] == "turn_done" for kind, data in published
+            )
+        )
+        agent_events = [data for kind, data in published if kind == "agent"]
+        assert all(isinstance(data.get("ts"), float) for data in agent_events)
+        user = next(data for data in agent_events if data["event_kind"] == "user")
+        done = next(data for data in agent_events if data["event_kind"] == "turn_done")
+        assert done["ts"] >= user["ts"]
+    finally:
+        manager.close_all()
+
+
+def test_tool_toggle_reaches_new_acp_sessions(tmp_path):
+    from gg_agent.agent.mcp_registry import save_toggle
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    manager = AgentSessionManager(workspace, env=mock_env())
+
+    def read_mcp_names():
+        session = manager.create()
+        assert session.status == "idle"
+        try:
+            manager.prompt(session.id, "MCP")
+            text = wait_for(lambda: session.status == "idle" and session_text(session))
+            return [server["name"] for server in json.loads(text.split("mcpServers=", 1)[1])]
+        finally:
+            manager.close(session.id)
+
+    try:
+        assert read_mcp_names() == ["gg-agent"]
+        save_toggle(workspace, "gg-agent", False)
+        assert read_mcp_names() == []
+        save_toggle(workspace, "gg-agent", True)
+        assert read_mcp_names() == ["gg-agent"]
+    finally:
+        manager.close_all()
 
 
 def test_mcp_servers_env_carries_pythonpath(tmp_path):
