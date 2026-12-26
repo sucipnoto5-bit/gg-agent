@@ -13,6 +13,7 @@ import os
 import subprocess
 import threading
 import time
+import urllib.request
 
 from gg_agent.m1_downloader.driver import Share
 
@@ -31,6 +32,23 @@ class PanEngineError(RuntimeError):
     def __init__(self, message: str, code: str = ""):
         super().__init__(message)
         self.code = code
+
+
+def _proxy_env() -> dict:
+    """系统代理注入引擎子进程环境：Go 只认 HTTP_PROXY/HTTPS_PROXY
+    环境变量，不读 Windows 系统代理设置（注册表）——梯子只开系统
+    代理/规则模式时引擎请求会直连卡住，这里把 getproxies() 读到的
+    系统代理补成环境变量。用户显式设置的变量优先，不覆盖。"""
+    proxies = urllib.request.getproxies()
+    env: dict[str, str] = {}
+    for scheme in ("http", "https"):
+        key = f"{scheme}_PROXY".upper()
+        if key in os.environ:
+            continue
+        url = proxies.get(scheme)
+        if url:
+            env[key] = url
+    return env
 
 
 class PanEngineClient:
@@ -52,7 +70,7 @@ class PanEngineClient:
             stdout=subprocess.PIPE,
             text=True,
             encoding="utf-8",
-            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            env={**os.environ, **_proxy_env(), "PYTHONIOENCODING": "utf-8"},
         )
         self.on_event = on_event
         self.timeout = timeout
