@@ -48,9 +48,18 @@ def test_discover_kernels_custom_and_fallback():
     assert found[0]["id"] == "custom" and found[0]["available"]
     # PATH 里什么都没有：四内核全不可用，明说降级
     empty = discover_kernels({}, which=lambda _: None)
-    assert [k["id"] for k in empty] == ["codex", "claude", "gemini", "dsh", "codebuddy"]
+    assert [k["id"] for k in empty] == [
+        "codex",
+        "claude",
+        "gemini",
+        "dsh",
+        "codebuddy",
+        "atomcode",
+    ]
     assert not any(k["available"] for k in empty)
     assert all(k["install_hint"] for k in empty)
+    atomcode = next(k for k in empty if k["id"] == "atomcode")
+    assert atomcode["command"] == ["atomcode", "acp", "--no-telemetry"]
     # DSH 走它自带的标准 ACP v1 服务端（dsh --profile acp），不是适配器
     dsh = next(k for k in empty if k["id"] == "dsh")
     assert dsh["command"] == ["dsh", "--profile", "acp"] and dsh["title"] == "DeepSeek Harness"
@@ -451,6 +460,126 @@ def test_sidecar_agent_model_endpoints(tmp_path):
 
         code, bad_create = call("POST", "/api/agent/sessions", {"model_id": "nope-model"})
         assert code == 422 and bad_create["error"]["code"] == "invalid_model_id"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_prompt_handoff_wraps_wire_text_but_stores_clean_user_event(tmp_path):
+    from gg_agent.agent.acp import build_handoff_prompt
+
+    handoff = "用户：我们刚买了游戏A\n助手：已记住游戏A在D盘"
+    text = "现在接着玩第二个游戏"
+    wrapped = build_handoff_prompt(text, handoff)
+    assert handoff in wrapped and text in wrapped
+    assert "不要逐字复述" in wrapped
+
+    manager = AgentSessionManager(tmp_path, env=mock_env())
+    session = manager.create()
+    try:
+        manager.prompt(session.id, text, handoff=handoff)
+        wait_for(
+            lambda: session.status == "idle" and "现在接着玩第二个游戏" in session_text(session)
+        )
+        pub = session.public()
+        # 内核收到的是包装后的交接文本（mock 回显 收到：wire_text）
+        assert "【会话交接 · 背景继承】" in session_text(session)
+        assert "已记住游戏A在D盘" in session_text(session)
+        # user 事件只存干净原话，并记录交接长度
+        users = [e for e in pub["events"] if e["kind"] == "user"]
+        assert len(users) == 1
+        assert users[0]["data"]["text"] == text
+        assert users[0]["data"]["handoff_chars"] == len(handoff)
+
+        # 第二轮不带 handoff：不再重复注入
+        before_seq = session.seq
+        manager.prompt(session.id, "第二轮不带交接")
+        wait_for(
+            lambda: any(
+                e["kind"] == "turn_done" and e["seq"] > before_seq
+                for e in session.public()["events"]
+            )
+        )
+        new_users = [
+            e for e in session.public()["events"] if e["kind"] == "user" and e["seq"] > before_seq
+        ]
+        assert new_users[0]["data"] == {"text": "第二轮不带交接"}
+        assert "第二轮不带交接" in session_text(session)
+        assert "第二轮不带交接\n\n----- 交接背景结束" not in session_text(session)
+    finally:
+        manager.close_all()
+
+
+def test_set_model_falls_back_to_config_option_on_atomcode_unhandled(tmp_path, monkeypatch):
+    monkeypatch.setenv("MOCK_CONFIG_ONLY_MODELS", "1")
+    manager = AgentSessionManager(tmp_path, env=mock_env())
+    session = manager.create()
+    try:
+        # AtomCode 风格：set_model 返回 -32603 + data="unhandled request"，须回退 set_config_option
+        manager.set_model(session.id, "mock-flash")
+        assert session.model_id == "mock-flash"
+        manager.prompt(session.id, "只查模型")
+        wait_for(
+            lambda: session.status == "idle" and "当前模型：mock-flash" in session_text(session)
+        )
+
+        # 限流自动切换模型也走同一个 _apply_model，同样能在 config-only 内核上生效
+        manager.set_model(session.id, "mock-default")
+        before_seq = session.seq
+        manager.prompt(session.id, "测试限流切换")
+        wait_for(
+            lambda: any(
+                e["kind"] == "turn_done" and e["seq"] > before_seq
+                for e in session.public()["events"]
+            )
+        )
+        assert session.model_id == "mock-flash"
+        changed = [
+            e
+            for e in session.public()["events"]
+            if e["kind"] == "model_changed" and e["seq"] > before_seq
+        ]
+        assert changed and changed[-1]["data"]["reason"] == "quota_fallback"
+    finally:
+        manager.close_all()
+
+
+def test_sidecar_prompt_handoff_validation(tmp_path):
+    server, token = make_server(workspace=tmp_path / "ws", token="t", agent_env=mock_env())
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+
+    def call(method, path, body=None):
+        req = urllib.request.Request(
+            base + path,
+            method=method,
+            data=json.dumps(body).encode() if body is not None else None,
+            headers={"X-GG-Token": token, "Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.status, json.loads(resp.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    try:
+        _, created = call("POST", "/api/agent/sessions", {})
+        sid = created["session"]["id"]
+        code, _ = call("POST", f"/api/agent/sessions/{sid}/prompt", {"text": "hi", "handoff": 123})
+        assert code == 422
+        code, _ = call(
+            "POST", f"/api/agent/sessions/{sid}/prompt", {"text": "hi", "handoff": "x" * 24001}
+        )
+        assert code == 422
+        code, ok = call(
+            "POST",
+            f"/api/agent/sessions/{sid}/prompt",
+            {"text": "你好", "handoff": "用户：之前的背景"},
+        )
+        assert code == 202
+        users = [e for e in ok["session"]["events"] if e["kind"] == "user"]
+        assert users and users[-1]["data"]["text"] == "你好"
+        assert users[-1]["data"].get("handoff_chars") == len("用户：之前的背景")
     finally:
         server.shutdown()
         server.server_close()

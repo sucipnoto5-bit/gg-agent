@@ -4150,8 +4150,13 @@ class SidecarApp:
             raise _bad("invalid_text", "text 不能为空")
         if len(text) > 20000:
             raise _bad("invalid_text", "text 太长（上限 20000 字）")
+        handoff = body.get("handoff")
+        if handoff is not None and not isinstance(handoff, str):
+            raise _bad("invalid_text", "handoff 必须是字符串")
+        if handoff and len(handoff) > 24000:
+            raise _bad("invalid_text", "handoff 太长（上限 24000 字）")
         try:
-            session = self._agent.prompt(session_id, text)
+            session = self._agent.prompt(session_id, text, handoff=handoff or None)
         except AcpError as e:
             status = 404 if "没有这个" in str(e) else 409
             raise ApiError(status, "agent_prompt_rejected", str(e)) from e

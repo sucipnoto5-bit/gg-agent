@@ -192,6 +192,22 @@ def main():
                 }
             )
         elif method == "session/set_model":
+            import os
+
+            if os.environ.get("MOCK_CONFIG_ONLY_MODELS") == "1":
+                # AtomCode 风格：不支持 set_model，回 -32603 + data="unhandled request"
+                send(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": rid,
+                        "error": {
+                            "code": -32603,
+                            "message": "Internal error",
+                            "data": "unhandled request",
+                        },
+                    }
+                )
+                continue
             mid = params.get("modelId")
             if any(m["modelId"] == mid for m in _available_models):
                 _current_model = mid
@@ -199,6 +215,21 @@ def main():
             else:
                 send(
                     {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "bad model"}}
+                )
+        elif method == "session/set_config_option":
+            mid = params.get("value")
+            if params.get("configId") == "model" and any(
+                m["modelId"] == mid for m in _available_models
+            ):
+                _current_model = mid
+                send({"jsonrpc": "2.0", "id": rid, "result": {"configOptions": []}})
+            else:
+                send(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": rid,
+                        "error": {"code": -32602, "message": "bad option"},
+                    }
                 )
         elif method == "session/prompt":
             threading.Thread(target=handle_prompt, args=(rid, params), daemon=True).start()

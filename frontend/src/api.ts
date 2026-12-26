@@ -280,8 +280,8 @@ export const api = {
   agentSession: (id: string, after_seq = 0) =>
     request<ApiResponse<"agentSession">>(
       "GET", `/api/agent/sessions/${encodeURIComponent(id)}?after_seq=${after_seq}`),
-  agentPrompt: (id: string, text: string) =>
-    post<"agentPrompt">(`/api/agent/sessions/${encodeURIComponent(id)}/prompt`, { id, text }),
+  agentPrompt: (id: string, text: string, handoff?: string) =>
+    post<"agentPrompt">(`/api/agent/sessions/${encodeURIComponent(id)}/prompt`, { id, text, handoff }),
   agentPermission: (id: string, request_id: string, option_id: string | null) =>
     post<"agentPermission">(
       `/api/agent/sessions/${encodeURIComponent(id)}/permission`,

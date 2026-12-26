@@ -494,6 +494,62 @@ export function agentPollShouldFinish(status: string, promptAcknowledged: boolea
   return promptAcknowledged && status !== "running" && status !== "starting";
 }
 
+// 切换内核时的上下文交接摘要：只取干净的「用户指令 + 助手最终回复 + 工具动作轨迹」，
+// 不带思考过程和原始 JSON chunk。超预算时先压单条长度、再丢最早轮次，保证最近上下文原样连续。
+export type HandoffSourceTurn = {
+  prompt: string;
+  answer: { text?: string; tools?: AgentToolTrace[] };
+};
+
+export type KernelHandoff = { text: string; turns: number; chars: number };
+
+function compactLine(text: string): string {
+  return (text || "").replace(/\r\n/g, "\n").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+function clipHeadTail(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const head = Math.floor(maxChars * 0.7);
+  const tail = maxChars - head - 16;
+  return `${text.slice(0, head)}\n…（中间 ${text.length - head - tail} 字略）…\n${text.slice(-Math.max(0, tail))}`;
+}
+
+export function buildKernelHandoff(turns: HandoffSourceTurn[], maxChars = 12000): KernelHandoff {
+  const placeholders = new Set(["正在核对工作区…", "Agent 正在工作…"]);
+  const items: string[] = [];
+  for (const t of turns) {
+    const userText = compactLine(t.prompt || "");
+    const rawAnswer = compactLine(t.answer?.text || "");
+    const answerText = placeholders.has(rawAnswer) ? "" : rawAnswer;
+    const tools = (t.answer?.tools ?? []).slice(-8)
+      .map(tool => `${clipHeadTail(compactLine(tool.title || "工具"), 80)}(${tool.status || "unknown"})`);
+    // 只交接「已有产出」的轮次（有助手回复或工具动作）。纯占位的未完结轮次不带过去，
+    // 否则新内核会看到一条悬而未答的旧指令，和本轮新指令混在一起回答。
+    if (!answerText && !tools.length) continue;
+    const parts: string[] = [];
+    if (userText) parts.push(`用户：${clipHeadTail(userText, 900)}`);
+    if (tools.length) parts.push(`  已执行工具：${tools.join("、")}`);
+    if (answerText) parts.push(`助手：${clipHeadTail(answerText, 1600)}`);
+    items.push(parts.join("\n"));
+  }
+  if (!items.length || maxChars < 200) return { text: "", turns: 0, chars: 0 };
+
+  // 预算分配：单条最多占预算 1/4，避免某一轮长回复把近期全部挤掉。
+  const perTurnCap = Math.max(300, Math.floor(maxChars / 4));
+  let selected = items.map(s => (s.length > perTurnCap ? clipHeadTail(s, perTurnCap) : s));
+  let omitted = 0;
+  const joinAll = (arr: string[], omittedCount: number) =>
+    (omittedCount > 0 ? `[更早的 ${omittedCount} 轮对话已省略，以下保留最近对话原文]\n` : "") + arr.join("\n\n");
+  let body = joinAll(selected, omitted);
+  while (selected.length > 1 && body.length > maxChars) {
+    selected = selected.slice(1);
+    omitted += 1;
+    body = joinAll(selected, omitted);
+  }
+  if (body.length > maxChars) body = clipHeadTail(body, maxChars);
+  return { text: body, turns: items.length - omitted, chars: body.length };
+}
+
 export function applyAgentUpdate(state: AgentStreamState, update: Record<string, unknown>): AgentStreamState {
   switch (update.sessionUpdate) {
     case "agent_message_chunk": {

@@ -24,9 +24,17 @@ Agent 只做编排和决策，**不亲自实现任何底层能力**——解压�
   `gemini --acp`、`dsh --profile acp`（DeepSeek Harness 自带的标准
   ACP v1 服务端，npm `@deepseek-ai/dsh`）、`codebuddy --acp`
   （腾讯 CodeBuddy CLI 自带的标准 ACP v1 服务端，npm
-  `@tencent-ai/codebuddy-code`，复用 `~/.codebuddy` 登录态）；
+  `@tencent-ai/codebuddy-code`，复用 `~/.codebuddy` 登录态）、
+  `atomcode acp`（AtomCode CLI 内置 ACP 服务端，隐藏子命令，复用
+  `~/.atomcode` 登录态；模型走 `configOptions` + `session/set_config_option`）；
   `GG_AGENT_ACP_KERNEL` 指定优先，`GG_AGENT_ACP_CMD` 自定义命令。
   没装任何内核时明说并降级确定性流水线（本地指令），不假装有模型。
+- 上下文交接：换模型在同一会话内原地 `session/set_model`（不支持时回退
+  `session/set_config_option`），记忆连续；换内核会关闭旧会话并在下一条消息时
+  用新内核新建会话。前端把当前聊天窗口中的「用户指令 + 助手回复 + 工具轨迹」按预算
+  压缩成 `handoff` 随首条 prompt 传给后端（`POST .../prompt` 的 `handoff` 字段），
+  后端只把它拼进 ACP `session/prompt` 的线上文本，`user` 事件只存干净原话。
+  「新对话」（clear）会丢弃 `handoff`，保证全新开始不串记忆。
 - 子进程环境：Windows 上用解析后的可执行文件完整路径拉起 `.CMD` 包装器；
   剔除 WorkBuddy 宿主注入的内部 `CODEBUDDY_*` 环境变量（避免强制 lite 模式
   退出或误用宿主当前模型），仅保留 API_KEY/BASE_URL/MODEL 等 CLI 用户配置项；

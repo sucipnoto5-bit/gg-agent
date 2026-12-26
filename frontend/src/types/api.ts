@@ -1166,7 +1166,7 @@ export interface ApiEndpoints {
   agentSessionCreate: Endpoint<{ kernel_id?: string; model_id?: string }, { session: AgentSession }>;
   agentSessionModel: Endpoint<{ id: string; model_id: string }, { session: AgentSession }>;
   agentSession: Endpoint<{ id: string; after_seq?: number }, { session: AgentSession }>;
-  agentPrompt: Endpoint<{ id: string; text: string }, { session: AgentSession }>;
+  agentPrompt: Endpoint<{ id: string; text: string; handoff?: string }, { session: AgentSession }>;
   agentPermission: Endpoint<
     { id: string; request_id: string; option_id: string | null },
     { session: AgentSession }
