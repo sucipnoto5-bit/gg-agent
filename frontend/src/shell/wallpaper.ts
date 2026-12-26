@@ -109,6 +109,23 @@ export function findWeFile<T extends { name: string; webkitRelativePath?: string
     ?? null;
 }
 
+// 上传中的壁纸占位：先占画廊格子（圈圈 + 进度条 + 阶段文字），上传完成后才变成可点击缩略图。
+export type WallpaperUpload = {
+  key: string;
+  name: string;
+  kind: CustomKind | null;
+  stage: string;
+  /** 0–99 的已上传百分比；null 表示还在读取/处理文件或总大小未知（不确定进度条） */
+  percent: number | null;
+  poster: string;
+};
+
+/** 已上传字节 → 百分比：完成前最多显示 99%，等侧车落盘并返回成功才由缩略图替换占位。 */
+export function wallpaperUploadPercent(loaded: number, total: number): number | null {
+  if (!Number.isFinite(loaded) || !Number.isFinite(total) || total <= 0) return null;
+  return Math.max(0, Math.min(99, Math.floor((loaded / total) * 100)));
+}
+
 // 导入失败时的详细说明：带上出错的文件/文件夹名与具体原因（含侧车错误码），
 // 直接展示在居中报错弹框里，不再在壁纸区底部堆提示文字。
 type ImportErrorLike = { message?: unknown; code?: unknown };

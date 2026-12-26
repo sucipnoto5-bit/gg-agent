@@ -30,13 +30,16 @@ interface ShellProps {
 
 export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob, refresh, connection, children }: ShellProps) {
   const [prefs, setPrefs] = useState(readPreferences);
+  // 异步长任务（壁纸大文件上传等）完成后调用 change，必须基于最新偏好合并，不能拿旧闭包覆盖上传期间改的设置
+  const prefsRef = useRef(prefs);
+  useEffect(() => { prefsRef.current = prefs; });
   const [page, setPage] = useState<Page>(prefs.home);
   const [drawer, setDrawer] = useState<Drawer>(null);
   const [selected, setSelected] = useState<Game | null>(null);
   const [tone, setTone] = useState<string | null>(null);
   const [selectedTone, setSelectedTone] = useState<string | null>(null);
   const [warning, setWarning] = useState("");
-  const [walls, setWalls] = useWallpapers();
+  const [walls, setWalls, uploads, setUploads] = useWallpapers();
   const rawWall = resolveActiveWall(prefs, walls);
   const session = useAgentSession();
   const library = useLibrary(connected, refresh);
@@ -62,7 +65,8 @@ export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob,
     setSelected(game);
   }
   function change(patch: Partial<Preferences>) {
-    const next = { ...prefs, ...patch };
+    const next = { ...prefsRef.current, ...patch };
+    prefsRef.current = next;
     setPrefs(next);
     if (next.privacy) close();
     try { localStorage.setItem(preferenceKey, JSON.stringify(next)); }
@@ -70,7 +74,12 @@ export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob,
   }
   useEffect(() => {
     const sync = (e: StorageEvent) => {
-      if (e.key === preferenceKey) { setPrefs(readPreferences()); close(); }
+      if (e.key === preferenceKey) {
+        const fresh = readPreferences();
+        prefsRef.current = fresh;
+        setPrefs(fresh);
+        close();
+      }
     };
     const key = (e: KeyboardEvent) => {
       if (!privacy && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && !document.querySelector("dialog[open]")) {
@@ -120,6 +129,7 @@ export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob,
           {connected && <AgentWorkspace session={privacy ? { ...session, turns: [] } : session} privacy={privacy}
             visible={page === "Agent"} jobs={jobs} onJob={updateJob} navigate={next => navigate(next, true)} />}
           {page === "设置" && <Appearance prefs={prefs} change={change} walls={walls} setWalls={setWalls}
+            uploads={uploads} setUploads={setUploads}
             removals={uninstall.byWall} onRemoveWallpaper={uninstall.startRemoval}
             onOpenJobForWall={uninstall.openModalForWallpaper} />}
           {!connected && connection}

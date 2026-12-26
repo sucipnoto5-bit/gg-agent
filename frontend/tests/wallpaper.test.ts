@@ -4,9 +4,9 @@ import { createElement } from "react";
 import { describe, expect, it } from "vitest";
 import {
   builtinWallpapers, classifyWallpaperFile, findWeFile, parseWeProject,
-  resolveActiveWall, wallpaperAfterRemoval, wallpaperImportErrorDetail,
+  resolveActiveWall, wallpaperAfterRemoval, wallpaperImportErrorDetail, wallpaperUploadPercent,
 } from "../src/shell/wallpaper";
-import { AmbientBackground, WallpaperImportErrorDialog, wallStyle } from "../src/shell/Appearance";
+import { AmbientBackground, WallpaperImportErrorDialog, WallpaperUploadTile, wallStyle } from "../src/shell/Appearance";
 import { isJobActive, jobHeadline, latestJobByWallpaper, nextPollDelay, progressPercent } from "../src/shell/wallpaperUninstallModel";
 import { normalizeWallZenDelayMs, parseWallZenDelayInput } from "../src/shell/model";
 import { readPreferences } from "../src/shell/model";
@@ -149,6 +149,49 @@ describe("背景系统", () => {
     expect(shellCss).not.toMatch(/\[data-wall=flow\]\s+\.wallpaper\s*\{/);
     const shellTsx = readFileSync(new URL("../src/shell/AppShell.tsx", import.meta.url), "utf8");
     expect(shellTsx).toContain("data-fit={prefs.bgFit}");
+  });
+
+  it("上传占位格：选完立刻占住画廊位置显示圈圈/阶段/进度条，未完成不可点击，上传用 XHR 报真实字节进度", () => {
+    expect(wallpaperUploadPercent(0, 100)).toBe(0);
+    expect(wallpaperUploadPercent(50, 100)).toBe(50);
+    expect(wallpaperUploadPercent(999, 1000)).toBe(99);
+    expect(wallpaperUploadPercent(1000, 1000)).toBe(99);
+    expect(wallpaperUploadPercent(2000, 1000)).toBe(99);
+    expect(wallpaperUploadPercent(0, 0)).toBeNull();
+    expect(wallpaperUploadPercent(Number.NaN, 100)).toBeNull();
+
+    const preparing = renderToStaticMarkup(createElement(WallpaperUploadTile, {
+      upload: { key: "u1", name: "大视频.mp4", kind: "video", stage: "正在读取视频信息…", percent: null, poster: "" },
+    }));
+    expect(preparing).not.toContain("<button");
+    expect(preparing).toContain("wall-thumb-uploading");
+    expect(preparing).toContain("wall-spin");
+    expect(preparing).toContain("is-indeterminate");
+    expect(preparing).toContain("正在读取视频信息…");
+    expect(preparing).toContain('role="progressbar"');
+    expect(preparing).toContain('aria-busy="true"');
+
+    const uploading = renderToStaticMarkup(createElement(WallpaperUploadTile, {
+      upload: { key: "u2", name: "大视频.mp4", kind: "video", stage: "正在上传", percent: 42, poster: "data:image/webp;base64,AA" },
+    }));
+    expect(uploading).toContain("正在上传 42%");
+    expect(uploading).toContain('aria-valuenow="42"');
+    expect(uploading).toContain("width:42%");
+    expect(uploading).toContain('src="data:image/webp;base64,AA"');
+
+    const src = readFileSync(new URL("../src/shell/Appearance.tsx", import.meta.url), "utf8");
+    expect(src).toContain("uploads.map(upload => <WallpaperUploadTile");
+    expect(src).toContain("beginUpload(file.name");
+    expect(src).toContain("setWalls(prev => [...prev, nextWall])");
+    expect(src).toContain("endUpload(key)");
+    const apiSrc = readFileSync(new URL("../src/api.ts", import.meta.url), "utf8");
+    expect(apiSrc).toContain("new XMLHttpRequest()");
+    expect(apiSrc).toContain("xhr.upload.onprogress");
+    const appShell = readFileSync(new URL("../src/shell/AppShell.tsx", import.meta.url), "utf8");
+    expect(appShell).toContain("const [walls, setWalls, uploads, setUploads] = useWallpapers();");
+    const css = readFileSync(new URL("../src/shell/shell.css", import.meta.url), "utf8");
+    expect(css).toContain(".wall-thumb-uploading");
+    expect(css).toContain("@keyframes wall-upload-slide");
   });
 
   it("CSS 契约：卡片不再私画第二份壁纸或只画 84% 高，浓淡与压暗不相乘", () => {

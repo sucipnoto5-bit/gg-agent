@@ -192,6 +192,20 @@ button.frost:hover:not(:disabled) { background: #213352; }
 .wall-thumb.is-uninstalling { border-color: rgb(var(--accent) / .6); cursor: pointer; }
 .wall-thumb.has-error { border-color: #ef4444; }
 .wall-thumb-placeholder { display: grid; place-items: center; aspect-ratio: 16 / 9; border-radius: 8px; background: rgb(var(--panel)); color: rgb(var(--muted)); font-size: 12px; }
+
+/* 导入上传占位格：选完文件/文件夹立刻占住画廊位置，圈圈 + 阶段文字 + 进度条，完成前不可点击 */
+.wall-thumb-uploading { cursor: progress; border: 2px dashed rgb(var(--accent) / .5); background: rgb(var(--accent) / .07); }
+.wall-thumb-upload-media { position: relative; display: grid; place-items: center; aspect-ratio: 16 / 9; border-radius: 8px; overflow: hidden; background: rgb(var(--panel) / .9); }
+.wall-thumb-upload-media img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: .55; filter: saturate(.8); }
+.wall-thumb-upload-spin { position: relative; display: grid; place-items: center; width: 38px; height: 38px; border-radius: 50%; color: rgb(var(--accent)); background: rgb(var(--panel) / .86); box-shadow: 0 0 0 1px rgb(var(--accent) / .25); }
+.wall-thumb-upload-status { display: grid; gap: 4px; }
+.wall-thumb-upload-status b { font-size: 11px; font-weight: 600; color: rgb(var(--accent)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wall-progress-track.is-indeterminate .wall-progress-fill { width: 38%; animation: wall-upload-slide 1.15s ease-in-out infinite; }
+@keyframes wall-upload-slide { from { transform: translateX(-110%); } to { transform: translateX(290%); } }
+[data-motion=reduced] .wall-progress-track.is-indeterminate .wall-progress-fill { animation: none; width: 100%; opacity: .45; }
+@media (prefers-reduced-motion: reduce) {
+  .wall-progress-track.is-indeterminate .wall-progress-fill { animation: none; width: 100%; opacity: .45; }
+}
 .wall-thumb-uninstall { position: absolute; inset: 6px 6px 30px; border-radius: 8px; background: rgb(var(--scrim) / .82); color: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; font-size: 11px; padding: 6px; text-align: center; }
 .wall-spin { animation: wall-spin .9s linear infinite; }
 @keyframes wall-spin { to { transform: rotate(360deg); } }

@@ -110,30 +110,37 @@ export function listWallpapers(): Promise<{ items: WallpaperItem[] }> {
   return request("GET", "/api/wallpapers");
 }
 
-/** 原始二进制流式上传（不把文件转成 JSON/base64，几 GB 视频也能传）。 */
-export async function uploadWallpaperFile(
+/** 原始二进制流式上传（不把文件转成 JSON/base64，几 GB 视频也能传）。
+ *  用 XMLHttpRequest 而不是 fetch：只有 XHR 的 upload.onprogress 能给出真实已上传字节数。 */
+export function uploadWallpaperFile(
   blob: Blob, name: string, kind: string, width = 0, height = 0,
+  onProgress?: (loaded: number, total: number) => void,
 ): Promise<{ item: WallpaperItem }> {
   const params = new URLSearchParams({ name, kind, width: String(width), height: String(height) });
-  try {
-    const resp = await fetch(`${base}/api/wallpapers/upload?${params.toString()}`, {
-      method: "POST",
-      headers: {
-        "Content-Type": blob.type || "application/octet-stream",
-        "X-GG-Token": getToken(),
-      },
-      body: blob,
-    });
-    const data = (await resp.json().catch(() => null)) as
-      | { item?: WallpaperItem; error?: ApiErrorBody } | null;
-    if (!resp.ok || !data?.item) {
-      throw new SidecarError(resp.status, data?.error ?? { code: "http_error", message: `HTTP ${resp.status}` });
-    }
-    return { item: data.item };
-  } catch (e) {
-    if (e instanceof SidecarError) throw e;
-    throw new SidecarUnreachable(e instanceof Error ? e.message : String(e));
-  }
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${base}/api/wallpapers/upload?${params.toString()}`);
+    xhr.setRequestHeader("Content-Type", blob.type || "application/octet-stream");
+    const token = getToken();
+    if (token) xhr.setRequestHeader("X-GG-Token", token);
+    xhr.upload.onprogress = event => {
+      if (event.lengthComputable) onProgress?.(event.loaded, event.total);
+    };
+    xhr.onload = () => {
+      type UploadResp = { item?: WallpaperItem; error?: ApiErrorBody };
+      let data: UploadResp | null = null;
+      try { data = JSON.parse(xhr.responseText) as UploadResp | null; } catch { /* 非 JSON 响应按 HTTP 错误处理 */ }
+      if (xhr.status >= 200 && xhr.status < 300 && data?.item) {
+        resolve({ item: data.item });
+        return;
+      }
+      reject(new SidecarError(xhr.status || 500, data?.error ?? { code: "http_error", message: `HTTP ${xhr.status}` }));
+    };
+    xhr.onerror = () => reject(new SidecarUnreachable("上传请求失败"));
+    xhr.onabort = () => reject(new Error("上传已取消"));
+    try { xhr.send(blob); }
+    catch (e) { reject(new SidecarUnreachable(e instanceof Error ? e.message : String(e))); }
+  });
 }
 
 export function saveWallpaperPoster(id: string, poster: string): Promise<{ item: WallpaperItem }> {
