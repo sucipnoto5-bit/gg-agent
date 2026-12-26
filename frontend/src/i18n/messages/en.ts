@@ -2,6 +2,7 @@ import type { Messages } from "../catalogs";
 
 /** 英文。键是界面上的中文原文；{name} 是占位符，译文里原样保留。 */
 export const en: Messages = {
+  "ACP 内核": "ACP kernel",
   "\n…（中间 {count} 字略）…\n": "\n… ({count} characters omitted in between)…\n",
   "  已执行工具：{tools}": "  Tools used: {tools}",
   " · {bits} 位": " · {bits}-bit",
@@ -208,6 +209,9 @@ export const en: Messages = {
   "当前工作区": "Current workspace",
   "当前工作区：": "Current workspace:",
   "当前连接：{title}（ACP 内核）": "Connected to: {title} (ACP kernel)",
+  "连接 {kernel} 失败：{reason}。{next}": "Could not connect to {kernel}: {reason}. {next}",
+  "这个内核还没登录：登录一次再回来重试；装法与登录方式见内核下拉里的说明。": "This kernel is not signed in yet. Sign in once and retry; see the kernel dropdown for install and sign-in steps.",
+  "确认内核还在本机、本地服务在运行，然后从内核下拉重试或点「新对话」。": "Make sure the kernel is still installed and the local service is running, then retry from the kernel dropdown or start a new chat.",
   "当前内核：{title}，工具经 MCP 调用，破坏性操作需你确认": "Current kernel: {title}. Tools are called through MCP; destructive operations need your confirmation",
   "当前使用本地指令，还不能自由对话。可以让我找压缩包、查看游戏库、做启动前体检或查询任务。": "Local commands only for now; free chat is not available yet. I can find archives, view the Library, run a pre-launch check, or query tasks.",
   "当前通道不支持直接下载": "This channel does not support direct downloads",
@@ -1097,4 +1101,19 @@ export const en: Messages = {
   "Telegram 渠道尚未完全稳定，登录与频道下载可能出现失败，失败不影响其他网盘使用。": "The Telegram channel is not fully stable yet; login and channel downloads may fail, and failures do not affect other cloud drives.",
   "剪贴板 / OCR 原文来源": "Clipboard / OCR text sources",
   "内置 MCP / ACP": "Built-in MCP / ACP",
+  "Agent 想请你确认": "Agent wants your confirmation",
+  "Agent 想下载，请确认": "Agent wants to download — please confirm",
+  "Agent 想解压，请确认": "Agent wants to extract — please confirm",
+  "Agent 想入库，请确认": "Agent wants to import into the Library — please confirm",
+  "Agent 想执行操作，请确认": "Agent wants to run an operation — please confirm",
+  "确认并下载": "Confirm and download",
+  "确认并解压": "Confirm and extract",
+  "确认并入库": "Confirm and import",
+  "确认执行": "Confirm",
+  "复制": "Copy",
+  "有效期：{time}": "Valid until {time}",
+  "已过期": "Expired",
+  "已确认，等待发给 Agent": "Confirmed — waiting to be sent to the Agent",
+  "把确认码发给 Agent，它会带着码完成执行；确认码一次性": "Send the confirmation code to the Agent; it finishes the operation with it. The code works once.",
+  "已取消该计划": "Plan canceled",
 };

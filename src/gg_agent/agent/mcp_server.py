@@ -33,8 +33,9 @@ def _annotations(ro: bool, destr: bool, idem: bool, world: bool) -> dict:
 
 
 # 每个工具：什么时候用、参数怎么填、副作用与返回（中英各一句）+ 标注。
-# 与 ToolRegistry 的 destructive 标记一致：download/extract/deploy 两段式
-# （#179），只有 *_execute / cleanup_execute 是破坏性。
+# 与 ToolRegistry 的 destructive 标记一致：execute 类（download/extract/
+# deploy_execute、cleanup_execute）是破坏性，必须带界面签发的一次性确认码；
+# plan 类只读零落盘（#179 两段式）。
 _TOOL_SPECS: dict[str, dict] = {
     "search_resources": {
         "description": (
@@ -55,106 +56,67 @@ _TOOL_SPECS: dict[str, dict] = {
     },
     "download_plan": {
         "description": (
-            "两段式第一步：为一次下载生成计划卡（目标路径、动作、影响面），只列不做。"
-            "Two-phase step 1: build a plan card for one download (lists, does nothing)."
+            "出下载计划卡：识别分享文案/直链的来源类型与落盘位置，不产生任何文件。"
+            "用户在 GG-Agent 界面确认后拿到一次性确认码，再调 download_execute。"
+            "Plan a download (source type + target path, zero writes). "
+            "After user confirmation in the GG-Agent UI, call download_execute"
+            " with the one-time code."
         ),
-        "annotations": _annotations(ro=True, destr=False, idem=False, world=True),
+        "annotations": _annotations(ro=True, destr=False, idem=True, world=True),
         "schema": {
             "type": "object",
             "properties": {
                 "text": {
                     "type": "string",
                     "description": (
-                        "整段分享文案或单个 http(s) 直链 / Full share text or one direct URL"
+                        "整段分享文案或单个 http(s)/magnet 链接"
+                        " / Full share text or one direct/magnet URL"
                     ),
                 },
             },
             "required": ["text"],
         },
     },
-    "download_execute": {
-        "description": (
-            "两段式第二步：执行已确认的下载计划。confirmation_token 只能来自本地确认，"
-            "外部 Agent 拿不到就先让用户在本地确认。"
-            "Execute a confirmed download plan; the token only comes from the local GUI/CLI."
-        ),
-        "annotations": _annotations(ro=False, destr=True, idem=False, world=True),
-        "schema": {
-            "type": "object",
-            "properties": {
-                "plan": {
-                    "type": "object",
-                    "description": (
-                        "download_plan 返回的计划卡，原样传入（篡改会被哈希校验拒绝）"
-                        " / Plan card from download_plan"
-                    ),
-                },
-                "confirmation_token": {
-                    "type": "string",
-                    "description": (
-                        "本地签发的一次性确认 token / One-time token from the local GUI/CLI"
-                    ),
-                },
-            },
-            "required": ["plan", "confirmation_token"],
-        },
-    },
     "extract_plan": {
         "description": (
-            "两段式第一步：为解压一个压缩包生成计划卡（目标路径、影响面），只列不做。"
-            "Two-phase step 1: build a plan card for extracting one archive (lists, does nothing)."
+            "出解压计划卡：检查压缩包、条目数、是否需要密码与目标目录，不解压任何文件"
+            "（密码只留服务端，卡面不回显）。确认后调 extract_execute。"
+            "Plan an extraction (inspection only, no writes; the password stays server-side"
+            " and is never echoed). After user confirmation call extract_execute."
         ),
-        "annotations": _annotations(ro=True, destr=False, idem=False, world=False),
+        "annotations": _annotations(ro=True, destr=False, idem=True, world=False),
         "schema": {
             "type": "object",
             "properties": {
                 "archive": {
                     "type": "string",
-                    "description": "压缩包路径，相对工作区根或绝对路径 / Archive path",
+                    "description": "压缩包路径（相对工作区根或绝对路径） / Archive path",
+                },
+                "password": {
+                    "type": "string",
+                    "description": (
+                        "解压密码（可选）；只存服务端供执行用，不会出现在计划卡里"
+                        " / Optional password; kept server-side, never shown on the card"
+                    ),
                 },
             },
             "required": ["archive"],
         },
     },
-    "extract_execute": {
-        "description": (
-            "两段式第二步：执行已确认的解压计划（不删源包）。confirmation_token "
-            "只能来自本地确认。Execute a confirmed extraction; token only from local GUI/CLI."
-        ),
-        "annotations": _annotations(ro=False, destr=True, idem=False, world=False),
-        "schema": {
-            "type": "object",
-            "properties": {
-                "plan": {
-                    "type": "object",
-                    "description": (
-                        "extract_plan 返回的计划卡，原样传入（篡改会被哈希校验拒绝）"
-                        " / Plan card from extract_plan"
-                    ),
-                },
-                "confirmation_token": {
-                    "type": "string",
-                    "description": (
-                        "本地签发的一次性确认 token / One-time token from the local GUI/CLI"
-                    ),
-                },
-            },
-            "required": ["plan", "confirmation_token"],
-        },
-    },
     "deploy_plan": {
         "description": (
-            "两段式第一步：为把解压产物入库为 games/<game_name>/ 生成计划卡"
-            "（路径穿越与重名冲突在计划阶段就会报），只列不做。Two-phase step 1: build a "
-            "plan card for deploying an extracted directory (lists, does nothing)."
+            "出入库计划卡：游戏名、来源目录、入库位置与体积条目数；重名会被拒绝，"
+            "不覆盖已有游戏。确认后调 deploy_execute。"
+            "Plan a deploy (name, source, target, size; same-name targets are refused,"
+            " nothing is overwritten). After user confirmation call deploy_execute."
         ),
-        "annotations": _annotations(ro=True, destr=False, idem=False, world=False),
+        "annotations": _annotations(ro=True, destr=False, idem=True, world=False),
         "schema": {
             "type": "object",
             "properties": {
                 "extracted": {
                     "type": "string",
-                    "description": "extract 返回的解压目录 / Directory returned by extract",
+                    "description": "extract 产物目录 / Directory returned by extract",
                 },
                 "game_name": {
                     "type": "string",
@@ -164,31 +126,84 @@ _TOOL_SPECS: dict[str, dict] = {
             "required": ["extracted", "game_name"],
         },
     },
-    "deploy_execute": {
+    "download_execute": {
         "description": (
-            "两段式第二步：执行已确认的入库计划（复制到 games/<game_name>/，重名被拒绝）。"
-            "confirmation_token 只能来自本地确认。Execute a confirmed deploy; token only "
-            "from the local GUI/CLI."
+            "执行已确认的下载计划：confirmation_code 必须来自用户在 GG-Agent 界面"
+            "确认 download_plan 后签发的码（一次性，绑定该计划）。没有码或码不对"
+            "都不会产生任何文件。"
+            "Run a confirmed download plan; the one-time code comes only from the"
+            " GG-Agent UI. Without a valid code nothing is written."
+        ),
+        "annotations": _annotations(ro=False, destr=True, idem=False, world=True),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "plan_id": {
+                    "type": "string",
+                    "description": "download_plan 返回的计划 ID / Plan id from download_plan",
+                },
+                "confirmation_code": {
+                    "type": "string",
+                    "description": (
+                        "用户在界面确认后拿到的一次性确认码（原样传入）"
+                        " / One-time code issued after the user confirmed in the UI"
+                    ),
+                },
+            },
+            "required": ["plan_id", "confirmation_code"],
+        },
+    },
+    "extract_execute": {
+        "description": (
+            "执行已确认的解压计划：解压到 extracted/<名称>/（保留源包）。"
+            "confirmation_code 必须来自用户在界面确认 extract_plan 后签发的码。"
+            "Run a confirmed extraction into extracted/<name>/ (source kept); the"
+            " one-time code comes only from the GG-Agent UI."
         ),
         "annotations": _annotations(ro=False, destr=True, idem=False, world=False),
         "schema": {
             "type": "object",
             "properties": {
-                "plan": {
-                    "type": "object",
-                    "description": (
-                        "deploy_plan 返回的计划卡，原样传入（篡改会被哈希校验拒绝）"
-                        " / Plan card from deploy_plan"
-                    ),
+                "plan_id": {
+                    "type": "string",
+                    "description": "extract_plan 返回的计划 ID / Plan id from extract_plan",
                 },
-                "confirmation_token": {
+                "confirmation_code": {
                     "type": "string",
                     "description": (
-                        "本地签发的一次性确认 token / One-time token from the local GUI/CLI"
+                        "用户在界面确认后拿到的一次性确认码（原样传入）"
+                        " / One-time code issued after the user confirmed in the UI"
                     ),
                 },
             },
-            "required": ["plan", "confirmation_token"],
+            "required": ["plan_id", "confirmation_code"],
+        },
+    },
+    "deploy_execute": {
+        "description": (
+            "执行已确认的入库计划：复制进 games/<game_name>/ 并登记游戏库"
+            "（重名直接拒绝，不覆盖）。confirmation_code 必须来自用户在界面确认"
+            " deploy_plan 后签发的码。"
+            "Run a confirmed deploy into games/<game_name> (same-name refused);"
+            " the one-time code comes only from the GG-Agent UI."
+        ),
+        "annotations": _annotations(ro=False, destr=True, idem=False, world=False),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "plan_id": {
+                    "type": "string",
+                    "description": "deploy_plan 返回的计划 ID / Plan id from deploy_plan",
+                },
+                "confirmation_code": {
+                    "type": "string",
+                    "description": (
+                        "用户在界面确认后拿到的一次性确认码（原样传入）"
+                        " / One-time code issued after the user confirmed in the UI"
+                    ),
+                },
+            },
+            "required": ["plan_id", "confirmation_code"],
         },
     },
     "cleanup_plan": {
@@ -444,11 +459,10 @@ _TOOL_SPECS: dict[str, dict] = {
 def _humanize_tool_error(e: Exception) -> str:
     """工具报错转人话并给下一步，不外露 Python 类名（#167 第 5 条）。"""
     if isinstance(e, ConfirmationRequired):
-        return (
-            f"需要用户确认：{e}。先调对应的 *_plan 工具（如 cleanup_plan、"
-            "extract_plan）出计划，再由用户在本地（存储与清理页等确认入口）"
-            "确认后拿一次性 token，才可重试。"
+        hint = getattr(e, "hint", None) or (
+            "先调 cleanup_plan 出计划，再由用户在存储与清理页确认后拿确认 token，才可重试。"
         )
+        return f"需要用户确认：{e}。{hint}"
     if isinstance(e, FileNotFoundError):
         return f"文件或目录不存在：{e}。先用 library_games 确认路径，再重试。"
     if isinstance(e, PermissionError):

@@ -17,6 +17,7 @@ import {
 } from "./model";
 import { Tasks } from "./Panels";
 import { McpPanel } from "./McpPanel";
+import { AgentPlanCards } from "./AgentPlanCards";
 import { KernelInstallModal } from "./KernelInstallModal";
 import {
   inspectPackage, intentOf, isPackage, matchNames, planSteps, prelaunchOnce, submitPlan, titleOf, workflowError,
@@ -488,6 +489,7 @@ export function AgentWorkspace({ session, jobs, onJob, navigate, visible, privac
           <Reply answer={turn.answer} session={session} current={i === turns.length - 1 && !busy} jobs={jobs} onJob={onJob} navigate={navigate} />
         </article>)}
       </div>}
+      <AgentPlanCards visible={visible} />
       <div className="agent-entry">
         {session.kernels && !session.kernels.available && <div className="agent-kernel-help" role="note" aria-label={t("接入 Agent 内核")}>
           <p><strong>{t("还没接入 AI 模型")}</strong>{t("：现在只能用这些固定指令——找压缩包、查看游戏库、做启动前体检、查询任务。装任意一个内核后就能自由对话：在下面的内核下拉里选一个，标「未安装」的会弹出安装引导（能自动安装的直接装，要登录的按提示操作）；也可以照下面的命令自己装：")}</p>

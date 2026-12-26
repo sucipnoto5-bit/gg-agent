@@ -875,6 +875,22 @@ export type AgentStreamData = {
   ts?: number;
 };
 
+/** MCP 计划确认卡（issue #179）：Agent 破坏性动作先出卡请人核对，凭一次性确认码执行。 */
+export type McpPlanCard = {
+  plan_id: string;
+  kind: "download" | "extract" | "deploy" | string;
+  summary: string;
+  fields: { label: string; value: string }[];
+  warnings: string[];
+  needs_password?: boolean;
+  created: number;
+  expires: number;
+  confirmed: boolean;
+};
+export type AgentMcpPlans = { plans: McpPlanCard[] };
+export type McpPlanConfirm = { plan_id: string; confirmation_code: string };
+export type McpPlanCancel = { plan_id: string; cancelled: boolean };
+
 /** GET /events 的 data 帧；注释与心跳不属于事件。 */
 export type SidecarEvent = { ts: number } & (
   | { kind: "agent"; data: AgentStreamData }
@@ -1199,6 +1215,10 @@ export interface ApiEndpoints {
   >;
   agentCancel: Endpoint<{ id: string }, { session: AgentSession }>;
   agentClose: Endpoint<{ id: string }, { session: AgentSession }>;
+  // MCP 计划卡（issue #179）：前端只负责展示与发放确认码，执行由 Agent 带码完成。
+  agentMcpPlans: Endpoint<void, AgentMcpPlans>;
+  agentMcpPlanConfirm: Endpoint<{ plan_id: string }, McpPlanConfirm>;
+  agentMcpPlanCancel: Endpoint<{ plan_id: string }, McpPlanCancel>;
 }
 
 export type ApiRequest<K extends keyof ApiEndpoints> = ApiEndpoints[K]["request"];

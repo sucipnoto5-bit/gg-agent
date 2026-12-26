@@ -162,3 +162,23 @@ Web UI 里用 GGA 的下载/解压/入库工具。注意：GGA 侧车不必启�
 - issue #114（Agent 内核与界面建议）、#117（许可证核对）、#141（内核状态显示）
 - DSH 公开文档：`docs/subsystems/mcp.md`、`packages/acp/acp/README.md`、
   `docs/cli-help.md`（`dsh --profile acp`）
+
+## MCP 计划卡两段式（issue #179）
+
+内置 MCP 的 `download`/`extract`/`deploy` 三个直写工具已替换为两段式六个工具：
+`download_plan` / `extract_plan` / `deploy_plan`（只读零落盘，返回计划卡：
+来源与落盘位置、体积/条目数、覆盖与缺分卷警告、`plan_id`；密码只留服务端、
+卡面不回显）+ `download_execute` / `extract_execute` / `deploy_execute`
+（破坏性标注，`plan_id + confirmation_code` 才能执行）。
+
+确认码只在用户于 Agent 页「Agent 想请你确认」卡片上点确认后由侧车签发
+（一次性、绑定计划、30 分钟过期）；Agent 跳过 plan、伪造/重放/过期码、
+取消过的计划，execute 一律拒绝且零落盘（自动化测试覆盖）。计划状态存
+工作区 `.gg-agent/plans/`，HTTP 侧车与 MCP stdio 进程共享；`cleanup`
+的确认码同样落盘（`.gg-agent/cleanup-codes/`），修复界面签发、MCP 进程
+执行时内存对不上的跨进程缺口。
+
+已知边界（如实）：`localize_apply` / `unity_localize_apply` 尚未接入同一
+确认门（#179 验收口径已含，另行切片）；Unity bundle 原地改写仍无自动备份
+回滚，确认前界面有提示；外部 Agent 转述计划卡的呈现、Windows 长路径口径
+待真机验证。

@@ -64,7 +64,7 @@ from gg_agent import __version__
 from gg_agent.agent.acp import AcpError, AgentSessionManager
 from gg_agent.agent.kernel_setup import KernelSetup
 from gg_agent.agent.tools import ConfirmationRequired, ToolRegistry, Workspace
-from gg_agent.core import db, safety
+from gg_agent.core import agent_plans, db, safety
 from gg_agent.core.cancel import JobCancelled, check_cancel
 from gg_agent.core.crypto import CryptoUnavailable, default_crypto
 from gg_agent.core.safety import SafetyError, recycle, remove_empty_tree
@@ -3243,6 +3243,34 @@ class SidecarApp:
         publish_event("cleanup", {"stage": "done", "quarantined": len(quarantined)})
         return {"quarantined": quarantined, "restorable": True}
 
+    # -- Agent 计划卡（#179）：界面确认 / 签发码 / 取消 -------------------
+    # 状态存工作区 .gg-agent/plans/（文件制），MCP stdio 进程与这里共享；
+    # 确认码一次性、绑定计划，Agent 没有界面确认就拿不到。
+
+    def agent_mcp_plans(self) -> dict:
+        return {"plans": agent_plans.list_pending(self.ws.root)}
+
+    def agent_mcp_plan_confirm(self, body: dict) -> dict:
+        plan_id = body.get("plan_id")
+        if not isinstance(plan_id, str) or not plan_id:
+            raise _bad("plan_not_found", "plan_id 缺失，无法确认")
+        try:
+            code = agent_plans.confirm(self.ws.root, plan_id)
+        except agent_plans.PlanAlreadyExecuted as e:
+            raise ApiError(409, "plan_already_executed", str(e)) from e
+        except agent_plans.PlanNotFound as e:
+            raise ApiError(404, "plan_not_found", str(e)) from e
+        publish_event("mcp_plan", {"stage": "confirmed", "plan_id": plan_id})
+        return {"plan_id": plan_id, "confirmation_code": code}
+
+    def agent_mcp_plan_cancel(self, body: dict) -> dict:
+        plan_id = body.get("plan_id")
+        if not isinstance(plan_id, str) or not plan_id:
+            raise _bad("plan_not_found", "plan_id 缺失，无法取消")
+        ok = agent_plans.cancel(self.ws.root, plan_id)
+        publish_event("mcp_plan", {"stage": "cancelled", "plan_id": plan_id})
+        return {"plan_id": plan_id, "cancelled": bool(ok)}
+
     # -- 隔离区：列表 / 恢复 / 过期清理（issue #59）--------------------------
     # 枚举口径同 storage_report：根目录 .quarantine（清理/卸载）+ 各区
     # <zone>/.quarantine（解压残留）。更深层的 .quarantine（嵌套解压在
@@ -4805,6 +4833,15 @@ def make_server(
                 routes = {
                     ("GET", "/api/status"): lambda: (200, app.status()),
                     ("GET", "/api/agent/kernels"): lambda: (200, app.agent_kernels()),
+                    ("GET", "/api/agent/mcp-plans"): lambda: (200, app.agent_mcp_plans()),
+                    ("POST", "/api/agent/mcp-plans/confirm"): lambda: (
+                        200,
+                        app.agent_mcp_plan_confirm(body),
+                    ),
+                    ("POST", "/api/agent/mcp-plans/cancel"): lambda: (
+                        200,
+                        app.agent_mcp_plan_cancel(body),
+                    ),
                     ("POST", "/api/agent/kernels/install"): lambda: (
                         202,
                         app.agent_kernel_install(body),

@@ -720,3 +720,28 @@ export function agentMetaLine(
 ): string {
   return [agentDurationLine(elapsedMs, t), agentUsageLine(usage, t)].filter(Boolean).join(" · ");
 }
+
+// ── MCP 计划确认卡（issue #179）──────────────────────────────────────────
+
+/** 卡片标题按操作类型说人话；未知类型不猜具体动作，给通用文案。 */
+export function planCardTitle(kind: string, t: T = tZh): string {
+  if (kind === "download") return t("Agent 想下载，请确认");
+  if (kind === "extract") return t("Agent 想解压，请确认");
+  if (kind === "deploy") return t("Agent 想入库，请确认");
+  return t("Agent 想执行操作，请确认");
+}
+
+/** 确认按钮文案随操作类型；未知类型只说「确认执行」。 */
+export function planConfirmLabel(kind: string, t: T = tZh): string {
+  if (kind === "download") return t("确认并下载");
+  if (kind === "extract") return t("确认并解压");
+  if (kind === "deploy") return t("确认并入库");
+  return t("确认执行");
+}
+
+/** 有效期：epoch 秒 → 当天 HH:MM；已过期的直接说已过期，不展示旧时刻。 */
+export function planExpiryLine(expires: number, t: T = tZh, now = Date.now()): string {
+  if (expires * 1000 <= now) return t("已过期");
+  const d = new Date(expires * 1000);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
