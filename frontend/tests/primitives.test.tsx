@@ -1,7 +1,7 @@
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import {
-  FourStepWriteTracker, FriendlyEmptyState, GameCoverCard, PrelaunchReportView, SafetyConfirmModal, SecretField,
+  FriendlyEmptyState, GameCoverCard, PrelaunchReportView, SafetyConfirmModal, SecretField,
   Skeleton, TaskStatusBadge, ToolCallLine,
 } from "../src/components";
 import type { CleanupPlan, Game, Job, PrelaunchReport, UninstallPlan } from "../src/types/api";
@@ -92,14 +92,11 @@ describe("工作台原语", () => {
     expect(empty).not.toContain('type="checkbox"');
   });
 
-  it("细节默认折叠且仅转义文本；四步演示不提供执行入口或成功标志", () => {
+  it("细节默认折叠且仅转义文本", () => {
     const tool = render(<ToolCallLine summary="已读取计划" details={["两项", "<b>范围</b>"]} />);
     expect(tool).toContain("<details");
     expect(tool).not.toMatch(/ open|<b>/);
     expect(tool).toContain("&lt;b&gt;");
-    const tracker = render(<FourStepWriteTracker />);
-    expect(tracker).toMatch(/演示.*备份.*写入.*SHA256 校验.*失败回滚/);
-    expect(tracker).not.toMatch(/<button|done|已完成/);
   });
 
   it("空态只提供已绑定的动作，骨架默认不打扰读屏", () => {

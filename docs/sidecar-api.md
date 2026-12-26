@@ -1,7 +1,7 @@
 # 侧车业务 API 与 GUI 接线
 
-Python 侧车（`gg_agent.server`）把后端服务层接成了 localhost HTTP API，React 八页
-（Agent / 游戏库 / 获取游戏 / 解压 / 翻译工坊 / 存档 / 存储与清理 / 设置，
+Python 侧车（`gg_agent.server`）把后端服务层接成了 localhost HTTP API，React 七页
+（Agent / 游戏库 / 获取游戏 / 解压 / 翻译工坊 / 存储与清理 / 设置，
 以 `frontend/src/shell/model.ts` 的 `pages` 为准）直接用它。这份文档写端点、安全形状、开发模式怎么跑，以及哪些东西还没接——
 没接的在 API 和 UI 里都明说，不拿占位冒充功能。
 
