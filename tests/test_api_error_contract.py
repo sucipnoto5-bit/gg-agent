@@ -85,6 +85,7 @@ API_ERROR_CODES = [
     "invalid_path",
     "invalid_paths",
     "invalid_port",
+    "invalid_prompt",
     "invalid_qr",
     "invalid_repair",
     "invalid_request_id",

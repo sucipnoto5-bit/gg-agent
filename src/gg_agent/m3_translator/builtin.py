@@ -97,11 +97,16 @@ def _http_json(url, *, method="GET", payload=None, headers=None, timeout=30, ope
         raise TranslateError("backend_bad_response", "后端响应不是合法 JSON") from e
 
 
-def build_prompt(text, source_lang, target_lang, context, glossary):
-    lines = [
-        f"你是游戏文本翻译机。把下面的{source_lang}文本翻译成{target_lang}，"
-        "只输出译文，不要解释，不要加引号。保留换行与占位符。"
-    ]
+def build_prompt(text, source_lang, target_lang, context, glossary, template=None):
+    # 指令模板来自提示词包（可编辑，#198）；没给就用包内默认。
+    if template is None:
+        from gg_agent import prompt_pack
+
+        template = prompt_pack.load_prompt("translate")["text"]
+    head = template.replace("{source_lang}", str(source_lang)).replace(
+        "{target_lang}", str(target_lang)
+    )
+    lines = [head]
     if glossary:
         lines.append("术语表（必须按此译法）：")
         lines += [f"- {k} → {v}" for k, v in sorted(glossary.items())]
@@ -115,10 +120,11 @@ def build_prompt(text, source_lang, target_lang, context, glossary):
 class OpenAICompatibleBackend:
     """OpenAI 兼容 chat/completions。Ollama 走同一形态（/v1 端点）。"""
 
-    def __init__(self, config: BackendConfig, *, timeout=60, opener=None):
+    def __init__(self, config: BackendConfig, *, timeout=60, opener=None, prompt_template=None):
         self.config = config
         self.timeout = timeout
         self.opener = opener
+        self.prompt_template = prompt_template
 
     def translate(self, text, source_lang, target_lang, context, glossary):
         if not self.config.model:
@@ -140,7 +146,14 @@ class OpenAICompatibleBackend:
                 "messages": [
                     {
                         "role": "user",
-                        "content": build_prompt(text, source_lang, target_lang, context, glossary),
+                        "content": build_prompt(
+                            text,
+                            source_lang,
+                            target_lang,
+                            context,
+                            glossary,
+                            template=self.prompt_template,
+                        ),
                     }
                 ],
                 "temperature": 0.2,
@@ -231,9 +244,9 @@ class GoogleFreeBackend:
             raise TranslateError("backend_bad_response", "谷歌免费端点响应形态不对") from e
 
 
-def make_backend(config: BackendConfig, *, opener=None):
+def make_backend(config: BackendConfig, *, opener=None, prompt_template=None):
     if config.kind in ("openai_compatible", "ollama"):
-        return OpenAICompatibleBackend(config, opener=opener)
+        return OpenAICompatibleBackend(config, opener=opener, prompt_template=prompt_template)
     if config.kind == "microsoft_free":
         return MicrosoftFreeBackend(config, opener=opener)
     if config.kind == "google_free":
@@ -268,12 +281,22 @@ class TranslateResult:
 class TranslatorService:
     """降级链 + 缓存 + 上下文 + 术语表。cache 是 dict-like（get/set）。"""
 
-    def __init__(self, configs, *, cache=None, glossary=None, context_size=5, opener=None):
+    def __init__(
+        self,
+        configs,
+        *,
+        cache=None,
+        glossary=None,
+        context_size=5,
+        opener=None,
+        prompt_template=None,
+    ):
         self.configs = sorted(configs, key=lambda c: c.priority)
         self.cache = cache if cache is not None else {}
         self.glossary = dict(glossary or {})
         self.context = deque(maxlen=max(0, context_size))
         self.opener = opener
+        self.prompt_template = prompt_template
         self._lock = threading.Lock()
 
     def enabled_kinds(self):
@@ -314,9 +337,9 @@ class TranslatorService:
                     self.context.append((text, hit))
                     return TranslateResult(text, hit, cfg.kind, cached=True, attempts=attempts)
             try:
-                out = make_backend(cfg, opener=self.opener).translate(
-                    text, source_lang, target_lang, context, self.glossary
-                )
+                out = make_backend(
+                    cfg, opener=self.opener, prompt_template=self.prompt_template
+                ).translate(text, source_lang, target_lang, context, self.glossary)
             except TranslateError as e:
                 attempts.append(
                     {"backend": cfg.kind, "ok": False, "code": e.code, "detail": str(e)}

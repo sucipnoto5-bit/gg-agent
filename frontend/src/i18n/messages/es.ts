@@ -1097,4 +1097,13 @@ export const es: Messages = {
   "未安装": "No instalado",
   "默认开": "Activado por defecto",
   "默认关": "Desactivado por defecto",
+  "提示词": "Prompts",
+  "改完保存即生效；清空保存回退默认。": "Los cambios se aplican al guardar; guardar vacío restaura el valor por defecto.",
+  "已自定义": "Personalizado",
+  "默认": "Por defecto",
+  "可用占位符": "Marcadores",
+  "保存": "Guardar",
+  "恢复默认": "Restaurar",
+  "已保存": "Guardado",
+  "正在读取提示词…": "Cargando prompts…",
 };

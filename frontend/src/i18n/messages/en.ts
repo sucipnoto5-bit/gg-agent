@@ -1097,4 +1097,13 @@ export const en: Messages = {
   "未安装": "Not installed",
   "默认开": "On by default",
   "默认关": "Off by default",
+  "提示词": "Prompts",
+  "改完保存即生效；清空保存回退默认。": "Changes apply on save; saving empty restores the default.",
+  "已自定义": "Customized",
+  "默认": "Default",
+  "可用占位符": "Placeholders",
+  "保存": "Save",
+  "恢复默认": "Restore default",
+  "已保存": "Saved",
+  "正在读取提示词…": "Loading prompts…",
 };

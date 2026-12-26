@@ -253,7 +253,10 @@ def test_sidecar_agent_endpoints(tmp_path, monkeypatch):
             status, payload = result
             assert status == 200
             assert [item["id"] for item in payload["servers"]] == [
-                "gg-agent", "gg-fetch", "gg-filesystem", "gg-browser",
+                "gg-agent",
+                "gg-fetch",
+                "gg-filesystem",
+                "gg-browser",
             ]
             return payload["servers"][0]["enabled"]
 

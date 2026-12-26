@@ -3799,10 +3799,15 @@ class SidecarApp:
     def engine(self, body: dict) -> dict:
         game = self.zone_path(body.get("game"), ("games", "extracted"), field="game", kind="dir")
         engine = detect_engine(game)
+        from gg_agent import prompt_pack
+
         return {
             "game": self.rel(game),
             "engine": engine,
-            "luna_config_preview": build_luna_config(engine),
+            "luna_config_preview": build_luna_config(
+                engine,
+                prompt_template=prompt_pack.load_prompt("translate_realtime", self.ws.root)["text"],
+            ),
             # Unity 游戏附带 XUnity 安装判定/选包计划（只读，不写游戏目录）；
             # 下载安装与真出中文待 Windows 真机，计划里如实标注。
             "unity_xunity": plan_xunity_install(game) if engine == "unity" else None,
@@ -3887,6 +3892,24 @@ class SidecarApp:
         if self._luna_ws is None:
             return {"running": False, "connected": False, "detail": "原文消费端本来就没在跑"}
         return self._luna_ws.stop()
+
+    def prompts(self) -> dict:
+        from gg_agent import prompt_pack
+
+        return {"prompts": prompt_pack.list_prompts(self.ws.root)}
+
+    def prompt_save(self, body: dict) -> dict:
+        from gg_agent import prompt_pack
+
+        name, text = body.get("name"), body.get("text")
+        if not isinstance(name, str) or not isinstance(text, str):
+            raise _bad("invalid_prompt", "需要 name 与 text 字符串（text 空 = 回退默认）")
+        if len(text) > 20000:
+            raise _bad("invalid_prompt", "提示词太长（上限 20000 字）")
+        try:
+            return {"prompt": prompt_pack.save_prompt(self.ws.root, name, text)}
+        except ValueError as e:
+            raise _bad("invalid_prompt", str(e)) from e
 
     def mcp_servers(self) -> dict:
         from gg_agent.agent.mcp_registry import list_servers
@@ -4048,7 +4071,14 @@ class SidecarApp:
                 r["src_term"]: r["tgt_term"]
                 for r in conn.execute("SELECT * FROM translate_glossary").fetchall()
             }
-        svc = TranslatorService(self._translate_configs(), cache=_Cache(), glossary=glossary)
+        from gg_agent import prompt_pack
+
+        svc = TranslatorService(
+            self._translate_configs(),
+            cache=_Cache(),
+            glossary=glossary,
+            prompt_template=prompt_pack.load_prompt("translate", self.ws.root)["text"],
+        )
         with self._translate_context_lock:
             svc.context.extend(self._translate_context)
         return svc
@@ -5014,6 +5044,8 @@ def make_server(
                     ),
                     ("POST", "/api/vndb/match"): lambda: (200, app.vndb_match(body)),
                     ("GET", "/api/agent/mcp-servers"): lambda: (200, app.mcp_servers()),
+                    ("GET", "/api/prompts"): lambda: (200, app.prompts()),
+                    ("POST", "/api/prompts"): lambda: (200, app.prompt_save(body)),
                     ("POST", "/api/agent/mcp-servers/toggle"): lambda: (
                         200,
                         app.mcp_server_toggle(body),

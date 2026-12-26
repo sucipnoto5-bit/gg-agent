@@ -17,6 +17,7 @@ import {
 } from "./model";
 import { Tasks } from "./Panels";
 import { McpPanel } from "./McpPanel";
+import { PromptPanel } from "./PromptPanel";
 import { KernelInstallModal } from "./KernelInstallModal";
 import {
   inspectPackage, intentOf, isPackage, matchNames, planSteps, prelaunchOnce, submitPlan, titleOf, workflowError,
@@ -540,7 +541,7 @@ export function AgentWorkspace({ session, jobs, onJob, navigate, visible, privac
       </div>
     </div>
     {showTasks && <div className="agent-thread"><h2>{t("后台任务")}</h2><Tasks jobs={jobs} privacy={privacy} onChange={onJob} /></div>}
-    {showMcp && <div className="agent-thread"><McpPanel /></div>}
+    {showMcp && <div className="agent-thread"><McpPanel /><PromptPanel /></div>}
     {installTarget && <KernelInstallModal
       kernel={installTarget}
       onClose={() => setInstallTarget(null)}
