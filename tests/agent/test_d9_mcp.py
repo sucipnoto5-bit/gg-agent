@@ -124,7 +124,7 @@ def test_mcp_tools_list_has_descriptions_and_annotations(tmp_path):
     c = Client(tmp_path / "ws")
     try:
         tools = {t["name"]: t for t in c.call("tools/list")["result"]["tools"]}
-        assert len(tools) == 17
+        assert len(tools) == 19
         # 描述不再是 "GG-Agent <name>" 占位
         for t in tools.values():
             assert not t["description"].startswith("GG-Agent ")

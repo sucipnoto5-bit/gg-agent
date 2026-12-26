@@ -102,6 +102,8 @@ class ToolRegistry:
         self.tools = {
             "search_resources": (self.search, False),
             "action_plan": (self.action_plan, False),
+            "list_skills": (self.list_skills, False),
+            "read_skill": (self.read_skill, False),
             "download": (self.download, True),
             "extract": (self.extract, True),
             "deploy": (self.deploy, True),
@@ -204,6 +206,16 @@ class ToolRegistry:
             raise ConfirmationRequired(
                 "确认 token 无效或已使用：token 只能由用户在本地确认面生成，一次性"
             )
+
+    def list_skills(self) -> dict:
+        from gg_agent.skills import discover_skills
+
+        return {"skills": discover_skills(self.ws.root)}
+
+    def read_skill(self, skill_name: str) -> dict:
+        from gg_agent.skills import read_skill
+
+        return read_skill(skill_name, self.ws.root)
 
     def search(self, title: str, offline_results: list | None = None) -> list[dict]:
         return offline_results if offline_results is not None else search_vndb(title)

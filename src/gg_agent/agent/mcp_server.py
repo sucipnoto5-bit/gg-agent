@@ -78,6 +78,28 @@ _TOOL_SPECS: dict[str, dict] = {
             "required": ["action", "params"],
         },
     },
+    "list_skills": {
+        "description": (
+            "列出随包 Skill（翻译/下载解压入库/电脑控制/故障排查），只读；"
+            "做对应任务前先 read_skill 读全文。List bundled skills (read-only)."
+        ),
+        "annotations": _annotations(ro=True, destr=False, idem=True, world=False),
+        "schema": {"type": "object", "properties": {}},
+    },
+    "read_skill": {
+        "description": ("读某个 Skill 全文（流程与确认门规矩），只读。Read one skill by name."),
+        "annotations": _annotations(ro=True, destr=False, idem=True, world=False),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "skill_name": {
+                    "type": "string",
+                    "description": "Skill 名（见 list_skills）/ Skill name",
+                },
+            },
+            "required": ["skill_name"],
+        },
+    },
     "download": {
         "description": (
             "把分享文案或直链下载到工作区 downloads/（产生新文件，访问外部网络）。"

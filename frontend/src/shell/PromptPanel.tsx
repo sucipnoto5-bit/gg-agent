@@ -14,7 +14,17 @@ export type PromptEntry = {
 
 /** 提示词包（#198）：Agent 系统提示词 + 翻译提示词可编辑，
  * 保存到工作区覆盖文件，清空保存即回退默认。 */
+type SkillEntry = { name: string; description: string };
+
 export function PromptPanel() {
+  const [skills, setSkills] = useState<SkillEntry[]>([]);
+  useEffect(() => {
+    let active = true;
+    request<{ skills: SkillEntry[] }>("GET", "/api/skills")
+      .then(data => { if (active) setSkills(data.skills); })
+      .catch(() => { /* Skill 清单读不到不挡提示词 */ });
+    return () => { active = false; };
+  }, []);
   const t = useT();
   const [prompts, setPrompts] = useState<PromptEntry[] | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -53,6 +63,15 @@ export function PromptPanel() {
   if (!prompts) return <p>{t("正在读取提示词…")}</p>;
   return (
     <div>
+      <h2>Skill</h2>
+      <ul>
+        {skills.map(skill => (
+          <li key={skill.name}>
+            <strong>{skill.name}</strong>
+            <div>{skill.description}</div>
+          </li>
+        ))}
+      </ul>
       <h2>{t("提示词")}</h2>
       <p>{t("改完保存即生效；清空保存回退默认。")}</p>
       {prompts.map(entry => (

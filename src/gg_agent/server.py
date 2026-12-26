@@ -3893,6 +3893,11 @@ class SidecarApp:
             return {"running": False, "connected": False, "detail": "原文消费端本来就没在跑"}
         return self._luna_ws.stop()
 
+    def skills(self) -> dict:
+        from gg_agent.skills import discover_skills
+
+        return {"skills": discover_skills(self.ws.root)}
+
     def prompts(self) -> dict:
         from gg_agent import prompt_pack
 
@@ -5045,6 +5050,7 @@ def make_server(
                     ("POST", "/api/vndb/match"): lambda: (200, app.vndb_match(body)),
                     ("GET", "/api/agent/mcp-servers"): lambda: (200, app.mcp_servers()),
                     ("GET", "/api/prompts"): lambda: (200, app.prompts()),
+                    ("GET", "/api/skills"): lambda: (200, app.skills()),
                     ("POST", "/api/prompts"): lambda: (200, app.prompt_save(body)),
                     ("POST", "/api/agent/mcp-servers/toggle"): lambda: (
                         200,
