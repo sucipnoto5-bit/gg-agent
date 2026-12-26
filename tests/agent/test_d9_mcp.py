@@ -3,8 +3,22 @@
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 from tests.fixtures.make_fixtures import make_all
+
+RENPY_TEMPLATE = """translate template start_1:
+
+    # e "Hello [player]!"
+    # e "Welcome!" nointeract
+    e ""
+    e "" nointeract
+
+translate template strings:
+
+    old "Start"
+    new ""
+"""
 
 
 class Client:
@@ -84,7 +98,7 @@ def test_mcp_tools_list_has_descriptions_and_annotations(tmp_path):
     c = Client(tmp_path / "ws")
     try:
         tools = {t["name"]: t for t in c.call("tools/list")["result"]["tools"]}
-        assert len(tools) == 12
+        assert len(tools) == 16
         # 描述不再是 "GG-Agent <name>" 占位
         for t in tools.values():
             assert not t["description"].startswith("GG-Agent ")
@@ -98,6 +112,72 @@ def test_mcp_tools_list_has_descriptions_and_annotations(tmp_path):
         cx = tools["cleanup_execute"]
         assert cx["annotations"]["destructiveHint"] is True
         assert cx["inputSchema"]["properties"]["confirmation_token"]["description"]
+        lp = tools["localize_preview"]
+        assert lp["annotations"]["readOnlyHint"] is True
+        la = tools["localize_apply"]
+        assert la["annotations"]["destructiveHint"] is False
+        assert la["inputSchema"]["properties"]["translations"]["description"]
+        up = tools["unity_localize_preview"]
+        assert up["annotations"]["readOnlyHint"] is True
+        ua = tools["unity_localize_apply"]
+        assert ua["annotations"]["destructiveHint"] is False
+        assert ua["inputSchema"]["properties"]["translations"]["description"]
+    finally:
+        c.p.terminate()
+
+
+def test_mcp_renpy_localize_tools(tmp_path):
+    """模型自己翻译：preview 取条目 → apply 校验后落盘，不覆盖、不越界。"""
+    ws = tmp_path / "ws"
+    tl = ws / "games" / "demo" / "game" / "tl" / "template"
+    tl.mkdir(parents=True)
+    (tl / "script.rpy").write_text(RENPY_TEMPLATE, encoding="utf-8")
+    c = Client(ws)
+    try:
+        preview = json.loads(
+            c.tool("localize_preview", project="games/demo", template="template")["content"][0][
+                "text"
+            ]
+        )
+        assert [u["text"] for u in preview["units"]] == ["Hello [player]!", "Welcome!", "Start"]
+        assert [u["speaker"] for u in preview["units"]] == ["e", "e", None]
+        translations = {
+            preview["units"][0]["id"]: "你好，[player]！",
+            preview["units"][1]["id"]: "欢迎！",
+            preview["units"][2]["id"]: "开始",
+        }
+        bad = c.tool(
+            "localize_apply",
+            project="games/demo",
+            template="template",
+            target="zh_hans",
+            translations={"x": "y"},
+        )
+        assert bad.get("isError") and "缺少" in bad["content"][0]["text"]
+        applied = json.loads(
+            c.tool(
+                "localize_apply",
+                project="games/demo",
+                template="template",
+                target="zh_hans",
+                translations=translations,
+            )["content"][0]["text"]
+        )
+        assert applied["language"] == "gga_zh_hans" and applied["units"] == 3
+        text = Path(applied["patch"]).read_text(encoding="utf-8")
+        assert '    e "你好，[player]！"' in text
+        assert '    e "欢迎！" nointeract' in text
+        assert '    new "开始"' in text
+        again = c.tool(
+            "localize_apply",
+            project="games/demo",
+            template="template",
+            target="zh_hans",
+            translations=translations,
+        )
+        assert again.get("isError") and "拒绝覆盖" in again["content"][0]["text"]
+        outside = c.tool("localize_preview", project=str(tmp_path), template="template")
+        assert outside.get("isError") and "工作区" in outside["content"][0]["text"]
     finally:
         c.p.terminate()
 

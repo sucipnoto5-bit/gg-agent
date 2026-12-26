@@ -12,6 +12,7 @@ import re
 import secrets
 import time
 import uuid
+from dataclasses import asdict
 from pathlib import Path
 
 from gg_agent.core import db
@@ -107,6 +108,12 @@ class ToolRegistry:
             "save_backup": (self.save_backup, False),
             "locale_tools": (self.locale_tools, False),
             "translate_status": (self.translate_status, False),
+            # Ren'Py 静态翻译：预览只读，安装只新建 tl/gga_<target>/ 不覆盖
+            "localize_preview": (self.localize_preview, False),
+            "localize_apply": (self.localize_apply, False),
+            # Unity Localization 字符串表：预览只读，写回改该语言表的 m_Localized
+            "unity_localize_preview": (self.unity_localize_preview, False),
+            "unity_localize_apply": (self.unity_localize_apply, False),
         }
 
     def list_tools(self) -> list[dict]:
@@ -357,6 +364,75 @@ class ToolRegistry:
             "luna_ws": consumer.status(),
             "detail": "内置翻译层见 #93/#95；此处只报 Luna 原文通道状态",
         }
+
+    def _localize_project(self, project: str) -> Path:
+        """翻译项目必须是工作区内的目录（含 game/ 的 Ren'Py 项目）。"""
+        root = self.ws.root.resolve()
+        raw = Path(project)
+        path = (raw if raw.is_absolute() else root / raw).resolve()
+        if not path.is_relative_to(root):
+            raise ValueError("项目路径必须位于工作区内")
+        if not path.is_dir():
+            raise FileNotFoundError(f"游戏目录不存在：{project}")
+        return path
+
+    def localize_preview(self, project: str, template: str) -> dict:
+        """读 Ren'Py 已生成的空模板，返回待译条目（只读）。"""
+        from gg_agent.m3_translator.renpy_patch import load_template
+
+        plan = load_template(self._localize_project(project), template)
+        return {
+            "project": str(plan.game),
+            "template": template,
+            "units": [asdict(unit) for unit in plan.units],
+        }
+
+    def localize_apply(
+        self, project: str, template: str, target: str, translations: dict[str, str]
+    ) -> dict:
+        """用模型译文安装独立语言补丁：只新建 game/tl/gga_<target>/，不改原脚本、不覆盖。"""
+        from gg_agent.m3_translator.renpy_patch import (
+            LocalizationError,
+            install,
+            load_template,
+            patch_destination,
+        )
+
+        plan = load_template(self._localize_project(project), template)
+        patch_destination(plan, target)
+        if not isinstance(translations, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in translations.items()
+        ):
+            raise ValueError("translations 必须是 id 到译文的字符串对象")
+        ids = {unit.id for unit in plan.units}
+        missing = sorted(ids - translations.keys())
+        extra = sorted(translations.keys() - ids)
+        if missing or extra:
+            raise ValueError(
+                f"译文条目与模板不一致：缺少 {len(missing)} 条（如 {missing[:2]}），"
+                f"多余 {len(extra)} 条（如 {extra[:2]}）"
+            )
+        try:
+            patch = install(plan, target, translations)
+        except LocalizationError as exc:
+            raise ValueError(str(exc)) from exc
+        return {"language": f"gga_{target}", "patch": str(patch), "units": len(plan.units)}
+
+    def unity_localize_preview(
+        self, project: str, locale: str, table: str | None = None, offset: int = 0, limit: int = 80
+    ) -> dict:
+        """读 Unity Localization 字符串表：不给 table 只列表，给了返回一段待译条目（只读）。"""
+        from gg_agent.m3_translator.unity_localization import preview
+
+        return preview(self._localize_project(project), locale, table, offset, limit)
+
+    def unity_localize_apply(
+        self, project: str, locale: str, table: str, translations: dict[str, str]
+    ) -> dict:
+        """按 id 把译文写回 Unity Localization 字符串表的 m_Localized，保存后重载校验。"""
+        from gg_agent.m3_translator.unity_localization import apply
+
+        return apply(self._localize_project(project), locale, table, translations)
 
 
 def run_pipeline(ws: Workspace, source: str, game_name: str) -> dict:
