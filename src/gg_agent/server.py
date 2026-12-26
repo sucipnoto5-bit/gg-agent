@@ -4303,48 +4303,53 @@ def make_server(
             )
 
         def _wallpaper_media(self, wid: str, head_only: bool) -> None:
-            found = app.wallpapers.file_path(wid)
-            if found is None:
-                raise ApiError(404, "not_found", "壁纸文件不存在或已被移除")
-            media_path, item = found
-            size = media_path.stat().st_size
             try:
-                rng = parse_range(self.headers.get("Range"), size)
-            except RangeError:
-                self.send_response(416)
-                self._cors()
-                self.send_header("Content-Range", f"bytes */{size}")
-                self.send_header("Content-Length", "0")
-                self.send_header("Connection", "close")
-                self.end_headers()
-                self.close_connection = True
-                return
-            status = 206 if rng is not None else 200
-            start, end = rng if rng is not None else (0, size - 1)
-            count = end - start + 1
-            self.send_response(status)
-            self._cors()
-            self.send_header("Content-Type", item.get("mime") or "application/octet-stream")
-            self.send_header("Content-Length", str(count))
-            self.send_header("Accept-Ranges", "bytes")
-            self.send_header("Cache-Control", "private, max-age=3600")
-            if rng is not None:
-                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
-            self.send_header("Connection", "close")
-            self.end_headers()
-            self.close_connection = True
-            if head_only:
-                return
-            try:
-                with open(media_path, "rb") as f:
-                    f.seek(start)
-                    remaining = count
-                    while remaining > 0:
-                        buf = f.read(min(1024 * 1024, remaining))
-                        if not buf:
-                            break
-                        self.wfile.write(buf)
-                        remaining -= len(buf)
+                with app.wallpapers.stream_guard(wid):
+                    found = app.wallpapers.file_path(wid)
+                    if found is None:
+                        raise ApiError(404, "not_found", "壁纸文件不存在或已被移除")
+                    media_path, item = found
+                    size = media_path.stat().st_size
+                    try:
+                        rng = parse_range(self.headers.get("Range"), size)
+                    except RangeError:
+                        self.send_response(416)
+                        self._cors()
+                        self.send_header("Content-Range", f"bytes */{size}")
+                        self.send_header("Content-Length", "0")
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        self.close_connection = True
+                        return
+                    status = 206 if rng is not None else 200
+                    start, end = rng if rng is not None else (0, size - 1)
+                    count = end - start + 1
+                    self.send_response(status)
+                    self._cors()
+                    self.send_header("Content-Type", item.get("mime") or "application/octet-stream")
+                    self.send_header("Content-Length", str(count))
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Cache-Control", "private, max-age=3600")
+                    if rng is not None:
+                        self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.close_connection = True
+                    if head_only:
+                        return
+                    with open(media_path, "rb") as f:
+                        f.seek(start)
+                        remaining = count
+                        # 循环内检查卸载标记：一旦开始卸载立即中断发送并关闭文件句柄，
+                        # 避免 Windows 下流式响应持锁导致 rename 进隔离区报 WinError 32
+                        while remaining > 0 and not app.wallpapers.is_deleting(wid):
+                            buf = f.read(min(512 * 1024, remaining))
+                            if not buf:
+                                break
+                            self.wfile.write(buf)
+                            remaining -= len(buf)
+            except WallpaperError as e:
+                raise ApiError(e.status, e.code, e.message) from e
             except (ConnectionError, BrokenPipeError, OSError):
                 pass
 
@@ -4427,6 +4432,14 @@ def make_server(
                 wp_file = re.fullmatch(r"/api/wallpapers/([0-9a-f]{16})/file", path)
                 if path == "/api/wallpapers" and method == "GET":
                     return self._send(200, {"items": app.wallpapers.list()})
+                if path == "/api/wallpapers/jobs" and method == "GET":
+                    return self._send(200, {"jobs": app.wallpapers.list_jobs()})
+                wp_job = re.fullmatch(r"/api/wallpapers/jobs/([0-9a-f]{16})", path)
+                if wp_job and method == "GET":
+                    job = app.wallpapers.get_job(wp_job.group(1))
+                    if job is None:
+                        raise ApiError(404, "not_found", "卸载任务不存在或已过期")
+                    return self._send(200, {"job": job})
                 if wp_file and method in ("GET", "HEAD"):
                     return self._wallpaper_media(wp_file.group(1), head_only=method == "HEAD")
                 if path == "/api/wallpapers/upload" and method == "POST":
@@ -4462,9 +4475,15 @@ def make_server(
                 if path == "/api/wallpapers/delete" and method == "POST":
                     body = self._body()
                     wid = str(body.get("id") or "")
-                    if not app.wallpapers.delete(wid):
-                        raise ApiError(404, "not_found", "壁纸不存在或已被移除")
-                    return self._send(200, {"ok": True, "id": wid})
+                    if (query.get("sync") or [""])[0] == "1":
+                        if not app.wallpapers.delete(wid):
+                            raise ApiError(404, "not_found", "壁纸不存在或已被移除")
+                        return self._send(200, {"ok": True, "id": wid})
+                    try:
+                        job = app.wallpapers.start_delete(wid)
+                    except WallpaperError as e:
+                        raise ApiError(e.status, e.code, e.message) from e
+                    return self._send(202, {"job": job})
 
                 body = self._body() if method in ("POST", "PATCH") else {}
                 job_match = re.fullmatch(r"/api/jobs/([0-9a-f]+)(?:/(cancel|retry))?", path)

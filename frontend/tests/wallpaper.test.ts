@@ -7,6 +7,7 @@ import {
   resolveActiveWall, wallpaperAfterRemoval, wallSizeAdvice,
 } from "../src/shell/wallpaper";
 import { AmbientBackground, wallStyle } from "../src/shell/Appearance";
+import { isJobActive, jobHeadline, latestJobByWallpaper, nextPollDelay, progressPercent } from "../src/shell/wallpaperUninstallModel";
 import { normalizeWallZenDelayMs, parseWallZenDelayInput } from "../src/shell/model";
 import { readPreferences } from "../src/shell/model";
 import { defaults } from "../src/shell/model";
@@ -189,5 +190,45 @@ describe("外部壁纸仓库与删除按钮边界", () => {
     expect(parseWallZenDelayInput("99")).toBe(60000);
     expect(normalizeWallZenDelayMs(50)).toBe(100);
     expect(normalizeWallZenDelayMs(0.1 as unknown as number, 1600)).toBe(100);
+  });
+});
+
+describe("壁纸后台卸载进度与防连点契约", () => {
+  const wid = "a".repeat(16);
+  const baseJob = { id: "j1", wallpaper_id: wid, name: "大视频.mp4", progress: 0, stage: "准备中", error: null, error_code: null, created_at: 1, updated_at: 1 };
+
+  it("进行中的任务才算活跃，百分比被夹在 0–100", () => {
+    expect(isJobActive({ status: "queued" })).toBe(true);
+    expect(isJobActive({ status: "running" })).toBe(true);
+    expect(isJobActive({ status: "done" })).toBe(false);
+    expect(isJobActive({ status: "error" })).toBe(false);
+    expect(isJobActive(undefined)).toBe(false);
+    expect(progressPercent({ progress: 42.6 })).toBe(43);
+    expect(progressPercent({ progress: 140 })).toBe(100);
+    expect(progressPercent({ progress: -3 })).toBe(0);
+  });
+
+  it("同一壁纸优先展示进行中的最新任务，网络抖动轮询退避有上限", () => {
+    const done = { ...baseJob, id: "old", status: "done" as const, progress: 100, updated_at: 5 };
+    const running = { ...baseJob, id: "cur", status: "running" as const, progress: 40, updated_at: 3 };
+    const byWall = latestJobByWallpaper({ old: done, cur: running });
+    expect(byWall[wid].id).toBe("cur");
+    expect(jobHeadline(byWall[wid])).toBe("正在卸载壁纸");
+    expect(jobHeadline({ ...done })).toBe("壁纸已卸载完成");
+    expect(nextPollDelay(0)).toBe(280);
+    expect(nextPollDelay(5)).toBeGreaterThan(nextPollDelay(1));
+    expect(nextPollDelay(100)).toBe(2000);
+  });
+
+  it("UI 契约：缩略图进度条、同步引用锁防连点、可关闭后台继续弹窗与底部进度卡片齐全", () => {
+    const hookSrc = readFileSync(new URL("../src/shell/WallpaperUninstall.tsx", import.meta.url), "utf8");
+    const viewSrc = readFileSync(new URL("../src/shell/Appearance.tsx", import.meta.url), "utf8");
+    expect(hookSrc).toContain("inFlightWalls.current.has(wid)");
+    expect(hookSrc).toContain("转到后台继续（关闭窗口）");
+    expect(hookSrc).toContain('className="wall-uninstall-dock"');
+    expect(viewSrc).toContain('removeAttribute("src")');
+    expect(viewSrc).toContain("wall-thumb-uninstall");
+    expect(viewSrc).toContain("disabled={removingSelected}");
+    expect(viewSrc).not.toContain("deleteWallpaper(");
   });
 });

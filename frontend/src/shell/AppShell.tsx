@@ -11,6 +11,7 @@ import { AgentWorkspace, useAgentSession } from "./AgentWorkspace";
 import { pages, preferenceKey, readPreferences, visiblePages, type Drawer, type Page, type Preferences } from "./model";
 import { resolveActiveWall } from "./wallpaper";
 import { useWallpaperZen } from "./wallZen";
+import { useWallpaperUninstall, WallpaperUninstallLayer } from "./WallpaperUninstall";
 import "./shell.css";
 
 const navigation = [Bot, Library, ArrowDownToLine, Archive, Languages, ShieldCheck, HardDrive, Settings2];
@@ -36,12 +37,15 @@ export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob,
   const [selectedTone, setSelectedTone] = useState<string | null>(null);
   const [warning, setWarning] = useState("");
   const [walls, setWalls] = useWallpapers();
-  const wall = resolveActiveWall(prefs, walls);
+  const rawWall = resolveActiveWall(prefs, walls);
   const session = useAgentSession();
   const library = useLibrary(connected, refresh);
   const content = useRef<HTMLElement>(null);
   const rail = visiblePages(prefs);
   const privacy = prefs.privacy;
+  const uninstall = useWallpaperUninstall({ walls, setWalls, prefs, change });
+  const deletingSet = new Set(uninstall.deletingIds);
+  const wall = rawWall?.id && deletingSet.has(rawWall.id) ? null : rawWall;
   const zen = useWallpaperZen(prefs.wallZen, prefs.wallZenDelay, privacy || prefs.wallpaper === "local" && !wall);
   const active = jobs.filter(job => job.status === "running" || job.status === "queued").length;
   function close() { setDrawer(null); setSelected(null); }
@@ -114,7 +118,9 @@ export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob,
           {page !== "游戏库" && page !== "Agent" && <h1>{page}</h1>}
           {connected && <AgentWorkspace session={privacy ? { ...session, turns: [] } : session} privacy={privacy}
             visible={page === "Agent"} jobs={jobs} onJob={updateJob} navigate={next => navigate(next, true)} />}
-          {page === "设置" && <Appearance prefs={prefs} change={change} walls={walls} setWalls={setWalls} />}
+          {page === "设置" && <Appearance prefs={prefs} change={change} walls={walls} setWalls={setWalls}
+            removals={uninstall.byWall} onRemoveWallpaper={uninstall.startRemoval}
+            onOpenJobForWall={uninstall.openModalForWallpaper} />}
           {!connected && connection}
           {connected && page === "游戏库" && <Collection {...library} privacy={privacy} grid={prefs.grid}
             setGrid={grid => change({ grid })} changePage={navigate} add={() => setDrawer("add")}
@@ -147,6 +153,7 @@ export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob,
             library.reload();
           }} />
       </Panel>}
+      <WallpaperUninstallLayer ctrl={uninstall} />
     </>
   </div>;
 }

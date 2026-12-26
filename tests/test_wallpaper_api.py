@@ -3,6 +3,7 @@
 import io
 import json
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -178,10 +179,13 @@ def test_wallpaper_http_upload_range_meta_and_soft_delete(tmp_path):
         )
         assert code == 422
 
-        # 删除：只从仓库移出并软删除到 .quarantine，磁盘文件仍在隔离区可恢复
+        # 删除（默认后台任务）：返回 202 + job，轮询任务到 done，文件软删除到 .quarantine
         media_file = next((tmp_path / ".wallpapers").glob("*.mp4"))
         code, _, out = _http(port, "POST", "/api/wallpapers/delete", {"id": wid}, token=token)
-        assert code == 200 and out == {"ok": True, "id": wid}
+        assert code == 202 and out["job"]["wallpaper_id"] == wid
+        job_id = out["job"]["id"]
+        final_job = _wait_job(port, job_id, token)
+        assert final_job["status"] == "done" and final_job["progress"] == 100
         assert not media_file.exists()
         quarantined = [
             f for f in (tmp_path / ".quarantine").rglob("*.mp4.*") if not f.name.endswith(".meta")
@@ -189,10 +193,143 @@ def test_wallpaper_http_upload_range_meta_and_soft_delete(tmp_path):
         assert len(quarantined) == 1 and quarantined[0].read_bytes() == blob
         code, _, listing = _http(port, "GET", "/api/wallpapers", token=token)
         assert listing["items"] == []
-        code, _, err = _http(port, "POST", "/api/wallpapers/delete", {"id": wid}, token=token)
+
+        # 重复删除已完成卸载的壁纸：幂等返回已完成任务，不再报占用错也不重复搬文件
+        code, _, again = _http(port, "POST", "/api/wallpapers/delete", {"id": wid}, token=token)
+        assert code == 202 and again["job"]["id"] == job_id and again["job"]["status"] == "done"
+        code, _, jobs_list = _http(port, "GET", "/api/wallpapers/jobs", token=token)
+        assert code == 200 and any(j["id"] == job_id for j in jobs_list["jobs"])
+        code, _, err = _http(port, "GET", "/api/wallpapers/jobs/0000000000000000", token=token)
         assert code == 404 and err["error"]["code"] == "not_found"
     finally:
         server.shutdown()
+
+
+def _wait_job(port: int, job_id: str, token: str, timeout: float = 20.0) -> dict:
+    deadline = time.time() + timeout
+    last = None
+    while time.time() < deadline:
+        code, _, body = _http(port, "GET", f"/api/wallpapers/jobs/{job_id}", token=token)
+        assert code == 200, body
+        last = body["job"]
+        if last["status"] in ("done", "error"):
+            return last
+        time.sleep(0.05)
+    raise AssertionError(f"壁纸卸载任务超时未完成: {last}")
+
+
+def test_concurrent_repeated_delete_is_idempotent(tmp_path, monkeypatch):
+    import gg_agent.wallpaper_store as wp_mod
+
+    monkeypatch.setattr(wp_mod, "_retry_sleep", lambda _s: None)
+    store = WallpaperStore(tmp_path / ".wallpapers", tmp_path / ".quarantine")
+    item = store.save_stream(io.BytesIO(b"abc" * 1000), 3000, name="concurrent.mp4", kind="video")
+    wid = item["id"]
+    results: list[dict] = []
+    result_lock = threading.Lock()
+
+    def kick():
+        job = store.start_delete(wid)
+        with result_lock:
+            results.append(job)
+
+    threads = [threading.Thread(target=kick) for _ in range(12)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+
+    # 12 次并发点击拿到的是同一个任务 id
+    assert len({j["id"] for j in results}) == 1
+    job_id = results[0]["id"]
+    deadline = time.time() + 15
+    job = store.get_job(job_id)
+    while job and job["status"] not in ("done", "error") and time.time() < deadline:
+        time.sleep(0.05)
+        job = store.get_job(job_id)
+    assert job["status"] == "done" and job["progress"] == 100
+    assert store.list() == [] and not store.is_deleting(wid)
+    quarantined = [
+        f for f in (tmp_path / ".quarantine").rglob("*.mp4.*") if not f.name.endswith(".meta")
+    ]
+    assert len(quarantined) == 1
+
+
+def test_winerror_32_retries_then_succeeds_and_keeps_index_on_persistent_lock(
+    tmp_path, monkeypatch
+):
+    import gg_agent.wallpaper_store as wp_mod
+
+    monkeypatch.setattr(wp_mod, "_retry_sleep", lambda _s: None)
+    store = WallpaperStore(tmp_path / ".wallpapers", tmp_path / ".quarantine")
+    item = store.save_stream(io.BytesIO(b"video-bytes"), 11, name="locked.mp4", kind="video")
+    wid = item["id"]
+    real_recycle = wp_mod.recycle
+
+    # 前两次抛 WinError 32（模拟句柄尚未释放），第三次成功
+    calls = {"n": 0}
+
+    def flaky_recycle(path, qdir, **kwargs):
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            raise PermissionError(13, "另一个程序正在使用此文件，进程无法访问。", str(path), 32)
+        return real_recycle(path, qdir, **kwargs)
+
+    monkeypatch.setattr(wp_mod, "recycle", flaky_recycle)
+    job = store.start_delete(wid)
+    deadline = time.time() + 10
+    cur = store.get_job(job["id"])
+    while cur["status"] not in ("done", "error") and time.time() < deadline:
+        time.sleep(0.05)
+        cur = store.get_job(job["id"])
+    assert cur["status"] == "done" and calls["n"] == 3
+
+    # 持续占用（模拟外部播放器一直开着）：重试耗尽后报 file_in_use，仓库索引不丢，之后可重试
+    item2 = store.save_stream(io.BytesIO(b"second"), 6, name="locked2.mp4", kind="video")
+    wid2 = item2["id"]
+
+    def always_locked(path, qdir, **kwargs):
+        raise PermissionError(13, "denied", str(path), 32)
+
+    monkeypatch.setattr(wp_mod, "recycle", always_locked)
+    job2 = store.start_delete(wid2)
+    deadline = time.time() + 10
+    cur2 = store.get_job(job2["id"])
+    while cur2["status"] not in ("done", "error") and time.time() < deadline:
+        time.sleep(0.05)
+        cur2 = store.get_job(job2["id"])
+    assert cur2["status"] == "error" and cur2["error_code"] == "file_in_use"
+    assert [w["id"] for w in store.list()] == [wid2]  # 失败不能误删仓库记录
+    assert store.file_path(wid2) is not None and not store.is_deleting(wid2)
+
+    # 释放占用后重试（start_delete 对 error 任务会创建新任务）→ 成功
+    monkeypatch.setattr(wp_mod, "recycle", real_recycle)
+    job3 = store.start_delete(wid2)
+    assert job3["id"] != job2["id"]
+    deadline = time.time() + 10
+    cur3 = store.get_job(job3["id"])
+    while cur3["status"] not in ("done", "error") and time.time() < deadline:
+        time.sleep(0.05)
+        cur3 = store.get_job(job3["id"])
+    assert cur3["status"] == "done" and store.list() == []
+
+
+def test_stream_guard_rejects_new_stream_and_signals_active_exit(tmp_path):
+    store = WallpaperStore(tmp_path / ".wallpapers", tmp_path / ".quarantine")
+    item = store.save_stream(io.BytesIO(b"stream"), 6, name="s.mp4", kind="video")
+    wid = item["id"]
+    job = store.start_delete(wid)
+    assert job["wallpaper_id"] == wid
+    # 卸载开始后新的 stream_guard 立即拒绝，避免边删边播再次占住句柄
+    with pytest.raises(WallpaperError) as ei, store.stream_guard(wid):
+        pass
+    assert ei.value.code == "wallpaper_deleting"
+    deadline = time.time() + 10
+    cur = store.get_job(job["id"])
+    while cur["status"] not in ("done", "error") and time.time() < deadline:
+        time.sleep(0.05)
+        cur = store.get_job(job["id"])
+    assert cur["status"] == "done"
 
 
 def test_builtin_wallpapers_are_not_in_repository(tmp_path):

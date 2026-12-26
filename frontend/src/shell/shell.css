@@ -186,3 +186,32 @@ button.frost:hover:not(:disabled) { background: #213352; }
 .wall-zen-input input { width: 96px; padding: 6px 8px; border-radius: 8px; border: var(--hairline); background: rgb(var(--panel)); color: inherit; }
 .wall-thumb img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 8px; display: block; }
 .wall-thumb span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.wall-thumb { position: relative; }
+.wall-thumb.is-uninstalling { border-color: rgb(var(--accent) / .6); cursor: pointer; }
+.wall-thumb.has-error { border-color: #ef4444; }
+.wall-thumb-placeholder { display: grid; place-items: center; aspect-ratio: 16 / 9; border-radius: 8px; background: rgb(var(--panel)); color: rgb(var(--muted)); font-size: 12px; }
+.wall-thumb-uninstall { position: absolute; inset: 6px 6px 30px; border-radius: 8px; background: rgb(var(--scrim) / .82); color: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; font-size: 11px; padding: 6px; text-align: center; }
+.wall-spin { animation: wall-spin .9s linear infinite; }
+@keyframes wall-spin { to { transform: rotate(360deg); } }
+.wall-progress-track { display: block; width: 100%; height: 8px; border-radius: 999px; background: rgb(var(--ink) / .14); overflow: hidden; }
+.wall-progress-track.mini { height: 5px; background: #ffffff30; }
+.wall-progress-fill { display: block; height: 100%; border-radius: inherit; background: rgb(var(--accent)); transition: width .25s ease; }
+.wall-progress-track.is-done .wall-progress-fill { background: #22c55e; }
+.wall-progress-track.is-error .wall-progress-fill { background: #ef4444; }
+.wall-ok-icon { color: #22c55e; }
+.wall-err-icon { color: #ef4444; }
+.wall-job-modal { display: grid; gap: 12px; min-width: min(380px, 86vw); padding: 6px 0 2px; }
+.wall-job-top { display: flex; align-items: center; gap: 10px; }
+.wall-job-top strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.wall-job-top b { font-variant-numeric: tabular-nums; font-size: 15px; }
+.wall-job-stage { margin: 0; font-size: 12.5px; color: rgb(var(--muted)); line-height: 1.55; }
+.wall-job-modal.is-error .wall-job-stage { color: #ef4444; }
+.wall-job-actions, .wall-dock-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.wall-job-actions button, .wall-dock-actions button { padding: 6px 14px; border-radius: 8px; font-size: 13px; cursor: pointer; }
+.wall-job-actions .primary, .wall-dock-actions button:first-child { background: rgb(var(--accent)); color: #0b1628; font-weight: 600; border: 1px solid transparent; }
+.wall-uninstall-dock { position: fixed; right: 18px; bottom: 42px; width: min(350px, calc(100vw - 32px)); z-index: 45; display: grid; gap: 10px; padding: 14px 16px; border-radius: 16px; background: var(--glass-bg); border: var(--hairline); box-shadow: var(--shadow-panel); backdrop-filter: blur(var(--glass-blur-overlay)); }
+.wall-dock-item { display: grid; gap: 7px; }
+.wall-dock-item.is-error .wall-job-stage { color: #ef4444; }
+.wall-dock-actions button { padding: 4px 10px; font-size: 12px; }
+[data-motion=reduced] .wall-spin { animation-duration: 2.4s; }

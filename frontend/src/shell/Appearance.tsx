@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { ArrowDown, ArrowUp, FolderOpen, ImagePlus, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, FolderOpen, ImagePlus, LoaderCircle, Trash2 } from "lucide-react";
 import {
-  deleteWallpaper, listWallpapers, saveWallpaperPoster, uploadWallpaperFile,
+  listWallpapers, saveWallpaperPoster, uploadWallpaperFile,
   wallpaperMediaUrl, type WallpaperItem,
 } from "../api";
+import { isJobActive, progressPercent, type WallpaperDeleteJob } from "./wallpaperUninstallModel";
 import {
   fixedPages, normalizeWallZenDelayMs, pages, parseWallZenDelayInput, type Page, type Preferences,
 } from "./model";
 import {
   builtinSrc, builtinWallpapers, classifyWallpaperFile,
-  findWeFile, parseWeProject, resolveActiveWall, wallpaperAfterRemoval,
+  findWeFile, parseWeProject, resolveActiveWall,
   wallSizeAdvice, type CustomKind,
 } from "./wallpaper";
 
@@ -190,6 +191,26 @@ export function useWallpapers() {
   return [walls, setWalls] as const;
 }
 
+function AmbientVideo({ src }: { src: string }) {
+  const ref = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    // src 完全交给 effect 管理：StrictMode 二次挂载会重设，真实卸载时清理释放句柄
+    el.src = src;
+    return () => {
+      // 卸载壁纸或切走背景时立即断开视频网络连接并释放解码器句柄（Windows 防 WinError 32）
+      if (!el) return;
+      try {
+        el.pause();
+        el.removeAttribute("src");
+        el.load();
+      } catch { /* 元素已分离时忽略 */ }
+    };
+  }, [src]);
+  return <video ref={ref} className="wallpaper-media" autoPlay muted loop playsInline />;
+}
+
 export function AmbientBackground({ tone, prefs, wall }: {
   tone: string | null; prefs: Preferences; wall: CustomWallpaper | null;
 }) {
@@ -197,7 +218,7 @@ export function AmbientBackground({ tone, prefs, wall }: {
   const showCustom = prefs.wallpaper === "local" && wall && !prefs.privacy;
   return <div className="ambient" aria-hidden="true">
     {showCustom && wall.kind === "video" && animated
-      ? <video className="wallpaper-media" src={wall.url} autoPlay muted loop playsInline />
+      ? <AmbientVideo src={wall.url} />
       : showCustom && wall.kind !== "image" && animated
         ? <img className="wallpaper-media" src={wall.url} alt="" />
         : showCustom && wall.poster && wall.kind !== "image"
@@ -230,16 +251,20 @@ export function wallStyle(p: Preferences, wall: CustomWallpaper | null): CSSProp
   } as CSSProperties;
 }
 
-export function Appearance({ prefs, change, walls, setWalls }: {
+export function Appearance({ prefs, change, walls, setWalls, removals, onRemoveWallpaper, onOpenJobForWall }: {
   prefs: Preferences; change: (patch: Partial<Preferences>) => void;
   walls: CustomWallpaper[]; setWalls: (walls: CustomWallpaper[]) => void;
+  removals: Record<string, WallpaperDeleteJob>;
+  onRemoveWallpaper: (target: CustomWallpaper) => void;
+  onOpenJobForWall: (wid: string) => void;
 }) {
   const [warning, setWarning] = useState("");
   const [note, setNote] = useState("");
-  const [busy, setBusy] = useState(false);
   const dirRef = useRef<HTMLInputElement>(null);
   useEffect(() => { dirRef.current?.setAttribute("webkitdirectory", ""); }, []);
   const selectedCustom = resolveActiveWall(prefs, walls);
+  const selectedJob = selectedCustom?.id ? removals[selectedCustom.id] : undefined;
+  const removingSelected = isJobActive(selectedJob);
 
   async function applyFile(file: File, label: string): Promise<{ kind: CustomKind; width: number; height: number }> {
     const kind = classifyWallpaperFile(file.name, file.type);
@@ -260,28 +285,6 @@ export function Appearance({ prefs, change, walls, setWalls }: {
     return { kind, width: size.width, height: size.height };
   }
 
-  async function removeSelectedCustom() {
-    if (!selectedCustom) return;
-    setBusy(true);
-    try {
-      if (selectedCustom.id === "legacy-idb") {
-        await idbSet(null).catch(() => {});
-      } else if (selectedCustom.id) {
-        await deleteWallpaper(selectedCustom.id);
-      } else {
-        try { localStorage.removeItem(legacyKey); } catch { /* 忽略 */ }
-      }
-      const remaining = walls.filter(w => w !== selectedCustom);
-      setWalls(remaining);
-      change(wallpaperAfterRemoval(prefs, remaining) as Partial<Preferences>);
-      setWarning("");
-      setNote(`已从壁纸仓库移除「${selectedCustom.name}」（文件已移入工作区隔离区，可恢复），内置壁纸不受影响。`);
-    } catch (e) {
-      setWarning(e instanceof Error && e.message ? e.message : "移除这个壁纸失败，请稍后再试。");
-    } finally {
-      setBusy(false);
-    }
-  }
   async function choose(file: File) {
     try {
       const result = await applyFile(file, file.name);
@@ -340,13 +343,31 @@ export function Appearance({ prefs, change, walls, setWalls }: {
             onClick={() => change({ wallpaper: item.id })}>
             <img src={item.src} alt="" loading="lazy" /><span>{item.name}</span>
           </button>)}
-        {walls.map((item, idx) => <button key={item.id ?? `wall-${idx}`} className="wall-thumb"
-          title={item.name}
-          aria-pressed={prefs.wallpaper === "local" && selectedCustom === item}
-          onClick={() => change({ wallpaper: "local", customWallpaperId: item.id ?? "" })}>
-          <img src={item.kind === "image" ? item.url : item.poster || item.url} alt="" />
-          <span>{item.name}{item.kind === "video" ? "（视频）" : item.kind === "animated" ? "（动图）" : ""}</span>
-        </button>)}
+        {walls.map((item, idx) => {
+          const job = item.id ? removals[item.id] : undefined;
+          const active = isJobActive(job);
+          return <button key={item.id ?? `wall-${idx}`}
+            className={`wall-thumb${active ? " is-uninstalling" : ""}${job?.status === "error" ? " has-error" : ""}`}
+            title={active ? `${item.name}（正在卸载 ${progressPercent(job!)}%）` : item.name}
+            aria-busy={active}
+            aria-pressed={prefs.wallpaper === "local" && selectedCustom === item}
+            onClick={() => {
+              if (job && item.id) { onOpenJobForWall(item.id); return; }
+              change({ wallpaper: "local", customWallpaperId: item.id ?? "" });
+            }}>
+            {item.kind === "image" || item.poster
+              ? <img src={item.kind === "image" ? item.url : item.poster} alt="" />
+              : <span className="wall-thumb-placeholder">视频</span>}
+            <span>{item.name}{item.kind === "video" ? "（视频）" : item.kind === "animated" ? "（动图）" : ""}</span>
+            {job && (active || job.status === "error") && <span className="wall-thumb-uninstall">
+              <LoaderCircle className="wall-spin" size={20} aria-hidden="true" />
+              <b>{active ? `正在卸载 ${progressPercent(job)}%` : "卸载失败"}</b>
+              <i className={`wall-progress-track mini${job.status === "error" ? " is-error" : ""}`}>
+                <i className="wall-progress-fill" style={{ width: `${progressPercent(job)}%` }} />
+              </i>
+            </span>}
+          </button>;
+        })}
       </div>
       <div className="choices">
         <label className="file-picker"><ImagePlus size={17} />添加背景图片 / 动图 / 视频
@@ -362,9 +383,10 @@ export function Appearance({ prefs, change, walls, setWalls }: {
             if (files.length) void chooseWeDir(files);
             event.currentTarget.value = "";
           }} /></label>
-        {selectedCustom && <button className="wall-remove-btn" disabled={busy}
-          onClick={() => { void removeSelectedCustom(); }}>
-          <Trash2 size={15} />{busy ? "正在移除…" : "删除这个壁纸"}
+        {selectedCustom && <button className="wall-remove-btn" disabled={removingSelected}
+          onClick={() => onRemoveWallpaper(selectedCustom)}>
+          {removingSelected ? <LoaderCircle className="wall-spin" size={15} /> : <Trash2 size={15} />}
+          {removingSelected ? `正在卸载（${progressPercent(selectedJob!)}%）` : "删除这个壁纸"}
         </button>}
       </div>
       <p className="muted">支持 PNG、JPEG、WebP、AVIF、GIF 动图和 MP4/WebM 视频。外部导入的壁纸复制到工作区磁盘目录保存、从磁盘加载播放，几 GB 的大视频也能导入，不会再受浏览器缓存容量限制；点击画廊里的缩略图选中它，选中外部壁纸时下方才会出现「删除这个壁纸」按钮，内置壁纸永远不会被删除。动图和视频在省电模式或关闭动态效果时停在首帧。

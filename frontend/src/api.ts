@@ -140,8 +140,30 @@ export function saveWallpaperPoster(id: string, poster: string): Promise<{ item:
   return request("POST", "/api/wallpapers/meta", { id, poster });
 }
 
-export function deleteWallpaper(id: string): Promise<{ ok: boolean; id: string }> {
+export type WallpaperDeleteJob = {
+  id: string;
+  wallpaper_id: string;
+  name: string;
+  status: "queued" | "running" | "done" | "error";
+  progress: number;
+  stage: string;
+  error: string | null;
+  error_code: string | null;
+  created_at: number;
+  updated_at: number;
+};
+
+/** 提交后台卸载任务（幂等：同一壁纸重复提交返回同一个任务），立即返回可轮询的进度对象。 */
+export function startWallpaperDelete(id: string): Promise<{ job: WallpaperDeleteJob }> {
   return request("POST", "/api/wallpapers/delete", { id });
+}
+
+export function getWallpaperJob(jobId: string): Promise<{ job: WallpaperDeleteJob }> {
+  return request("GET", `/api/wallpapers/jobs/${encodeURIComponent(jobId)}`);
+}
+
+export function listWallpaperJobs(): Promise<{ jobs: WallpaperDeleteJob[] }> {
+  return request("GET", "/api/wallpapers/jobs");
 }
 
 // 只带给了值的筛选条件；一个都没给就不出现查询串，路径和原先一样。
