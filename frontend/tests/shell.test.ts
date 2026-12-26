@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  agentToolName, agentToolStatusLabel, agentUsageLine, applyAgentUpdate, availableKernels,
+  agentPollShouldFinish, agentToolName, agentToolStatusLabel, agentTurnFailure, agentUsageLine,
+  applyAgentUpdate, availableKernels, buildKernelHandoff,
   clipboardConfirmLine, clipboardErrorText, clipboardScopeLabel, combineJobs,
   connectionGuide, emptyAgentStream, glossaryLines, glossaryParse, historyNote, isUserArea,
   kernelConnectionLabel, kernelSetupSteps, launchAttemptLine, launchResultLine, launchToolName,
@@ -403,5 +404,43 @@ describe("Agent 流事件显示（思考/工具调用/用量）", () => {
     expect(agentToolStatusLabel("weird")).toBe("weird");
     expect(agentUsageLine({ used: 9659, size: 1048576 })).toBe("上下文用量 9.7K / 1.0M");
     expect(agentUsageLine(null)).toBe("");
+  });
+  it("失败事件透出真实错误；兜底轮询不在 prompt 下发前提前收尾", () => {
+    expect(agentTurnFailure("turn_failed", { error: "AcpError: Quota exceeded 429" }))
+      .toBe("AcpError: Quota exceeded 429");
+    expect(agentTurnFailure("failed", {})).toContain("失败");
+    expect(agentTurnFailure("turn_done", {})).toBeNull();
+    // 刚建会话 status=idle 但 prompt 尚未下发完：不能收尾
+    expect(agentPollShouldFinish("idle", false)).toBe(false);
+    expect(agentPollShouldFinish("running", true)).toBe(false);
+    expect(agentPollShouldFinish("starting", true)).toBe(false);
+    expect(agentPollShouldFinish("idle", true)).toBe(true);
+    expect(agentPollShouldFinish("closed", true)).toBe(true);
+  });
+  it("内核交接摘要保留对话与工具动作、跳过占位文本并受预算约束", () => {
+    const h = buildKernelHandoff([
+      { prompt: "先下载游戏A", answer: { text: "正在核对工作区…" } },
+      { prompt: "下载游戏B到E盘", answer: { text: "已开始下载游戏B，任务号T-9。", tools: [{ id: "t1", title: "mcp__gg-agent__download", status: "completed" }] } },
+    ]);
+    expect(h.turns).toBe(1);
+    expect(h.text).toContain("用户：下载游戏B到E盘");
+    expect(h.text).toContain("已开始下载游戏B");
+    expect(h.text).toContain("已执行工具");
+    expect(h.text).not.toContain("正在核对工作区");
+
+    expect(buildKernelHandoff([])).toEqual({ text: "", turns: 0, chars: 0 });
+    expect(buildKernelHandoff([{ prompt: "x", answer: { text: "Agent 正在工作…" } }])).toEqual({
+      text: "", turns: 0, chars: 0,
+    });
+
+    const many = Array.from({ length: 20 }, (_, i) => ({
+      prompt: `第${i + 1}轮` + "背景".repeat(200),
+      answer: { text: "结论" + "详情".repeat(300) },
+    }));
+    const budgeted = buildKernelHandoff(many, 1500);
+    expect(budgeted.text.length).toBeLessThanOrEqual(1500);
+    expect(budgeted.text).toContain("第20轮");
+    expect(budgeted.text).not.toContain("第1轮背景");
+    expect(budgeted.text).toContain("已省略");
   });
 });

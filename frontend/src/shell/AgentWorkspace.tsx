@@ -6,12 +6,13 @@ import {
 import { api, subscribeEvents } from "../api";
 import { PrelaunchReportView, TaskStatusBadge } from "../components";
 import type {
-  AgentKernels, AgentPermission, Game, Job, PrelaunchReport,
+  AgentKernels, AgentModelOption, AgentPermission, Game, Job, PrelaunchReport,
 } from "../types/api";
 import {
-  agentToolName, agentToolStatusLabel, agentUsageLine, applyAgentUpdate, availableKernels,
-  emptyAgentStream, kernelConnectionLabel, kernelSetupSteps, taskDetail, taskDisplay,
-  type AgentStreamState, type Page,
+  agentPollShouldFinish, agentToolName, agentToolStatusLabel, agentTurnFailure, agentUsageLine,
+  applyAgentUpdate, availableKernels, buildKernelHandoff, emptyAgentStream, kernelConnectionLabel,
+  kernelSetupSteps, taskDetail, taskDisplay,
+  type AgentStreamState, type KernelHandoff, type Page,
 } from "./model";
 import { Tasks } from "./Panels";
 import { McpPanel } from "./McpPanel";
@@ -34,6 +35,7 @@ type Answer = {
   tasks?: boolean;
   page?: Page;
   permissions?: AgentPermission[];
+  handoffTurns?: number;
 };
 type Turn = { prompt: string; answer: Answer };
 
@@ -98,10 +100,18 @@ export function useAgentSession() {
   const [busy, setBusy] = useState(false);
   const [kernels, setKernels] = useState<AgentKernels | null>(null);
   const [kernelChoice, setKernelChoice] = useState<string | null>(null);
+  const [modelChoice, setModelChoice] = useState<string | null>(null);
+  const [sessionModels, setSessionModels] = useState<AgentModelOption[]>([]);
+  const [currentModel, setCurrentModel] = useState<string | null>(null);
+  const [modelHint, setModelHint] = useState("");
   const pending = useRef(false);
   const generation = useRef(0);
   const sessionId = useRef<string | null>(null);
   const lastSeq = useRef(0);
+  // 换内核时从现有 turns 整理出的交接摘要，下一轮 prompt 随 handoff 注入一次；
+  // 首轮成功完成后清空，避免后续每轮重复带背景。「新对话」直接丢弃。
+  const handoffRef = useRef<KernelHandoff | null>(null);
+  const [handoffHint, setHandoffHint] = useState("");
   const last = turns[turns.length - 1]?.answer;
 
   useEffect(() => {
@@ -122,6 +132,11 @@ export function useAgentSession() {
     const sid = sessionId.current;
     sessionId.current = null;
     lastSeq.current = 0;
+    setSessionModels([]);
+    setCurrentModel(null);
+    setModelHint("");
+    handoffRef.current = null;
+    setHandoffHint("");
     if (sid) void api.agentClose(sid).catch(() => undefined);
   }
   async function run(prompt: string, action: () => Promise<Answer>, source = "") {
@@ -144,14 +159,23 @@ export function useAgentSession() {
   // ACP 一轮：建会话（复用）→ 发 prompt → SSE 流式拼文本/收权限卡片，
   // turn_done/turn_failed 收尾；SSE 断了靠轮询 session 事件补齐。
   async function runAcp(text: string): Promise<Answer> {
+    const activeHandoff = handoffRef.current;
     if (!sessionId.current) {
-      const created = await api.agentSessionCreate(kernelChoice ?? undefined);
+      const created = await api.agentSessionCreate(kernelChoice ?? undefined, modelChoice ?? undefined);
       sessionId.current = created.session.id;
       lastSeq.current = created.session.seq;
+      setSessionModels(created.session.models ?? []);
+      setCurrentModel(created.session.model_id ?? null);
     }
     const sid = sessionId.current;
     let stream: AgentStreamState = emptyAgentStream();
     let permissions: AgentPermission[] = [];
+    let failure: string | null = null;
+    let promptAcknowledged = false;
+    const currentText = () =>
+      stream.text
+        ? (failure ? `${stream.text}\n\n${failure}` : stream.text)
+        : (failure ?? "Agent 正在工作…");
     const applyEvent = (kind: string, data: Record<string, unknown>) => {
       if (kind === "update") {
         const update = data.update;
@@ -162,47 +186,79 @@ export function useAgentSession() {
         permissions = [...permissions, data as unknown as AgentPermission];
       } else if (kind === "permission_resolved") {
         permissions = permissions.filter(p => p.request_id !== data.request_id);
+      } else if (kind === "model_changed" && typeof data.model_id === "string") {
+        setCurrentModel(data.model_id);
       }
+      const failMsg = agentTurnFailure(kind, data);
+      if (failMsg) failure = failMsg;
       setTurns(old => [...old.slice(0, -1), {
         ...old[old.length - 1],
         answer: {
-          text: stream.text || "Agent 正在工作…",
+          text: currentText(),
           thought: stream.thought || undefined,
           tools: stream.tools,
           usage: stream.usage,
           permissions,
+          handoffTurns: activeHandoff && !failure ? activeHandoff.turns : undefined,
         },
       }]);
     };
+    let cancelWatch = () => {};
     const finished = new Promise<void>((resolve) => {
-      const stop = subscribeEvents(evt => {
+      let timer: ReturnType<typeof setInterval> | undefined;
+      let stop = () => {};
+      const finish = () => {
+        if (timer) clearInterval(timer);
+        stop();
+        resolve();
+      };
+      cancelWatch = () => {
+        if (timer) clearInterval(timer);
+        stop();
+      };
+      stop = subscribeEvents(evt => {
         if (evt.kind !== "agent" || evt.data.session_id !== sid) return;
         if (evt.data.seq <= lastSeq.current) return;
         lastSeq.current = evt.data.seq;
         applyEvent(evt.data.event_kind, evt.data.data);
         if (evt.data.event_kind === "turn_done" || evt.data.event_kind === "turn_failed") {
-          stop(); resolve();
+          finish();
         }
       }, () => undefined);
-      // 兜底轮询：SSE 不通时按 seq 补事件，状态 idle 即收尾
-      const timer = setInterval(() => {
+      // 兜底轮询：SSE 不通时按 seq 补事件；须等 prompt 已下发且离开 running/starting 再收尾
+      timer = setInterval(() => {
         void api.agentSession(sid, lastSeq.current).then(({ session }) => {
+          if (session.models) setSessionModels(session.models);
+          if (session.model_id) setCurrentModel(session.model_id);
           for (const e of session.events) {
             if (e.seq > lastSeq.current) { lastSeq.current = e.seq; applyEvent(e.kind, e.data); }
           }
           permissions = session.pending_permissions;
-          if (session.status !== "running") { clearInterval(timer); stop(); resolve(); }
+          if (!failure && session.status === "failed" && session.error) failure = session.error;
+          if (agentPollShouldFinish(session.status, promptAcknowledged)) finish();
         }).catch(() => undefined);
       }, 1500);
     });
-    await api.agentPrompt(sid, text);
+    try {
+      await api.agentPrompt(sid, text, activeHandoff?.text);
+      promptAcknowledged = true;
+    } catch (err) {
+      cancelWatch();
+      throw err;
+    }
     await finished;
+    if (!failure && activeHandoff && handoffRef.current === activeHandoff) {
+      // 首轮交接完成后背景已进入新会话上下文，后续轮次不再重复携带；失败则保留供重试。
+      handoffRef.current = null;
+      setHandoffHint("");
+    }
     return {
-      text: stream.text || "Agent 已完成，但没有返回文本。",
+      text: stream.text ? (failure ? `${stream.text}\n\n${failure}` : stream.text) : (failure ?? "Agent 已完成，但没有返回文本。"),
       thought: stream.thought || undefined,
       tools: stream.tools,
       usage: stream.usage,
       permissions,
+      handoffTurns: activeHandoff && !failure ? activeHandoff.turns : undefined,
     };
   }
 
@@ -241,17 +297,48 @@ export function useAgentSession() {
       return { text: `《${plan.title}》的入库任务`, job };
     });
   }
-  // 换内核：关掉当前 ACP 会话，下一条消息用新内核建会话；历史消息保留。
+  // 换内核：关掉当前 ACP 会话，下一条消息用新内核建会话并注入 handoff 继承上下文；
+  // 历史气泡保留。「新对话」（clear）才会清空交接。
   function chooseKernel(id: string) {
-    if (busy || id === (kernelChoice ?? availableKernels(kernels)[0]?.id)) return;
+    const targetKernel = availableKernels(kernels).find(k => k.id === id);
+    if (busy || !targetKernel || id === (kernelChoice ?? availableKernels(kernels)[0]?.id)) return;
+    if (turns.length) {
+      const h = buildKernelHandoff(turns);
+      handoffRef.current = h.text ? h : null;
+      setHandoffHint(
+        h.text
+          ? `换内核交接已就绪：下条消息携带 ${h.turns} 轮上下文（${h.chars} 字）给新内核`
+          : "暂无可交接的已完成对话，新内核将从空白上下文开始",
+      );
+    }
     const sid = sessionId.current;
     sessionId.current = null;
     lastSeq.current = 0;
+    setModelChoice(null);
+    setSessionModels([]);
+    setCurrentModel(null);
+    setModelHint("");
     if (sid) void api.agentClose(sid).catch(() => undefined);
     setKernelChoice(id);
   }
+  // 换模型：有会话立刻下发 session/set_model，无会话则记住选择在建会话时带上。
+  function chooseModel(id: string) {
+    if (busy || !id) return;
+    setModelChoice(id);
+    setCurrentModel(id);
+    setModelHint("");
+    const sid = sessionId.current;
+    if (!sid) return;
+    void api.agentSessionModel(sid, id).then(({ session: s }) => {
+      setSessionModels(s.models ?? []);
+      setCurrentModel(s.model_id ?? id);
+    }).catch((err: unknown) => {
+      setModelHint(workflowError(err));
+    });
+  }
   return { draft, setDraft, share, setShare, turns, busy, clear, send, confirm, cancel,
     kernels, kernelChoice, chooseKernel, resolvePermission,
+    sessionModels, currentModel, modelHint, chooseModel, handoffHint,
     choosePackage: (file: PackageFile) => void run(file.name, () => preview(file)),
     chooseGame: (game: Game) => void run(`体检 · ${game.name}`, () => checkGame(game)),
   };
@@ -298,6 +385,7 @@ function Reply({ answer, current, session, jobs, onJob, navigate }: {
         </li>)}
       </ul>}
       <p>{answer.text}</p>
+      {answer.handoffTurns ? <p className="muted agent-usage" aria-label="上下文交接">已继承上一内核上下文（交接 {answer.handoffTurns} 轮对话）</p> : null}
       {agentUsageLine(answer.usage) && <p className="muted agent-usage">{agentUsageLine(answer.usage)}</p>}
       {current && (answer.packages || answer.games) && <div className="agent-options">
         {answer.packages?.map(file => <button key={file.path} onClick={() => session.choosePackage(file)}><FileArchive size={16} />{file.path}<ChevronRight size={15} /></button>)}
@@ -384,13 +472,30 @@ export function AgentWorkspace({ session, jobs, onJob, navigate, visible }: {
             ? `当前内核：${activeKernel?.title}，工具经 MCP 调用，破坏性操作需你确认`
             : session.kernels?.fallback ?? "正在检测 Agent 内核…"}>
             <Activity size={15} />{kernelConnectionLabel(session.kernels, session.kernelChoice)}</span>
-            {avail.length > 1 && <select aria-label="选择 Agent 内核" disabled={busy}
-              value={activeKernel?.id ?? ""} onChange={e => session.chooseKernel(e.target.value)}>
-              {avail.map(k => <option key={k.id} value={k.id}>{k.title}</option>)}
+            {(session.kernels?.kernels.length ?? 0) > 0 && <select aria-label="选择 Agent 内核"
+              title="切换 ACP 内核：保留当前聊天并交接上下文到新内核；点「新对话」才是彻底清空"
+              disabled={busy} value={activeKernel?.id ?? ""}
+              onChange={e => session.chooseKernel(e.target.value)}>
+              {!activeKernel && <option value="" disabled>未连接模型</option>}
+              {(session.kernels?.kernels ?? []).map(k => (
+                <option key={k.id} value={k.id} disabled={!k.available}
+                  title={k.available ? `切换到 ${k.title}` : k.install_hint}>
+                  {k.title}{k.available ? "" : "（未安装）"}
+                </option>
+              ))}
+            </select>}
+            {session.sessionModels.length > 0 && <select aria-label="选择模型" title={session.modelHint || "切换当前会话使用的模型"}
+              disabled={busy} value={session.currentModel ?? ""} onChange={e => session.chooseModel(e.target.value)}>
+              {session.sessionModels.map(m => (
+                <option key={m.id} value={m.id} title={m.description ?? undefined}>
+                  {m.name}{m.description ? ` · ${m.description}` : ""}
+                </option>
+              ))}
             </select>}
             <button className="primary" aria-label="发送指令" type="submit" disabled={!draft.trim() || busy}><ArrowUp size={19} /></button>
           </div>
         </form>
+        {session.handoffHint && <p className="muted agent-usage" role="status">{session.handoffHint}</p>}
         {empty && <div className="agent-suggestions">{suggestions.map(({ title, prompt, icon: Icon }) =>
           <button key={title} onClick={() => send(prompt)}><Icon size={16} />{title}</button>)}</div>}
         <div className="agent-foot">对话仅在当前窗口保留 · 后台任务可跨窗口查看</div>

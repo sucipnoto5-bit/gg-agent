@@ -32,8 +32,8 @@ export function visiblePages(prefs: Preferences) {
 }
 export const defaults: Preferences = {
   order: [...pages], hidden: [],
-  theme: "ocean", accent: "sky", wallpaper: "art", dim: 56, blur: 8,
-  bgOpacity: 40, bgSaturation: 100, bgFit: "cover", bgPosition: "center",
+  theme: "ocean", accent: "sky", wallpaper: "art", dim: 28, blur: 6,
+  bgOpacity: 68, bgSaturation: 100, bgFit: "cover", bgPosition: "center",
   motion: true, power: false, privacy: false, compact: false, grid: true, home: "Agent",
 };
 export const preferenceKey = "gga.appearance.v1";
@@ -61,6 +61,21 @@ export function readPreferences(): Preferences {
     if (["center", "top", "bottom"].includes(value.bgPosition)) result.bgPosition = value.bgPosition;
     if (Number.isFinite(value.dim)) result.dim = Math.min(90, Math.max(0, value.dim));
     if (Number.isFinite(value.blur)) result.blur = Math.min(30, Math.max(0, value.blur));
+    // 旧版把「亮度压暗 × 背景浓淡」相乘，默认 dim=56 / bgOpacity=40 只有约 17.6% 可见度。
+    // 对仍是这套旧默认三件套的存储做一次迁移到新默认；用独立标记只迁一次，
+    // 迁移后用户手动调回 56/40 不再被覆盖。
+    try {
+      const flag = localStorage.getItem("gga.wallpaper.opacityV2");
+      if (result.dim === 56 && result.bgOpacity === 40 && result.blur === 8 && flag !== "1") {
+        result.dim = defaults.dim;
+        result.bgOpacity = defaults.bgOpacity;
+        result.blur = defaults.blur;
+        // 迁移结果与标记一起写回存储：StrictMode 下 useState 初始化器会连调两次，
+        // 不写回会让第二次调用读到未迁移的旧 localStorage 再覆盖回来。
+        localStorage.setItem(preferenceKey, JSON.stringify(result));
+        localStorage.setItem("gga.wallpaper.opacityV2", "1");
+      }
+    } catch { /* 存储不可写或测试桩无 setItem 时仍返回当次迁移后的值 */ }
     return result;
   } catch {
     return { ...defaults };
@@ -479,6 +494,75 @@ export type AgentStreamState = {
 
 export function emptyAgentStream(): AgentStreamState {
   return { text: "", thought: "", tools: [], usage: null };
+}
+
+// turn_failed/failed 的内核错误必须透出来，不能吞成「已完成但没有返回文本」。
+export function agentTurnFailure(kind: string, data: Record<string, unknown>): string | null {
+  if (kind !== "turn_failed" && kind !== "failed") return null;
+  const err = typeof data.error === "string" ? data.error.trim() : "";
+  return err || "Agent 本轮执行失败（内核未给出具体原因）。";
+}
+
+// 兜底轮询必须等 prompt POST 已下发且会话离开 running/starting 后再收尾；
+// 否则刚建完会话的 idle 会被 1.5s 轮询误判成「本轮已完成」。
+export function agentPollShouldFinish(status: string, promptAcknowledged: boolean): boolean {
+  return promptAcknowledged && status !== "running" && status !== "starting";
+}
+
+// 切换内核时的上下文交接摘要：只取干净的「用户指令 + 助手最终回复 + 工具动作轨迹」，
+// 不带思考过程和原始 JSON chunk。超预算时先压单条长度、再丢最早轮次，保证最近上下文原样连续。
+export type HandoffSourceTurn = {
+  prompt: string;
+  answer: { text?: string; tools?: AgentToolTrace[] };
+};
+
+export type KernelHandoff = { text: string; turns: number; chars: number };
+
+function compactLine(text: string): string {
+  return (text || "").replace(/\r\n/g, "\n").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+function clipHeadTail(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const head = Math.floor(maxChars * 0.7);
+  const tail = maxChars - head - 16;
+  return `${text.slice(0, head)}\n…（中间 ${text.length - head - tail} 字略）…\n${text.slice(-Math.max(0, tail))}`;
+}
+
+export function buildKernelHandoff(turns: HandoffSourceTurn[], maxChars = 12000): KernelHandoff {
+  const placeholders = new Set(["正在核对工作区…", "Agent 正在工作…"]);
+  const items: string[] = [];
+  for (const t of turns) {
+    const userText = compactLine(t.prompt || "");
+    const rawAnswer = compactLine(t.answer?.text || "");
+    const answerText = placeholders.has(rawAnswer) ? "" : rawAnswer;
+    const tools = (t.answer?.tools ?? []).slice(-8)
+      .map(tool => `${clipHeadTail(compactLine(tool.title || "工具"), 80)}(${tool.status || "unknown"})`);
+    // 只交接「已有产出」的轮次（有助手回复或工具动作）。纯占位的未完结轮次不带过去，
+    // 否则新内核会看到一条悬而未答的旧指令，和本轮新指令混在一起回答。
+    if (!answerText && !tools.length) continue;
+    const parts: string[] = [];
+    if (userText) parts.push(`用户：${clipHeadTail(userText, 900)}`);
+    if (tools.length) parts.push(`  已执行工具：${tools.join("、")}`);
+    if (answerText) parts.push(`助手：${clipHeadTail(answerText, 1600)}`);
+    items.push(parts.join("\n"));
+  }
+  if (!items.length || maxChars < 200) return { text: "", turns: 0, chars: 0 };
+
+  // 预算分配：单条最多占预算 1/4，避免某一轮长回复把近期全部挤掉。
+  const perTurnCap = Math.max(300, Math.floor(maxChars / 4));
+  let selected = items.map(s => (s.length > perTurnCap ? clipHeadTail(s, perTurnCap) : s));
+  let omitted = 0;
+  const joinAll = (arr: string[], omittedCount: number) =>
+    (omittedCount > 0 ? `[更早的 ${omittedCount} 轮对话已省略，以下保留最近对话原文]\n` : "") + arr.join("\n\n");
+  let body = joinAll(selected, omitted);
+  while (selected.length > 1 && body.length > maxChars) {
+    selected = selected.slice(1);
+    omitted += 1;
+    body = joinAll(selected, omitted);
+  }
+  if (body.length > maxChars) body = clipHeadTail(body, maxChars);
+  return { text: body, turns: items.length - omitted, chars: body.length };
 }
 
 export function applyAgentUpdate(state: AgentStreamState, update: Record<string, unknown>): AgentStreamState {

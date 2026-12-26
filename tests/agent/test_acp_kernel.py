@@ -48,12 +48,89 @@ def test_discover_kernels_custom_and_fallback():
     assert found[0]["id"] == "custom" and found[0]["available"]
     # PATH 里什么都没有：四内核全不可用，明说降级
     empty = discover_kernels({}, which=lambda _: None)
-    assert [k["id"] for k in empty] == ["codex", "claude", "gemini", "dsh"]
+    assert [k["id"] for k in empty] == [
+        "codex",
+        "claude",
+        "gemini",
+        "dsh",
+        "codebuddy",
+        "atomcode",
+    ]
     assert not any(k["available"] for k in empty)
     assert all(k["install_hint"] for k in empty)
+    atomcode = next(k for k in empty if k["id"] == "atomcode")
+    assert atomcode["command"] == ["atomcode", "acp", "--no-telemetry"]
     # DSH 走它自带的标准 ACP v1 服务端（dsh --profile acp），不是适配器
     dsh = next(k for k in empty if k["id"] == "dsh")
     assert dsh["command"] == ["dsh", "--profile", "acp"] and dsh["title"] == "DeepSeek Harness"
+    # CodeBuddy CLI 自带 `--acp` stdio 入口
+    codebuddy = next(k for k in empty if k["id"] == "codebuddy")
+    assert codebuddy["command"] == ["codebuddy", "--acp"]
+    assert codebuddy["title"] == "CodeBuddy"
+    found = discover_kernels(
+        {}, which=lambda name: "C:/npm/codebuddy.CMD" if name == "codebuddy" else None
+    )
+    assert next(k for k in found if k["id"] == "codebuddy")["available"]
+
+
+def test_acp_child_env_drops_host_injected_codebuddy_vars():
+    """宿主注入的 WorkBuddy 内部 CODEBUDDY_* 变量不能透传给内核，用户配置项保留。"""
+    from gg_agent.agent.acp import _child_env
+
+    env = _child_env(
+        {
+            "CODEBUDDY_FORCE_LITE_WB_BUNDLE": "1",
+            "CODEBUDDY_CURRENT_MODEL_ID": "deepseek-v4.1-flash",
+            "CODEBUDDY_API_KEY": "user-key",
+            "KEEP_ME": "yes",
+        }
+    )
+    assert "CODEBUDDY_FORCE_LITE_WB_BUNDLE" not in env
+    assert "CODEBUDDY_CURRENT_MODEL_ID" not in env
+    assert env["CODEBUDDY_API_KEY"] == "user-key"
+    assert env["KEEP_ME"] == "yes"
+    assert env["PYTHONIOENCODING"] == "utf-8"
+
+
+def test_create_spawns_resolved_binary_path(tmp_path, monkeypatch):
+    """Windows 上 npm 内核是 .CMD 包装器：必须用解析后的完整路径启动。"""
+    import gg_agent.agent.acp as acp
+
+    captured = {}
+
+    class FakeClient:
+        def __init__(self, command, **kwargs):
+            captured["command"] = command
+
+        def request(self, method, params, timeout=0):
+            if method == "initialize":
+                return {"agentInfo": {"name": "fake"}}
+            if method == "session/new":
+                return {"sessionId": "s1"}
+            return {}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(acp, "AcpClient", FakeClient)
+    monkeypatch.setattr(
+        acp,
+        "discover_kernels",
+        lambda env=None: [
+            {
+                "id": "custom",
+                "title": "自定义 ACP 内核",
+                "command": ["fake-kernel", "--acp"],
+                "available": True,
+                "path": r"C:\tools\fake-kernel.CMD",
+                "install_hint": "",
+            }
+        ],
+    )
+    manager = AgentSessionManager(tmp_path, env={})
+    session = manager.create()
+    assert session.status == "idle"
+    assert captured["command"] == [r"C:\tools\fake-kernel.CMD", "--acp"]
 
 
 def test_manager_no_kernel_fallback_message(tmp_path):
@@ -212,3 +289,297 @@ def test_mcp_servers_env_carries_pythonpath(tmp_path):
     env = {e["name"]: e["value"] for e in servers[0]["env"]}
     assert "PYTHONPATH" in env
     assert (Path(env["PYTHONPATH"].split(os.pathsep)[0]) / "gg_agent").is_dir()
+
+
+def test_model_selection_switch_and_quota_fallback(tmp_path):
+    manager = AgentSessionManager(tmp_path, env=mock_env())
+    session = manager.create("custom", model_id="mock-flash")
+    try:
+        assert session.model_id == "mock-flash"
+        assert [m["id"] for m in session.models] == ["mock-default", "mock-quota", "mock-flash"]
+        assert session.public()["model_id"] == "mock-flash"
+
+        manager.prompt(session.id, "只查模型")
+        wait_for(lambda: "当前模型：mock-flash" in session_text(session))
+
+        # 用户显式切回默认模型（默认模型在限流切换提示词下会 429）
+        manager.set_model(session.id, "mock-default")
+        assert session.model_id == "mock-default"
+        done_before = sum(1 for e in session.public()["events"] if e["kind"] == "turn_done")
+
+        # 触发限流：自动切到 flash 轻量模型并成功收尾，发 model_changed 事件
+        manager.prompt(session.id, "测试限流切换")
+        wait_for(
+            lambda: (
+                sum(1 for e in session.public()["events"] if e["kind"] == "turn_done") > done_before
+                and session.status == "idle"
+            )
+        )
+        assert session.model_id == "mock-flash"
+        kinds = [e["kind"] for e in session.public()["events"]]
+        assert "model_changed" in kinds
+        assert session_text(session).endswith("收到：测试限流切换")
+
+        # 全模型限流：有界重试后报 turn_failed 且不崩溃会话进程
+        fail_before = sum(1 for e in session.public()["events"] if e["kind"] == "turn_failed")
+        manager.prompt(session.id, "全模型限流")
+        wait_for(
+            lambda: (
+                sum(1 for e in session.public()["events"] if e["kind"] == "turn_failed")
+                > fail_before
+            )
+        )
+        fails = [e for e in session.public()["events"] if e["kind"] == "turn_failed"]
+        assert "429" in fails[-1]["data"]["error"]
+        assert session.client.alive
+    finally:
+        manager.close_all()
+
+
+def test_set_model_rejects_unknown_and_busy(tmp_path):
+    manager = AgentSessionManager(tmp_path, env=mock_env())
+    session = manager.create()
+    try:
+        with pytest.raises(Exception, match="内核不支持模型"):
+            manager.set_model(session.id, "不存在-model")
+        session.status = "running"
+        with pytest.raises(Exception, match="还在跑"):
+            manager.set_model(session.id, "mock-flash")
+    finally:
+        session.status = "idle"
+        manager.close_all()
+
+
+def test_model_fallback_via_config_option_and_extract_from_config_options(tmp_path, monkeypatch):
+    import gg_agent.agent.acp as acp
+
+    models, current = acp._extract_models(
+        {
+            "configOptions": [
+                {
+                    "id": "model",
+                    "category": "model",
+                    "currentValue": "m1",
+                    "options": [{"value": "m1", "name": "M1"}, {"value": "m2", "name": "M2"}],
+                }
+            ]
+        }
+    )
+    assert current == "m1" and [m["id"] for m in models] == ["m1", "m2"]
+
+    calls = []
+
+    class FakeClient:
+        def __init__(self, command, **kwargs):
+            pass
+
+        def request(self, method, params, timeout=0):
+            calls.append((method, params))
+            if method == "initialize":
+                return {}
+            if method == "session/new":
+                return {
+                    "sessionId": "s1",
+                    "configOptions": [
+                        {
+                            "id": "model",
+                            "category": "model",
+                            "currentValue": "m1",
+                            "options": [{"value": "m1"}, {"value": "m2"}],
+                        }
+                    ],
+                }
+            if method == "session/set_model":
+                raise acp.AcpError("ACP session/set_model 失败：Method not found", code=-32601)
+            return {}
+
+        @property
+        def alive(self):
+            return True
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(acp, "AcpClient", FakeClient)
+    monkeypatch.setattr(
+        acp,
+        "discover_kernels",
+        lambda env=None: [
+            {
+                "id": "custom",
+                "title": "fake",
+                "command": ["fake", "--acp"],
+                "available": True,
+                "path": "/bin/fake",
+                "install_hint": "",
+            }
+        ],
+    )
+    manager = AgentSessionManager(tmp_path, env={})
+    s = manager.create(model_id="m2")
+    assert s.model_id == "m2" and s.models[0]["id"] == "m1"
+    assert any(m == "session/set_config_option" for m, _ in calls)
+
+    manager.set_model(s.id, "m1")
+    assert s.model_id == "m1"
+
+
+def test_sidecar_agent_model_endpoints(tmp_path):
+    server, token = make_server(workspace=tmp_path / "ws", token="t", agent_env=mock_env())
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+
+    def call(method, path, body=None):
+        req = urllib.request.Request(
+            base + path,
+            method=method,
+            data=json.dumps(body).encode() if body is not None else None,
+            headers={"X-GG-Token": token, "Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.status, json.loads(resp.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    try:
+        code, created = call("POST", "/api/agent/sessions", {"model_id": "mock-flash"})
+        assert code == 201 and created["session"]["model_id"] == "mock-flash"
+        sid = created["session"]["id"]
+        assert len(created["session"]["models"]) == 3
+
+        code, bad = call("POST", f"/api/agent/sessions/{sid}/model", {"model_id": "unknown"})
+        assert code == 409 and bad["error"]["code"] == "agent_model_rejected"
+        code, _ = call("POST", f"/api/agent/sessions/{sid}/model", {"model_id": 123})
+        assert code == 422
+
+        code, ok = call("POST", f"/api/agent/sessions/{sid}/model", {"model_id": "mock-quota"})
+        assert code == 200 and ok["session"]["model_id"] == "mock-quota"
+        code, _ = call("POST", f"/api/agent/sessions/{sid}/model", {"model_id": "mock-flash"})
+        assert code == 200
+
+        code, bad_create = call("POST", "/api/agent/sessions", {"model_id": "nope-model"})
+        assert code == 422 and bad_create["error"]["code"] == "invalid_model_id"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_prompt_handoff_wraps_wire_text_but_stores_clean_user_event(tmp_path):
+    from gg_agent.agent.acp import build_handoff_prompt
+
+    handoff = "用户：我们刚买了游戏A\n助手：已记住游戏A在D盘"
+    text = "现在接着玩第二个游戏"
+    wrapped = build_handoff_prompt(text, handoff)
+    assert handoff in wrapped and text in wrapped
+    assert "不要逐字复述" in wrapped
+
+    manager = AgentSessionManager(tmp_path, env=mock_env())
+    session = manager.create()
+    try:
+        manager.prompt(session.id, text, handoff=handoff)
+        wait_for(
+            lambda: session.status == "idle" and "现在接着玩第二个游戏" in session_text(session)
+        )
+        pub = session.public()
+        # 内核收到的是包装后的交接文本（mock 回显 收到：wire_text）
+        assert "【会话交接 · 背景继承】" in session_text(session)
+        assert "已记住游戏A在D盘" in session_text(session)
+        # user 事件只存干净原话，并记录交接长度
+        users = [e for e in pub["events"] if e["kind"] == "user"]
+        assert len(users) == 1
+        assert users[0]["data"]["text"] == text
+        assert users[0]["data"]["handoff_chars"] == len(handoff)
+
+        # 第二轮不带 handoff：不再重复注入
+        before_seq = session.seq
+        manager.prompt(session.id, "第二轮不带交接")
+        wait_for(
+            lambda: any(
+                e["kind"] == "turn_done" and e["seq"] > before_seq
+                for e in session.public()["events"]
+            )
+        )
+        new_users = [
+            e for e in session.public()["events"] if e["kind"] == "user" and e["seq"] > before_seq
+        ]
+        assert new_users[0]["data"] == {"text": "第二轮不带交接"}
+        assert "第二轮不带交接" in session_text(session)
+        assert "第二轮不带交接\n\n----- 交接背景结束" not in session_text(session)
+    finally:
+        manager.close_all()
+
+
+def test_set_model_falls_back_to_config_option_on_atomcode_unhandled(tmp_path, monkeypatch):
+    monkeypatch.setenv("MOCK_CONFIG_ONLY_MODELS", "1")
+    manager = AgentSessionManager(tmp_path, env=mock_env())
+    session = manager.create()
+    try:
+        # AtomCode 风格：set_model 返回 -32603 + data="unhandled request"，须回退 set_config_option
+        manager.set_model(session.id, "mock-flash")
+        assert session.model_id == "mock-flash"
+        manager.prompt(session.id, "只查模型")
+        wait_for(
+            lambda: session.status == "idle" and "当前模型：mock-flash" in session_text(session)
+        )
+
+        # 限流自动切换模型也走同一个 _apply_model，同样能在 config-only 内核上生效
+        manager.set_model(session.id, "mock-default")
+        before_seq = session.seq
+        manager.prompt(session.id, "测试限流切换")
+        wait_for(
+            lambda: any(
+                e["kind"] == "turn_done" and e["seq"] > before_seq
+                for e in session.public()["events"]
+            )
+        )
+        assert session.model_id == "mock-flash"
+        changed = [
+            e
+            for e in session.public()["events"]
+            if e["kind"] == "model_changed" and e["seq"] > before_seq
+        ]
+        assert changed and changed[-1]["data"]["reason"] == "quota_fallback"
+    finally:
+        manager.close_all()
+
+
+def test_sidecar_prompt_handoff_validation(tmp_path):
+    server, token = make_server(workspace=tmp_path / "ws", token="t", agent_env=mock_env())
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+
+    def call(method, path, body=None):
+        req = urllib.request.Request(
+            base + path,
+            method=method,
+            data=json.dumps(body).encode() if body is not None else None,
+            headers={"X-GG-Token": token, "Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.status, json.loads(resp.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    try:
+        _, created = call("POST", "/api/agent/sessions", {})
+        sid = created["session"]["id"]
+        code, _ = call("POST", f"/api/agent/sessions/{sid}/prompt", {"text": "hi", "handoff": 123})
+        assert code == 422
+        code, _ = call(
+            "POST", f"/api/agent/sessions/{sid}/prompt", {"text": "hi", "handoff": "x" * 24001}
+        )
+        assert code == 422
+        code, ok = call(
+            "POST",
+            f"/api/agent/sessions/{sid}/prompt",
+            {"text": "你好", "handoff": "用户：之前的背景"},
+        )
+        assert code == 202
+        users = [e for e in ok["session"]["events"] if e["kind"] == "user"]
+        assert users and users[-1]["data"]["text"] == "你好"
+        assert users[-1]["data"].get("handoff_chars") == len("用户：之前的背景")
+    finally:
+        server.shutdown()
+        server.server_close()

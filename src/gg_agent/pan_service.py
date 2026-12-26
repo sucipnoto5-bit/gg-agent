@@ -11,11 +11,17 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 import json
+import os
+import queue
 import re
+import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
 import webbrowser
 from pathlib import Path
@@ -30,8 +36,14 @@ from gg_agent.m1_downloader.pan_providers import (
 )
 
 SESSION_TTL = 30 * 60
+# 网页登录到达终态后，短暂保留结果供重复/并发轮询读取（避免前端重叠轮询把
+# 已成功的登录误报成 404 会话过期）；只缓存终态快照，不保留浏览器或回调服务。
+WEB_LOGIN_RESULT_TTL = 120.0
+WEB_LOGIN_RESULT_MAX = 64
 PERSONAL_MOUNT_PREFIX = "/__pan__/"
 SHARE_MOUNT_PREFIX = "/__pan_share__/"
+# 代理自动探测失败后冷却一段时间再试，避免用户中途开了代理却永远不被重新发现
+TG_PROXY_RETRY_COOLDOWN = 45.0
 
 _OAUTH_TOKEN_URLS = {
     "aliyun": "https://api.oplist.org/",
@@ -39,6 +51,96 @@ _OAUTH_TOKEN_URLS = {
     "onedrive": "https://api.oplist.org/",
     "dropbox": "https://api.oplist.org/",
 }
+
+# pan-engine 是独立 Go 进程，不继承浏览器/系统的代理开关；
+# 自动探测本机常见代理端口并验证能连通 Telegram，再下发给引擎。
+_TG_PROXY_PORTS = (7897, 7890, 10809, 2080, 7891, 8888, 33210, 1080)
+
+
+def _tg_proxy_candidates() -> list[str]:
+    out: list[str] = []
+
+    def add(v: str) -> None:
+        v = v.strip()
+        if v and v.startswith(("http://", "https://")) and v not in out:
+            out.append(v)
+
+    for key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        add(os.environ.get(key) or "")
+    if sys.platform == "win32":
+        with contextlib.suppress(Exception):
+            import winreg
+
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+            ) as key:
+                enabled = winreg.QueryValueEx(key, "ProxyEnable")[0]
+                server = str(winreg.QueryValueEx(key, "ProxyServer")[0] or "")
+            if enabled:
+                for part in server.split(";"):
+                    if "=" in part:
+                        scheme, host = part.split("=", 1)
+                        add(f"{scheme.strip()}://{host.strip()}")
+                    elif part.strip():
+                        add(f"http://{part.strip()}")
+    for port in _TG_PROXY_PORTS:
+        add(f"http://127.0.0.1:{port}")
+    return out
+
+
+def detect_tg_proxy(timeout: float = 1.5) -> str:
+    """并发探测本机代理，返回首个实测能连通 Telegram 的地址；没有则返回空串。
+
+    并发探测把最坏延迟压到一次 timeout；且一旦某个代理先探通立即返回，
+    不再等其余慢探测线程（daemon 线程到点自行结束），避免用户感知卡顿。
+    只有 Telegram 官方返回的 401/404 才算隧道连通，代理自身报 407 等错误不算。
+    """
+    candidates = _tg_proxy_candidates()
+    if not candidates:
+        return ""
+    results: queue.Queue[str] = queue.Queue()
+    build_opener = urllib.request.build_opener
+
+    def probe(proxy: str) -> None:
+        found = ""
+        try:
+            opener = build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+            with opener.open(
+                urllib.request.Request(
+                    "https://api.telegram.org/getMe", headers={"User-Agent": "Mozilla/5.0"}
+                ),
+                timeout=timeout,
+            ):
+                found = proxy
+        except urllib.error.HTTPError as e:
+            code = e.code
+            with contextlib.suppress(Exception):
+                e.close()
+            # 404/401 说明 CONNECT 隧道已打通 Telegram 官方 API；
+            # 407（代理要认证）/502 等是代理自身错误，不能当可用代理下发。
+            if code in (401, 404):
+                found = proxy
+        except Exception:
+            found = ""
+        results.put(found)
+
+    for proxy in candidates:
+        threading.Thread(target=probe, args=(proxy,), daemon=True, name="tg-proxy-probe").start()
+
+    # 所有候选同时探测，失败者也会回一个空串；收齐即返回，超时再兜底放弃。
+    deadline = time.monotonic() + timeout + 0.5
+    for _ in candidates:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            found = results.get(timeout=remaining)
+        except queue.Empty:
+            break
+        if found:
+            return found
+    return ""
 
 
 class PanServiceError(RuntimeError):
@@ -61,8 +163,13 @@ class PanService:
         self._sessions: dict[str, dict] = {}
         self._ol_checked: dict[str, dict] = {}
         self._web_logins: dict[str, object] = {}
+        self._web_login_results: dict[str, dict] = {}
         self._eng_checked: dict[str, dict] = {}
         self._eng_checking: set[str] = set()
+        self._tg_proxy: str | None = None  # None=待自动探测，""=无可用代理
+        self._tg_proxy_lock = threading.Lock()
+        self._tg_proxy_last_probe: float = 0.0
+        self._tg_open_session: str = ""
         self._lock = threading.Lock()
 
     # ------------------------------------------------------------------
@@ -89,14 +196,25 @@ class PanService:
 
     def _cleanup_sessions(self) -> None:
         now = time.time()
+        to_delete: list[int] = []
         with self._lock:
             stale = [k for k, v in self._sessions.items() if now - v["created_at"] > SESSION_TTL]
             for k in stale:
                 s = self._sessions.pop(k, None)
                 if s and s.get("route") == "openlist":
-                    # 顺手清理临时分享挂载，不留在 OpenList 里越积越多
-                    with contextlib.suppress(Exception):
-                        self.ol.client().delete_storage(int(s["storageId"]))
+                    # 顺手清理临时分享挂载，不留在 OpenList 里越积越多。
+                    # 只收集 id，网络删除放到锁外，避免慢请求阻塞所有会话/登录接口。
+                    with contextlib.suppress(KeyError, TypeError, ValueError):
+                        to_delete.append(int(s["storageId"]))
+        if not to_delete:
+            return
+        try:
+            ol = self.ol.client()
+        except Exception:
+            return
+        for sid in to_delete:
+            with contextlib.suppress(Exception):
+                ol.delete_storage(sid)
 
     def _new_session(self, data: dict) -> str:
         self._cleanup_sessions()
@@ -106,13 +224,17 @@ class PanService:
         return key
 
     def _get_session(self, key: str) -> dict:
+        now = time.time()
         with self._lock:
             s = self._sessions.get(key or "")
-        if not s or time.time() - s["created_at"] > SESSION_TTL:
+            if s and now - s["created_at"] <= SESSION_TTL:
+                s["created_at"] = now
+            else:
+                s = None
+        if not s:
             raise PanServiceError(
                 404, "share_session_expired", "分享会话已过期，请重新解析分享链接"
             )
-        s["created_at"] = time.time()
         return s
 
     # ------------------------------------------------------------------
@@ -183,13 +305,44 @@ class PanService:
             raise PanServiceError(502, "pan_engine_error", f"查询网盘账号状态失败：{e}") from e
         return {str(r.get("provider")): r for r in rows if isinstance(r, dict)}
 
+    def _refresh_engine_accounts(self, providers: list[str]) -> dict[str, tuple[dict, str, bool]]:
+        """并发向引擎校验已登录账号；单家失败不影响其余网盘，且不会串行累加 N×45s。"""
+        if not providers:
+            return {}
+
+        def one(pid: str) -> tuple[str, tuple[dict, str, bool]]:
+            try:
+                return pid, (self._engine().refresh_account(pid, force=True) or {}, "", False)
+            except PanEngineError as e:
+                return pid, ({}, str(e), True)
+            except Exception as e:
+                return pid, ({}, str(e), False)
+
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=min(6, len(providers)), thread_name_prefix="eng-refresh"
+        ) as pool:
+            return dict(pool.map(one, providers))
+
     def accounts(self, engine_configured: bool, refresh: bool = False) -> dict:
         engine_map = self._engine_accounts_map()
+        providers = pan_providers(engine_configured, openlist_configured=self.ol.configured)
+        # 一次刷新可能涉及多个已登录引擎账号，串行等待会让整排卡片卡住数分钟。
+        need_refresh = []
+        for p in providers:
+            if p["channel"] != "engine" or p["id"] == "mega":
+                continue
+            ea = dict(engine_map.get(p["id"]) or {})
+            cached = self._eng_checked.get(p["id"])
+            if cached:
+                ea.update(cached)
+            if ea.get("loggedIn") and (ea.get("expired") or refresh):
+                need_refresh.append(p["id"])
+        refreshed = self._refresh_engine_accounts(need_refresh)
         out: list[dict] = []
         ol_err = ""
         ol_storages: dict[str, dict] | None = None
 
-        for p in pan_providers(engine_configured, openlist_configured=self.ol.configured):
+        for p in providers:
             pid = p["id"]
             ch = p["channel"]
             if ch == "engine":
@@ -218,17 +371,18 @@ class PanService:
                 expired = bool(ea.get("expired"))
                 note = ""
                 if logged and (expired or refresh):
-                    if expired or (refresh and logged):
-                        try:
-                            ra = self._engine().refresh_account(pid, force=True) or {}
-                            ea.update(ra)
-                            self._eng_checked[pid] = {**ra, "checked": True}
-                            expired = bool(ra.get("expired"))
-                            logged = bool(ra.get("loggedIn", True))
-                        except PanEngineError as e:
-                            note = f"校验请求未成功（可能断网或风控）：{e}"
-                        except Exception as e:
-                            note = str(e)
+                    ra, err, is_engine_err = refreshed.get(pid, ({}, "", False))
+                    if err:
+                        note = (
+                            f"校验请求未成功（可能断网或风控）：{err}"
+                            if is_engine_err
+                            else str(err)
+                        )
+                    else:
+                        ea.update(ra)
+                        self._eng_checked[pid] = {**ra, "checked": True}
+                        expired = bool(ra.get("expired"))
+                        logged = bool(ra.get("loggedIn", True))
                 elif logged and not ea.get("checked") and not refresh:
                     # 本地存有凭证但本次会话尚未向网盘确认：放到后台做轻校验，
                     # 不阻塞账号列表返回（否则网络慢时整排卡片一直「加载中」）
@@ -403,31 +557,84 @@ class PanService:
     # ------------------------------------------------------------------
     # 网页登录 + 自动回调（拉起浏览器，自动取回 Cookie/Token）
     # ------------------------------------------------------------------
+    @staticmethod
+    def _web_login_terminal(state: str) -> bool:
+        return state in ("confirmed", "failed", "expired", "cancelled")
+
+    def _cache_web_login_result(self, sid: str, snap: dict) -> None:
+        """缓存终态快照，让重叠/迟到的轮询拿到同一结果而非误报 404。"""
+        now = time.time()
+        self._web_login_results[sid] = {"at": now, "snap": snap}
+        if len(self._web_login_results) > WEB_LOGIN_RESULT_MAX:
+            old = sorted(self._web_login_results, key=lambda k: self._web_login_results[k]["at"])[
+                : WEB_LOGIN_RESULT_MAX // 2
+            ]
+            for k in old:
+                self._web_login_results.pop(k, None)
+
     def _cleanup_web_logins(self) -> None:
+        now = time.time()
         with self._lock:
+            expired_results = [
+                k
+                for k, v in self._web_login_results.items()
+                if now - v["at"] > WEB_LOGIN_RESULT_TTL
+            ]
+            for k in expired_results:
+                self._web_login_results.pop(k, None)
             items = list(self._web_logins.items())
         for sid, sess in items:
             snap = sess.snapshot()
-            if snap["state"] in ("confirmed", "failed", "expired", "cancelled"):
+            if self._web_login_terminal(snap["state"]):
                 with self._lock:
-                    self._web_logins.pop(sid, None)
+                    if self._web_logins.get(sid) is sess:
+                        self._web_logins.pop(sid, None)
+                if snap["state"] != "cancelled":
+                    with self._lock:
+                        self._cache_web_login_result(sid, snap)
+
+    def _cancel_provider_web_logins(self, provider: str) -> None:
+        """同一网盘重复发起登录时先收掉上一个浏览器，避免多窗口与回调互相抢占。"""
+        with self._lock:
+            stale = [
+                sid
+                for sid, sess in self._web_logins.items()
+                if getattr(sess, "provider", "") == provider
+            ]
+            sessions = [self._web_logins.pop(sid) for sid in stale]
+        for sess in sessions:
+            with contextlib.suppress(Exception):
+                sess.cancel()
 
     def web_login_start(self, provider: str, client_id: str = "", client_secret: str = "") -> dict:
         from gg_agent.m1_downloader.oauth_login import OAUTH_SPECS, OAuthLoginSession
         from gg_agent.m1_downloader.web_login import WEB_LOGIN_SPECS, WebLoginSession
 
         provider = (provider or "").strip()
+        self._cleanup_web_logins()
         spec = WEB_LOGIN_SPECS.get(provider)
         if spec:
-            self._cleanup_web_logins()
-            sess = WebLoginSession(provider, self._apply_web_login)
+            start_url = spec["url"]
+            if spec.get("kind") == "oauth_tool":
+                from gg_agent.m1_downloader.web_login import _oauth_authorize_url
+
+                start_url = _oauth_authorize_url(
+                    str(spec.get("oauth_prefix") or ""),
+                    str(spec.get("oauth_driver") or ""),
+                )
+                if not start_url:
+                    raise PanServiceError(
+                        502, "oauth_url_failed", "暂时拿不到官方授权链接，请稍后重试"
+                    )
+            self._cancel_provider_web_logins(provider)
+            sess = WebLoginSession(provider, self._apply_web_login, start_url)
             with self._lock:
                 self._web_logins[sess.id] = sess
             sess.start()
             return {
                 "session": sess.id,
                 "provider": provider,
-                "url": spec["url"],
+                "url": start_url,
                 "label": spec["label"],
                 "state": "starting",
             }
@@ -437,7 +644,7 @@ class PanService:
                 osess = OAuthLoginSession(provider, self._apply_web_login, client_id, client_secret)
             except Exception as e:
                 raise PanServiceError(400, "missing_client_id", str(e)) from e
-            self._cleanup_web_logins()
+            self._cancel_provider_web_logins(provider)
             with self._lock:
                 self._web_logins[osess.id] = osess
             osess.start()
@@ -471,6 +678,12 @@ class PanService:
             fields = {"cookie": cred.get("cookie")} if provider in ("115", "uc") else cred
             r = self.login_form(provider, fields)
             return r.get("account") or {}
+        if kind == "yidong_auth":
+            auth = str(cred.get("authorization") or "").strip()
+            if not auth:
+                raise PanServiceError(400, "empty_token", "未能从网页抓到移动云盘授权")
+            r = self.login_form(provider, {"authorization": auth})
+            return r.get("account") or {}
         if kind in ("aliyun", "oauth_refresh"):
             rt = str(cred.get("refresh_token") or "").strip()
             if not rt:
@@ -480,19 +693,28 @@ class PanService:
         raise PanServiceError(400, "web_login_unsupported", "不支持的网页登录回填方式")
 
     def web_login_poll(self, session: str) -> dict:
+        sid = session or ""
         with self._lock:
-            sess = self._web_logins.get(session or "")
-        if sess is None:
-            raise PanServiceError(404, "web_login_expired", "网页登录会话不存在或已结束")
+            sess = self._web_logins.get(sid)
+            if sess is None:
+                cached = self._web_login_results.get(sid)
+                if cached and time.time() - cached["at"] <= WEB_LOGIN_RESULT_TTL:
+                    return cached["snap"]
+                raise PanServiceError(404, "web_login_expired", "网页登录会话不存在或已结束")
         snap = sess.snapshot()
-        if snap["state"] in ("confirmed", "failed", "expired", "cancelled"):
+        if self._web_login_terminal(snap["state"]):
             with self._lock:
-                self._web_logins.pop(session, None)
+                if self._web_logins.get(sid) is sess:
+                    self._web_logins.pop(sid, None)
+                if snap["state"] != "cancelled":
+                    self._cache_web_login_result(sid, snap)
         return snap
 
     def web_login_cancel(self, session: str) -> dict:
+        sid = session or ""
         with self._lock:
-            sess = self._web_logins.pop(session or "", None)
+            sess = self._web_logins.pop(sid, None)
+            self._web_login_results.pop(sid, None)
         if sess is not None:
             sess.cancel()
         return {"ok": True}
@@ -502,6 +724,7 @@ class PanService:
         with self._lock:
             sessions = list(self._web_logins.values())
             self._web_logins.clear()
+            self._web_login_results.clear()
         for sess in sessions:
             with contextlib.suppress(Exception):
                 sess.cancel()
@@ -934,6 +1157,9 @@ class PanService:
                 "isDir": bool(e.get("isDir")),
                 "size": e.get("size", 0) if e.get("size", 0) is not None else 0,
                 "path": str(e.get("path") or e.get("name") or ""),
+                # 夸克引擎按「条目完全一致」回查文件信息；丢掉 modTime 会让
+                # 子目录里的文件提交下载时报「找不到这个文件的信息，请重新解析」。
+                "modTime": int(e.get("modTime") or 0),
             }
             for e in entries
         ]
@@ -1083,6 +1309,9 @@ class PanService:
                     "path": str(
                         e.get("path") or f"{name}/{e.get('name')}" if name else str(e.get("name"))
                     ),
+                    # 必须原样透传：夸克引擎用整条 Entry（含 modTime/path）回查缓存，
+                    # 少字段就会「找不到这个文件的信息，请重新解析」。
+                    "modTime": int(e.get("modTime") or 0),
                 }
                 for e in items
             ]
@@ -1202,7 +1431,10 @@ class PanService:
             if not token:
                 raise PanServiceError(401, "login_required", "转存到阿里云盘需要先登录阿里云盘")
             uc = extra.AliyunClient(token)
-            did, parent_id = uc.ensure_dir_path(target_dir)
+            try:
+                did, parent_id = uc.ensure_dir_path(target_dir)
+            except Exception as e:
+                raise PanServiceError(502, "pan_save_failed", f"阿里云盘目标目录不可用：{e}") from e
             saved = []
             errs = []
             for e in entries:
@@ -1415,8 +1647,10 @@ class PanService:
                     import urllib.error as _ue
 
                     if isinstance(e, _ue.HTTPError) and e.code in (401, 403) and attempt < 3:
-                        fresh = ol.raw_url(full)
-                        if fresh != url:
+                        fresh = str(ol.raw_url(full) or "")
+                        if fresh.startswith("/"):
+                            fresh = ol.base_url + fresh
+                        if fresh and fresh != url:
                             url = fresh
                             continue
                     raise
@@ -1504,14 +1738,53 @@ class PanService:
     # ------------------------------------------------------------------
     # Telegram（映射引擎 tg* 协议）
     # ------------------------------------------------------------------
+    def _ensure_tg_proxy(self, eng) -> str:
+        """单飞探测本机 Telegram 代理；首次未找到时按冷却时间重试，避免永久缓存空结果。"""
+        with self._tg_proxy_lock:
+            now = time.monotonic()
+            if self._tg_proxy is None or (
+                not self._tg_proxy
+                and self._tg_proxy_last_probe
+                and now - self._tg_proxy_last_probe >= TG_PROXY_RETRY_COOLDOWN
+            ):
+                self._tg_proxy_last_probe = now
+                self._tg_proxy = detect_tg_proxy()
+                if self._tg_proxy:
+                    with contextlib.suppress(Exception):
+                        eng.tg_config(self._tg_proxy)
+            return self._tg_proxy or ""
+
     def tg(self, body: dict) -> dict:
         action = str(body.get("action") or "status")
         try:
             eng = self._engine()
             if action == "status":
-                return {"status": eng.tg_status()}
+                return {"status": eng.tg_status(), "proxy": self._ensure_tg_proxy(eng)}
             if action == "config":
-                return {"result": eng.tg_config(str(body.get("proxy") or ""))}
+                proxy = str(body.get("proxy") or "").strip()
+                with self._tg_proxy_lock:
+                    self._tg_proxy = proxy
+                    self._tg_proxy_last_probe = time.monotonic()
+                return {"result": eng.tg_config(proxy), "proxy": proxy}
+            self._ensure_tg_proxy(eng)
+            if action == "set_api":
+                try:
+                    api_id = int(body.get("apiId") or 0)
+                except (TypeError, ValueError):
+                    raise PanServiceError(400, "invalid_api", "api_id 应该是纯数字") from None
+                api_hash = str(body.get("apiHash") or "").strip()
+                if api_id < 0:
+                    raise PanServiceError(400, "invalid_api", "api_id 应该是纯数字")
+                if api_id and (
+                    len(api_hash) != 32 or any(c not in "0123456789abcdefABCDEF" for c in api_hash)
+                ):
+                    raise PanServiceError(
+                        400,
+                        "invalid_api",
+                        "api_hash 应该是 32 位字母数字"
+                        "（在 my.telegram.org → API development tools 复制）",
+                    )
+                return {"status": eng.tg_set_api(api_id, api_hash if api_id else "")}
             if action == "login_qr":
                 return {"state": eng.tg_login_qr()}
             if action == "login_state":
@@ -1534,6 +1807,10 @@ class PanService:
                 return {"ok": True}
             if action == "logout":
                 eng.tg_logout()
+                if self._tg_open_session:
+                    with contextlib.suppress(Exception):
+                        eng.tg_close(self._tg_open_session)
+                    self._tg_open_session = ""
                 return {"ok": True}
             if action == "open":
                 url = str(body.get("url") or "").strip()
@@ -1543,6 +1820,13 @@ class PanService:
                 session_id = str(opened.get("sessionId") or "")
                 kind = str(body.get("kind") or "file")
                 scanned = eng.tg_scan(session_id, kind=kind, limit=200) if session_id else {}
+                # 只关闭上一次解析留下的会话：本次会话还带着 sessionId 供下载使用。
+                if session_id and session_id != self._tg_open_session:
+                    prev = self._tg_open_session
+                    if prev:
+                        with contextlib.suppress(Exception):
+                            eng.tg_close(prev)
+                    self._tg_open_session = session_id
                 return {"opened": opened, "scan": scanned}
             if action == "download":
                 ids = [str(x) for x in (body.get("ids") or [])]

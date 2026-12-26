@@ -226,13 +226,9 @@ class UCClient:
         code = d.get("code", 0)
         if code in (31001, 31002, 31003, 401) or d.get("status") == 401:
             raise ExtraPanError("UC 登录态已失效，请重新粘贴最新 Cookie 登录", "login_expired")
-        if code != 0 and d.get("status") not in (None, 200) and "data" not in d:
-            raise ExtraPanError(
-                f"UC 接口返回错误：{d.get('message') or d.get('msg') or code}（code={code}）"
-            )
         if code != 0:
             raise ExtraPanError(
-                f"UC 接口返回错误：{d.get('message') or d.get('msg') or '未知原因'}（code={code}）"
+                f"UC 接口返回错误：{d.get('message') or d.get('msg') or code}（code={code}）"
             )
         return d.get("data") or {}
 
@@ -372,7 +368,7 @@ class UCClient:
             if rel_parent:
                 sub_dir = target_dir.rstrip("/") + "/" + rel_parent
             groups.setdefault((str(it.get("pdirFid") or "0"), sub_dir), []).append(it)
-        total_saved = 0
+        saved: list[dict] = []
         errs: list[str] = []
         for (pdir_fid, sub_dir), group in groups.items():
             did = self.ensure_dir(sub_dir)
@@ -392,14 +388,15 @@ class UCClient:
                     task_id = str(sr.get("task_id") or "")
                     if task_id:
                         self._wait_task(task_id)
-                    total_saved += len(batch)
+                    # 按真实成功的批次记账，避免前面批次失败时把失败项顶进 saved
+                    saved.extend({"name": str(x.get("name") or "")} for x in batch)
                 except ExtraPanError as e:
                     for x in batch:
                         errs.append(f"{x.get('name')}: {e}")
         return {
             "dir": target_dir,
-            "count": total_saved,
-            "saved": [{"name": x["name"]} for x in items[:total_saved]] if total_saved else [],
+            "count": len(saved),
+            "saved": saved,
             "errors": errs,
         }
 

@@ -17,9 +17,31 @@ import secrets
 import shutil
 import subprocess
 import sys
+import time
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def wait_sidecar_ready(
+    port: int, token: str, proc: subprocess.Popen, timeout: float = 25.0
+) -> bool:
+    """等后端 /health 真正常 200 再启动前端，避免页面先打开闪“后台没有启动成功”。"""
+    deadline = time.monotonic() + timeout
+    url = f"http://127.0.0.1:{port}/health"
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            return False
+        try:
+            req = urllib.request.Request(url, headers={"X-GG-Token": token})
+            with urllib.request.urlopen(req, timeout=0.5) as resp:  # noqa: S310 仅本机回环
+                if resp.status == 200:
+                    return True
+        except Exception:
+            pass
+        time.sleep(0.1)
+    return False
 
 
 def build_env(workspace: str, port: int, token: str) -> dict[str, str]:
@@ -51,15 +73,25 @@ def main() -> int:
         cwd=ROOT,
         env=env,
     )
+    frontend = None
     try:
+        # 顺序必须是：后端绑定端口并通过 /health → 再启动 Vite/浏览器入口。
+        # 以前两者同时拉起，Vite 先就绪时页面首次 /api/status 会连到空端口，
+        # 界面就闪“后台没有启动成功”。
+        if not wait_sidecar_ready(args.port, token, sidecar):
+            print(
+                f"后台侧车没有在 25 秒内就绪（端口 {args.port}），前端先不启动；"
+                "请看上面的侧车日志。",
+                file=sys.stderr,
+            )
+            return 1
         frontend = subprocess.Popen(
             [npm, "run", "dev"],
             cwd=ROOT / "frontend",
             env=env,
         )
-    except Exception:
-        sidecar.terminate()
-        raise
+    except KeyboardInterrupt:
+        return 0
     print("打开 http://127.0.0.1:1420 即可，不用填任何密钥。Ctrl+C 停止。")
     try:
         return frontend.wait()
@@ -67,9 +99,11 @@ def main() -> int:
         return 0
     finally:
         for proc in (frontend, sidecar):
-            if proc.poll() is None:
+            if proc is not None and proc.poll() is None:
                 proc.terminate()
         for proc in (frontend, sidecar):
+            if proc is None:
+                continue
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:

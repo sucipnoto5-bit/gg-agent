@@ -505,6 +505,11 @@ export function PanHub({ onJob, initialText, refreshKey }: PanHubProps) {
               >
                 <FileDown size={15} /> 下载选中到本地
               </button>
+              {!shareRes.canDownload && !shareRes.canTransfer && shareRes.downloadNote && (
+                <button className="primary" onClick={() => setModalId(shareRes.provider)}>
+                  立即登录 {shareRes.providerName}
+                </button>
+              )}
               {shareRes.canTransfer && (
                 <button className="primary" disabled={actionBusy || !selectedEntries.length} onClick={doSave}>
                   <Save size={15} /> 转存到我的{shareRes.providerName}
@@ -632,6 +637,8 @@ function ProviderModal({
   const [clientSecret, setClientSecret] = useState("");
   const webTimerRef = useRef<number | undefined>(undefined);
   const webSessionRef = useRef<string>("");
+  const webPollingRef = useRef(false);
+  const unmountedRef = useRef(false);
 
   // 网盘内文件浏览状态
   const [driveData, setDriveData] = useState<PanDriveListResult | null>(null);
@@ -641,7 +648,9 @@ function ProviderModal({
 
   const timerRef = useRef<number | undefined>(undefined);
   useEffect(() => {
+    unmountedRef.current = false;
     return () => {
+      unmountedRef.current = true;
       window.clearInterval(timerRef.current);
       window.clearInterval(webTimerRef.current);
       if (webSessionRef.current) {
@@ -666,8 +675,20 @@ function ProviderModal({
     setBusy(true);
     stopTimer();
     stopWebTimer();
+    // 重复发起登录时先收掉上一次的浏览器会话，避免残留进程与回调抢占
+    if (webSessionRef.current) {
+      const prev = webSessionRef.current;
+      webSessionRef.current = "";
+      void api.panWebLoginCancel(prev).catch(() => undefined);
+    }
     try {
       const r = await api.panWebLoginStart(provider.id, clientId.trim(), clientSecret.trim());
+      // 组件在等待后端起浏览器期间卸载时，立刻收掉刚创建的会话，避免残留浏览器进程
+      if (unmountedRef.current) {
+        void api.panWebLoginCancel(r.session).catch(() => undefined);
+        return;
+      }
+      webPollingRef.current = false;
       webSessionRef.current = r.session;
       setWebLogin({
         session: r.session,
@@ -676,10 +697,15 @@ function ProviderModal({
           ? `已打开官方授权页，回调地址：${r.redirectUri}，授权完成后会自动回传…`
           : "已打开浏览器，请在弹出的网页中登录…",
       });
+      let pollFailures = 0;
       webTimerRef.current = window.setInterval(() => {
+        // 后端响应慢于轮询间隔时跳过本轮，避免重叠轮询把已确认的终态误报成 404
+        if (webPollingRef.current) return;
+        webPollingRef.current = true;
         api
           .panWebLoginPoll(r.session)
           .then((st) => {
+            pollFailures = 0;
             if (st.state === "confirmed") {
               stopWebTimer();
               webSessionRef.current = "";
@@ -697,10 +723,16 @@ function ProviderModal({
             }
           })
           .catch((e) => {
+            // 单次轮询抖动不应中断 5 分钟授权窗口，连续失败才提示
+            pollFailures += 1;
+            if (pollFailures < 3) return;
             stopWebTimer();
             webSessionRef.current = "";
             setWebLogin(null);
             setError(errorText(e));
+          })
+          .finally(() => {
+            webPollingRef.current = false;
           });
       }, 1500);
     } catch (e) {
@@ -732,6 +764,10 @@ function ProviderModal({
       setQrState("waiting");
       if (!r.image && (r.link || r.link2)) {
         setQrState("oauth");
+      }
+      if (mode?.auto_open && (r.link || r.link2)) {
+        setQrState("oauth");
+        void api.panOpenExternal(r.link || r.link2!).catch((e) => setError(errorText(e)));
       }
       timerRef.current = window.setInterval(() => {
         api
@@ -809,23 +845,6 @@ function ProviderModal({
     }
   };
 
-  const doCheck = async () => {
-    setBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      const r = await api.panAccounts(true);
-      const me = r.accounts.find((a) => a.provider === provider.id);
-      onLoginSuccess();
-      if (me?.loggedIn) setNotice(`校验通过：${me.nickname || "在线正常"}${me.note ? `（${me.note}）` : ""}`);
-      else setNotice(`当前未登录或登录不可用：${me?.note || "请重新登录"}`);
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const loadDrive = async (path = "") => {
     setDriveBusy(true);
     setDriveErr("");
@@ -890,15 +909,27 @@ function ProviderModal({
               <p className="muted">{mode.hint}</p>
               {!qr && (
                 <button className="primary" disabled={busy} onClick={startQr}>
-                  {busy ? "正在获取二维码…" : `获取${provider.name}登录二维码`}
+                  {busy
+                    ? mode.auto_open
+                      ? "正在打开官方授权页…"
+                      : "正在获取二维码…"
+                    : mode.auto_open
+                      ? `网页登录 ${provider.name}`
+                      : `获取${provider.name}登录二维码`}
                 </button>
               )}
               {qr && (
                 <>
-                  {qr.image && <img src={qr.image} alt="扫码登录二维码" width={220} height={220} />}
+                  {!mode.auto_open && qr.image && (
+                    <img src={qr.image} alt="扫码登录二维码" width={220} height={220} />
+                  )}
                   {qr.link && (
-                    <button className="primary" onClick={() => api.panOpenExternal(qr.link!).catch((e) => setError(errorText(e)))}>
-                      <ExternalLink size={15} /> 在浏览器打开授权页（点我跳转）
+                    <button
+                      className={mode.auto_open ? "small-btn" : "primary"}
+                      onClick={() => api.panOpenExternal(qr.link!).catch((e) => setError(errorText(e)))}
+                    >
+                      <ExternalLink size={15} />
+                      {mode.auto_open ? "重新打开授权页" : "在浏览器打开授权页（点我跳转）"}
                     </button>
                   )}
                   {qr.link2 && qr.link2 !== qr.link && (
@@ -911,7 +942,10 @@ function ProviderModal({
                   )}
                   <p>
                     {qrState === "waiting" && "正在等待扫码…"}
-                    {qrState === "oauth" && "已打开本机授权监听，请在浏览器或手机扫码完成授权，页面会自动更新…"}
+                    {qrState === "oauth" &&
+                      (mode.auto_open
+                        ? "已打开官方授权页，请在浏览器登录并点「授权」，完成后会自动回传…"
+                        : "已打开本机授权监听，请在浏览器或手机扫码完成授权，页面会自动更新…")}
                     {qrState === "scanned" && "已扫码，请在手机上点「确认登录」。"}
                     {qrState === "confirmed" && "已登录成功！"}
                     {qrState === "expired" && "二维码已过期，请重新出码。"}
@@ -1004,26 +1038,19 @@ function ProviderModal({
             </strong>
             {account?.note && <p className="muted small" style={{ margin: "4px 0 0" }}>{account.note}</p>}
           </div>
-          {provider.id !== "mega" && (
+          {provider.id !== "mega" && isLogged && (
             <div className="row">
-              <button className="small-btn" disabled={busy} onClick={doCheck}>
-                校验登录态
-              </button>
-              {isLogged && (
-                <>
-                  {provider.channel === "openlist" && (
-                    <button className="small-btn" disabled={busy} onClick={() => loadDrive("")}>
-                      浏览我的网盘文件
-                    </button>
-                  )}
-                  <button className="small-btn" disabled={busy} onClick={() => setForceForm((v) => !v)}>
-                    {forceForm ? "取消切换" : "换号 / 重登"}
-                  </button>
-                  <button className="small-btn danger" disabled={busy} onClick={doLogout}>
-                    退出登录
-                  </button>
-                </>
+              {provider.channel === "openlist" && (
+                <button className="small-btn" disabled={busy} onClick={() => loadDrive("")}>
+                  浏览我的网盘文件
+                </button>
               )}
+              <button className="small-btn" disabled={busy} onClick={() => setForceForm((v) => !v)}>
+                {forceForm ? "取消切换" : "换号 / 重登"}
+              </button>
+              <button className="small-btn danger" disabled={busy} onClick={doLogout}>
+                退出登录
+              </button>
             </div>
           )}
         </div>
@@ -1190,33 +1217,85 @@ function ProviderModal({
 /* --------------------------------------------------------------------------
  * Telegram 登录与频道下载弹窗（对接 pan-engine tg* 协议）
  * ------------------------------------------------------------------------ */
+type TgUser = { id?: number; username?: string; firstName?: string; lastName?: string; phone?: string };
+type TgLoginState = {
+  stage?: string;
+  qr?: string;
+  qrImage?: string;
+  qrSeq?: number;
+  expiresIn?: number;
+  codeVia?: string;
+  codeLen?: number;
+  hint?: string;
+  error?: string;
+  user?: TgUser;
+};
+type TgStatus = {
+  hasApi?: boolean;
+  builtinApi?: boolean;
+  customApi?: boolean;
+  apiId?: number;
+  loggedIn?: boolean;
+  user?: TgUser;
+  login?: string;
+};
+
 function TelegramModal({ onClose }: { onClose: () => void }) {
-  const [status, setStatus] = useState<Record<string, unknown>>({});
-  const [tab, setTab] = useState<"phone" | "qr">("phone");
-  const [phone, setPhone] = useState("");
-  const [code, setCode] = useState("");
+  const [status, setStatus] = useState<TgStatus>({});
+  const [statusLoaded, setStatusLoaded] = useState(false);
   const [password, setPassword] = useState("");
   const [stage, setStage] = useState("");
   const [proxy, setProxy] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
+  const [loginState, setLoginState] = useState<TgLoginState | null>(null);
   const [tgUrl, setTgUrl] = useState("");
   const [tgItems, setTgItems] = useState<Array<{ id: string | number; name?: string; title?: string; size?: number }>>([]);
   const [tgSession, setTgSession] = useState("");
   const timerRef = useRef<number | undefined>(undefined);
+  const autoStarted = useRef(false);
 
   const refresh = useCallback(() => {
     api
       .panTg({ action: "status" })
-      .then((r) => setStatus((r.status as Record<string, unknown>) || {}))
-      .catch((e) => setErr(errorText(e)));
+      .then((r) => {
+        setStatus((r.status as TgStatus) || {});
+        if (r.proxy) setProxy((prev) => prev || String(r.proxy));
+      })
+      .catch((e) => setErr(errorText(e)))
+      .finally(() => setStatusLoaded(true));
   }, []);
 
   useEffect(() => {
     refresh();
     return () => window.clearInterval(timerRef.current);
   }, [refresh]);
+
+  const handleLoginState = useCallback(
+    (st: TgLoginState, fromPoll = false) => {
+      if (!fromPoll) setLoginState(st);
+      else setLoginState((prev) => ({ ...prev, ...st }));
+      if (st.stage) setStage(st.stage);
+      if (st.stage === "error") {
+        window.clearInterval(timerRef.current);
+        setLoginState(null);
+        setMsg("");
+        setErr(st.error || "Telegram 登录失败，请重试");
+      } else if (st.stage === "done") {
+        window.clearInterval(timerRef.current);
+        setErr("");
+        setMsg("Telegram 登录成功！");
+        setLoginState(null);
+        refresh();
+      } else if (st.stage === "password") {
+        setMsg("该账号开启了两步验证，请输入两步验证密码。");
+      } else if (st.stage === "qr" && !fromPoll) {
+        setMsg("");
+      }
+    },
+    [refresh],
+  );
 
   const call = async (body: { action: string; [key: string]: unknown }) => {
     setBusy(true);
@@ -1232,88 +1311,65 @@ function TelegramModal({ onClose }: { onClose: () => void }) {
     }
   };
 
-  const sendCode = async () => {
-    const r = await call({ action: "send_code", phone });
-    if (r) {
-      const st = (r.state as { stage?: string }) || {};
-      setStage(st.stage || "code");
-      setMsg("验证码已发送（在 Telegram 客户端或短信里查收），填入后点「提交验证码」。");
-    }
-  };
-
-  const signIn = async () => {
-    const r = await call({ action: "sign_in", code: code.trim() });
-    if (r) {
-      const st = (r.state as { stage?: string }) || {};
-      setStage(st.stage || "");
-      if (st.stage === "password") setMsg("账号开启了两步验证，请输入两步验证密码。");
-      else if (st.stage === "done" || st.stage === "ok") {
-        setMsg("Telegram 登录成功！");
-        refresh();
-      } else {
-        setMsg(`当前登录阶段：${st.stage || "已提交，请稍候"}`);
-        refresh();
-      }
-    }
-  };
-
   const sendPassword = async () => {
     const r = await call({ action: "password", password });
     if (r) {
       setPassword("");
-      setMsg("已提交两步验证密码。");
-      refresh();
+      const st = (r.state as TgLoginState) || {};
+      handleLoginState(st);
+      if (st.stage !== "done" && st.stage !== "error") setMsg("已提交两步验证密码，请稍候…");
     }
   };
 
   const startQr = async () => {
+    autoStarted.current = true;
+    window.clearInterval(timerRef.current);
+    setErr("");
+    setMsg("");
+    setLoginState(null);
+    setStage("");
     const r = await call({ action: "login_qr" });
     if (r) {
-      setMsg("二维码登录已发起，在另一台已登录 Telegram 的设备上扫码确认；下方会自动刷新登录状态。");
-      window.clearInterval(timerRef.current);
+      const st = (r.state as TgLoginState) || {};
+      handleLoginState(st);
+      if (st.stage === "error") return;
       timerRef.current = window.setInterval(() => {
-        api.panTg({ action: "login_state" }).then((s) => {
-          const st = (s.state as { stage?: string }) || {};
-          if (st.stage) setStage(st.stage);
-        }).catch(() => undefined);
-        refresh();
-      }, 3000);
+        api
+          .panTg({ action: "login_state" })
+          .then((s) => {
+            const cur = (s.state as TgLoginState) || {};
+            handleLoginState(cur, true);
+          })
+          .catch((e) => setErr(errorText(e)));
+      }, 2000);
     }
   };
 
+  useEffect(() => {
+    if (statusLoaded && !status.loggedIn && status.hasApi && !autoStarted.current) {
+      autoStarted.current = true;
+      void startQr();
+    }
+    // startQr 由组件内状态驱动，只在状态首次加载后触发一次自动出码
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [statusLoaded, status.loggedIn, status.hasApi]);
+
   const logged = Boolean(status.loggedIn);
+  const hasApi = Boolean(status.hasApi);
+  const user = status.user;
+  const userLabel = user
+    ? [user.firstName, user.lastName].filter(Boolean).join(" ") ||
+      (user.username ? `@${user.username}` : "")
+    : "";
 
   return (
     <Panel title="Telegram 登录与频道文件" center wide onClose={onClose}>
       <div className="pan-modal-body">
-        <div className="pan-account-card">
-          <div>
-            <strong>{logged ? "已登录 Telegram 账号" : "未登录（公开频道可免登录直下）"}</strong>
-            <p className="muted small">
-              API 配置：{status.hasApi ? "已就绪" : "未配置"} · 阶段：{String(status.stage || stage || "—")}
-            </p>
-          </div>
-          <div className="row">
-            <button className="small-btn" onClick={refresh}>刷新状态</button>
-            {logged && (
-              <button
-                className="small-btn danger"
-                onClick={async () => {
-                  await call({ action: "logout" });
-                  refresh();
-                }}
-              >
-                退出登录
-              </button>
-            )}
-          </div>
-        </div>
-
         <details className="download-advanced">
-          <summary>网络代理设置（连接不上 Telegram 时配置）</summary>
+          <summary>网络代理设置（已自动探测本机代理，一般无需填写）</summary>
           <div className="row">
-            <input placeholder="例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080" value={proxy} onChange={(e) => setProxy(e.target.value)} />
-            <button className="small-btn" disabled={busy} onClick={() => call({ action: "config", proxy }).then(() => setMsg("代理配置已提交"))}>
+            <input placeholder="例如 http://127.0.0.1:7897" value={proxy} onChange={(e) => setProxy(e.target.value)} />
+            <button className="small-btn" disabled={busy} onClick={() => call({ action: "config", proxy }).then((r) => setMsg(r ? `代理已生效：${r.proxy || "直连"}` : "代理配置已提交"))}>
               保存代理
             </button>
           </div>
@@ -1324,37 +1380,53 @@ function TelegramModal({ onClose }: { onClose: () => void }) {
 
         {!logged && (
           <div className="pan-login-area">
-            <div className="row pan-mode-tabs">
-              <button className={`small-btn ${tab === "phone" ? "active" : ""}`} onClick={() => setTab("phone")}>手机号验证码登录</button>
-              <button className={`small-btn ${tab === "qr" ? "active" : ""}`} onClick={() => setTab("qr")}>扫码授权登录</button>
-            </div>
-            {tab === "phone" ? (
-              <div className="pan-form-col">
-                <label>手机号（含国家区号，如 +8613800138000）</label>
+            <div className="pan-form-col">
+              {loginState?.qrImage ? (
+                <>
+                  <img src={loginState.qrImage} alt="Telegram 登录二维码" width={220} height={220} />
+                  <p className="muted small">
+                    用已经登录 Telegram 的手机或电脑客户端扫码确认登录。
+                    {loginState.expiresIn ? `二维码约 ${loginState.expiresIn} 秒后自动刷新。` : "过期后会自动刷新。"}
+                  </p>
+                  <div className="row">
+                    <button className="small-btn" disabled={busy} onClick={startQr}>重新获取二维码</button>
+                  </div>
+                </>
+              ) : statusLoaded && !hasApi ? (
+                <p className="muted small">当前网盘引擎未内置 Telegram 登录能力，更新引擎后再试。</p>
+              ) : (
+                <button className="primary" disabled={busy} onClick={startQr}>
+                  {busy ? "正在获取登录二维码…" : "获取登录二维码"}
+                </button>
+              )}
+              {stage === "password" && (
                 <div className="row">
-                  <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+8613800138000" />
-                  <button className="primary small-btn" disabled={busy || !phone.trim()} onClick={sendCode}>发送验证码</button>
+                  <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="两步验证密码" />
+                  <button className="primary small-btn" disabled={busy || !password} onClick={sendPassword}>提交密码</button>
                 </div>
-                {(stage === "code" || code) && (
-                  <div className="row">
-                    <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="输入收到的验证码" />
-                    <button className="primary small-btn" disabled={busy || !code.trim()} onClick={signIn}>提交验证码</button>
-                  </div>
-                )}
-                {(stage === "password" || password) && (
-                  <div className="row">
-                    <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="两步验证密码" />
-                    <button className="primary small-btn" disabled={busy || !password} onClick={sendPassword}>提交密码</button>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="pan-form-col">
-                <button className="primary" disabled={busy} onClick={startQr}>开始扫码授权登录</button>
-                <p className="muted small">扫码登录状态：{stage || "未开始"}（授权码/扫码状态由 Telegram 服务器返回）</p>
-              </div>
-            )}
+              )}
+            </div>
           </div>
+        )}
+        {logged && (
+          <p className="muted small">
+            已登录 Telegram{userLabel ? `：${userLabel}` : ""}
+            <button
+              className="small-btn"
+              style={{ marginLeft: 8 }}
+              disabled={busy}
+              onClick={async () => {
+                await call({ action: "logout" });
+                autoStarted.current = true;
+                setLoginState(null);
+                setStage("");
+                setMsg("");
+                refresh();
+              }}
+            >
+              退出登录
+            </button>
+          </p>
         )}
 
         <div className="panhub-share-box" style={{ marginTop: 12 }}>

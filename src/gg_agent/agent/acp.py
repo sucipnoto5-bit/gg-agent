@@ -2,7 +2,7 @@
 
 Sato 定版：内置 Agent 要像 Claude Code / Codex 那样工作，但不自研
 LLM loop——gg-agent 做 ACP 客户端，插拔用户本机已装的内核：
-codex-acp / claude-agent-acp / gemini --acp / dsh --profile acp。
+codex-acp / claude-agent-acp / gemini --acp / dsh --profile acp / codebuddy --acp / atomcode acp。
 没装任何内核时明说并降级确定性流水线（前端本地指令），不假装有模型。
 
 安全形状：
@@ -21,6 +21,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -33,6 +34,8 @@ from pathlib import Path
 
 PROTOCOL_VERSION = 1
 PERMISSION_TIMEOUT_SECONDS = 600.0
+# 单个模型触发限流/配额 429 时，最多额外尝试的候选模型数（防止遍历几十个模型刷请求）
+MAX_QUOTA_FALLBACKS = 4
 MAX_EVENTS_PER_SESSION = 2000
 
 
@@ -79,6 +82,28 @@ KNOWN_KERNELS: tuple[KernelSpec, ...] = (
         ("--profile", "acp"),
         install_hint="npm install -g @deepseek-ai/dsh（并在 dsh 配置里配好模型 provider/key）",
     ),
+    # CodeBuddy CLI 自带 ACP v1 服务端（`codebuddy --acp`，ndJsonStream over stdio），
+    # 登录态复用 `~/.codebuddy`；session/new 前要求已登录。
+    KernelSpec(
+        "codebuddy",
+        "CodeBuddy",
+        "codebuddy",
+        ("--acp",),
+        install_hint=(
+            "npm install -g @tencent-ai/codebuddy-code --registry=https://registry.npmjs.org"
+            "（并登录 CodeBuddy）"
+        ),
+    ),
+    # AtomCode（atomgit，5.3+）内置隐藏 ACP v1/v2 服务端子命令 `atomcode acp`；
+    # 登录态复用 ~/.atomcode/auth.toml，模型通过 configOptions(category=model) +
+    # session/set_config_option 暴露与切换。
+    KernelSpec(
+        "atomcode",
+        "AtomCode",
+        "atomcode",
+        ("acp", "--no-telemetry"),
+        install_hint="安装 AtomCode CLI 后运行 atomcode login 登录（内置 atomcode acp 子命令）",
+    ),
 )
 
 
@@ -122,7 +147,35 @@ def discover_kernels(env: dict | None = None, which=shutil.which) -> list[dict]:
 
 
 class AcpError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, code: int | None = None, status: int | None = None):
+        super().__init__(message)
+        self.code = code
+        self.status = status
+
+
+# CodeBuddy CLI 与 WorkBuddy 共用 CODEBUDDY_* 前缀：WorkBuddy 宿主会注入
+# 会话/模型/MCP 等内部变量（如 CODEBUDDY_CURRENT_MODEL_ID 指向宿主当前模型、
+# CODEBUDDY_FORCE_LITE_WB_BUNDLE 让内核直接退出），不能透传给内核。
+# 只保留真正属于 CodeBuddy CLI 用户配置的几项。
+_CODEBUDDY_ENV_ALLOWLIST = frozenset(
+    {
+        "CODEBUDDY_API_KEY",
+        "CODEBUDDY_BASE_URL",
+        "CODEBUDDY_MODEL",
+        "CODEBUDDY_CONFIG_DIR",
+        "CODEBUDDY_HOME",
+        "CODEBUDDY_AUTH_TOKEN",
+    }
+)
+
+
+def _child_env(extra: dict | None = None) -> dict:
+    """ACP 内核子进程环境：剔除宿主（WorkBuddy）注入的 CODEBUDDY_* 内部变量。"""
+    env = {**os.environ, **(extra or {}), "PYTHONIOENCODING": "utf-8"}
+    for key in list(env):
+        if key.startswith("CODEBUDDY_") and key not in _CODEBUDDY_ENV_ALLOWLIST:
+            env.pop(key, None)
+    return env
 
 
 @dataclass
@@ -175,7 +228,7 @@ class AcpClient:
             cwd=str(self.workspace_root),
             # ACP 是 UTF-8 JSON-RPC；Windows 子进程管道默认 cp1252，
             # 不钉编码中文 chunk 会在内核侧炸掉。
-            env={**os.environ, **(env or {}), "PYTHONIOENCODING": "utf-8"},
+            env=_child_env(env),
         )
         self._write_lock = threading.Lock()
         self._next_id = 0
@@ -209,7 +262,19 @@ class AcpClient:
             self._waiters.pop(rid, None)
         if "error" in slot:
             err = slot["error"] or {}
-            raise AcpError(f"ACP {method} 失败：{err.get('message') or err}")
+            data = err.get("data") if isinstance(err.get("data"), dict) else {}
+            status = data.get("statusCode")
+            detail = err.get("data") if isinstance(err.get("data"), str) else ""
+            msg = f"ACP {method} 失败：{err.get('message') or err}"
+            if detail and detail not in msg:
+                # AtomCode 对未实现方法回 -32603 message="Internal error" data="unhandled request"，
+                # 不带出 data 会让上层无法识别「方法不支持」并回退到 set_config_option。
+                msg = f"{msg}：{detail[:200]}"
+            raise AcpError(
+                msg,
+                code=err.get("code") if isinstance(err.get("code"), int) else None,
+                status=status if isinstance(status, int) else None,
+            )
         return slot.get("result") or {}
 
     def notify(self, method: str, params: dict) -> None:
@@ -220,8 +285,20 @@ class AcpClient:
         self._closed.set()
         proc = self._proc
         if proc.poll() is None:
-            with contextlib.suppress(OSError):
-                proc.terminate()
+            if sys.platform == "win32":
+                # npm 的 .CMD 包装器会拉起 node 子进程，terminate cmd.exe 不会带走
+                # 子进程；按进程树收掉，避免每次关闭会话残留一个内核进程。
+                with contextlib.suppress(Exception):
+                    subprocess.run(
+                        ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=8,
+                        check=False,
+                    )
+            if proc.poll() is None:
+                with contextlib.suppress(OSError):
+                    proc.terminate()
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -349,6 +426,86 @@ def mcp_servers_for(workspace_root: Path) -> list[dict]:
     ]
 
 
+def _extract_models(created: dict) -> tuple[list[dict], str | None]:
+    """从 session/new 响应提取模型列表与当前模型。
+
+    兼容两种形状：ACP `models.availableModels/currentModelId`（CodeBuddy 等），
+    以及新版 `configOptions` 里的 category/id == "model" 下拉项。
+    """
+    info = created.get("models") or {}
+    raw_list = info.get("availableModels") if isinstance(info, dict) else None
+    current = info.get("currentModelId") if isinstance(info, dict) else None
+    if not isinstance(raw_list, list) or not raw_list:
+        for opt in created.get("configOptions") or []:
+            if not isinstance(opt, dict):
+                continue
+            if opt.get("category") == "model" or opt.get("id") == "model":
+                raw_list = [
+                    {
+                        "modelId": o.get("value"),
+                        "name": o.get("name"),
+                        "description": o.get("description"),
+                    }
+                    for o in (opt.get("options") or [])
+                    if isinstance(o, dict)
+                ]
+                current = opt.get("currentValue") or current
+                break
+    models: list[dict] = []
+    for item in raw_list or []:
+        if not isinstance(item, dict) or not isinstance(item.get("modelId"), str):
+            continue
+        desc = item.get("description")
+        models.append(
+            {
+                "id": item["modelId"],
+                "name": str(item.get("name") or item["modelId"]),
+                "description": desc if isinstance(desc, str) else None,
+            }
+        )
+    if current is not None and not isinstance(current, str):
+        current = None
+    return models, current or (models[0]["id"] if models else None)
+
+
+def build_handoff_prompt(text: str, handoff: str) -> str:
+    """把前序内核的对话交接摘要与用户本轮原话组合成发给新内核的首条 prompt。
+
+    明确「背景继承而非待执行任务」，防止新内核把交接材料当成要复述的新任务。
+    """
+    return (
+        "【会话交接 · 背景继承】\n"
+        "你正在接替另一个 AI 助手继续同一段对话。以下是前序会话中用户与助手的对话记录"
+        "及已执行的工具动作摘要，请把它们当作你自己已经了解的对话背景：记住其中提到的"
+        "偏好、文件路径、游戏名、链接、任务进度和已做过的决定；不要逐字复述这份材料，"
+        "也不要专门解释「我收到了交接」，直接在此基础上回应下方用户的新指令。\n"
+        "----- 交接背景开始 -----\n"
+        f"{handoff.strip()}\n"
+        "----- 交接背景结束 -----\n\n"
+        "【用户本轮新指令】\n"
+        f"{text.strip()}"
+    )
+
+
+_QUOTA_RE = re.compile(r"\b429\b|quota exceeded|rate[\s_-]?limit|frequency limit", re.IGNORECASE)
+
+
+def _is_quota_error(exc: Exception) -> bool:
+    if getattr(exc, "status", None) == 429:
+        return True
+    return bool(_QUOTA_RE.search(str(exc)))
+
+
+def _fallback_candidates(models: list[dict], current: str | None) -> list[str]:
+    """限流后的候选模型顺序：优先轻量 flash/lite（跳过付费特化 -paid 后缀与当前模型）。"""
+    ids = [m["id"] for m in models if isinstance(m.get("id"), str) and m["id"] != current]
+    light = [
+        i for i in ids if ("flash" in i.lower() or "lite" in i.lower()) and not i.endswith("-paid")
+    ]
+    rest = [i for i in ids if i not in light]
+    return light + rest
+
+
 @dataclass
 class AgentSession:
     id: str
@@ -357,6 +514,8 @@ class AgentSession:
     acp_session_id: str | None = None
     status: str = "starting"  # starting|idle|running|failed|closed
     error: str | None = None
+    model_id: str | None = None
+    models: list[dict] = field(default_factory=list)
     events: list[dict] = field(default_factory=list)
     seq: int = 0
     client: AcpClient | None = None
@@ -371,6 +530,8 @@ class AgentSession:
                 "kernel_title": self.kernel_title,
                 "status": self.status,
                 "error": self.error,
+                "model_id": self.model_id,
+                "models": [dict(m) for m in self.models],
                 "seq": self.seq,
                 "events": [e for e in self.events if e["seq"] > after_seq],
                 "pending_permissions": [p.public() for p in self.pending.values()],
@@ -395,8 +556,8 @@ class AgentSessionManager:
             "available": bool(available),
             "fallback": None
             if available
-            else "未检测到 ACP Agent 内核（codex-acp / claude-agent-acp / gemini / dsh），"
-            "当前使用本地指令（确定性流水线），不能自由对话。",
+            else "未检测到 ACP Agent 内核（codex-acp / claude-agent-acp / gemini / "
+            "dsh / codebuddy / atomcode），当前使用本地指令（确定性流水线），不能自由对话。",
         }
 
     def _emit(self, session: AgentSession, kind: str, data: dict) -> None:
@@ -410,7 +571,7 @@ class AgentSessionManager:
             {"session_id": session.id, "seq": event["seq"], "event_kind": kind, "data": data},
         )
 
-    def create(self, kernel_id: str | None = None) -> AgentSession:
+    def create(self, kernel_id: str | None = None, model_id: str | None = None) -> AgentSession:
         found = discover_kernels(self.env)
         chosen = None
         for kernel in found:
@@ -422,7 +583,8 @@ class AgentSessionManager:
         if chosen is None:
             raise AcpError(
                 "未检测到可用的 ACP Agent 内核。安装 codex-acp / claude-agent-acp / "
-                "gemini / dsh 任一并登录，或设置 GG_AGENT_ACP_CMD；在此之前使用本地指令。"
+                "gemini / dsh / codebuddy / atomcode 任一并登录，或设置 GG_AGENT_ACP_CMD；"
+                "在此之前使用本地指令。"
             )
         session = AgentSession(
             id=uuid.uuid4().hex[:12], kernel_id=chosen["id"], kernel_title=chosen["title"]
@@ -454,8 +616,13 @@ class AgentSessionManager:
             return pending.chosen
 
         try:
+            # Windows 上 npm 内核是 .CMD 包装器，裸命令名交给 Popen 会 WinError 2；
+            # 用 discover_kernels 解析出的真实路径（含扩展名）作为 argv[0]。
+            argv = list(chosen["command"])
+            if chosen.get("path"):
+                argv[0] = chosen["path"]
             client = AcpClient(
-                list(chosen["command"]),
+                argv,
                 workspace_root=self.workspace_root,
                 on_update=on_update,
                 on_permission=on_permission,
@@ -500,6 +667,16 @@ class AgentSessionManager:
                         },
                         timeout=30,
                     )
+            session.models, session.model_id = _extract_models(created)
+            requested = (
+                (model_id or "").strip()
+                or (self.env or {}).get("GG_AGENT_ACP_MODEL", "").strip()
+                or os.environ.get("GG_AGENT_ACP_MODEL", "").strip()
+            )
+            if requested and requested != session.model_id:
+                self._check_model_known(session, requested)
+                self._apply_model(session, requested)
+                session.model_id = requested
             session.status = "idle"
             self._emit(
                 session,
@@ -521,9 +698,72 @@ class AgentSessionManager:
             raise AcpError(f"没有这个 Agent 会话：{session_id}")
         return session
 
-    def prompt(self, session_id: str, text: str) -> AgentSession:
+    def _check_model_known(self, session: AgentSession, model_id: str) -> None:
+        if session.models and model_id not in {m["id"] for m in session.models}:
+            options = "、".join(m["id"] for m in session.models[:10])
+            raise AcpError(f"内核不支持模型 {model_id}；可选：{options}")
+
+    def _apply_model(self, session: AgentSession, model_id: str) -> None:
+        assert session.client is not None
+        try:
+            session.client.request(
+                "session/set_model",
+                {"sessionId": session.acp_session_id, "modelId": model_id},
+                timeout=30,
+            )
+        except AcpError as first_err:
+            # 部分新版 ACP 内核只实现 session/set_config_option；不支持 set_model 时再试它。
+            # 标准实现回 -32601；AtomCode 回 -32603 且 data="unhandled request"。
+            msg = str(first_err).lower()
+            method_unsupported = first_err.code == -32601 or (
+                first_err.code == -32603
+                and any(
+                    k in msg
+                    for k in (
+                        "unhandled",
+                        "not found",
+                        "unknown method",
+                        "not implemented",
+                        "unsupported",
+                    )
+                )
+            )
+            if not method_unsupported:
+                raise
+            try:
+                session.client.request(
+                    "session/set_config_option",
+                    {
+                        "sessionId": session.acp_session_id,
+                        "configId": "model",
+                        "value": model_id,
+                    },
+                    timeout=30,
+                )
+            except AcpError:
+                raise first_err from None
+
+    def set_model(self, session_id: str, model_id: str) -> AgentSession:
+        session = self.get(session_id)
+        model_id = (model_id or "").strip()
+        if not model_id:
+            raise AcpError("model_id 不能为空")
+        if session.status == "running":
+            raise AcpError("上一条还在跑，结束后再切换模型")
+        if session.client is None or not session.client.alive or session.status == "closed":
+            raise AcpError("ACP 内核进程已退出，请新建会话")
+        self._check_model_known(session, model_id)
+        self._apply_model(session, model_id)
+        old = session.model_id
+        session.model_id = model_id
+        session.error = None
+        self._emit(session, "model_changed", {"model_id": model_id, "from": old, "reason": "user"})
+        return session
+
+    def prompt(self, session_id: str, text: str, handoff: str | None = None) -> AgentSession:
         session = self.get(session_id)
         text = (text or "").strip()
+        handoff_clean = (handoff or "").strip()
         if not text:
             raise AcpError("消息不能为空")
         if session.status == "running":
@@ -532,18 +772,67 @@ class AgentSessionManager:
             session.status = "failed"
             raise AcpError("ACP 内核进程已退出，新建会话重试")
         session.status = "running"
-        self._emit(session, "user", {"text": text})
+        session.error = None
+        # user 事件只记干净原话（重连回放/再交接不会二次嵌套交接材料），
+        # 交接背景仅拼进发给内核的 session/prompt 线上文本。
+        self._emit(
+            session,
+            "user",
+            {"text": text, **({"handoff_chars": len(handoff_clean)} if handoff_clean else {})},
+        )
+        wire_text = build_handoff_prompt(text, handoff_clean) if handoff_clean else text
+
+        def prompt_once() -> dict:
+            return session.client.request(
+                "session/prompt",
+                {
+                    "sessionId": session.acp_session_id,
+                    "prompt": [{"type": "text", "text": wire_text}],
+                },
+                timeout=3600,
+            )
 
         def work():
             try:
-                result = session.client.request(
-                    "session/prompt",
-                    {
-                        "sessionId": session.acp_session_id,
-                        "prompt": [{"type": "text", "text": text}],
-                    },
-                    timeout=3600,
-                )
+                try:
+                    result = prompt_once()
+                except Exception as first_err:
+                    # 默认模型触发配额/限流 429 时，自动换轻量可用模型再试（有上限）；
+                    # 非限流错误或全部候选仍限流则如实报错给前端。
+                    if not _is_quota_error(first_err):
+                        raise
+                    tried = {session.model_id} if session.model_id else set()
+                    last_err: Exception = first_err
+                    result = None
+                    tried_count = 0
+                    for cand in _fallback_candidates(session.models, session.model_id):
+                        if cand in tried or tried_count >= MAX_QUOTA_FALLBACKS:
+                            continue
+                        tried.add(cand)
+                        tried_count += 1
+                        if not session.client.alive or session.status == "closed":
+                            raise first_err from None
+                        old = session.model_id
+                        try:
+                            self._apply_model(session, cand)
+                        except Exception as switch_err:
+                            last_err = switch_err
+                            continue
+                        session.model_id = cand
+                        self._emit(
+                            session,
+                            "model_changed",
+                            {"model_id": cand, "from": old, "reason": "quota_fallback"},
+                        )
+                        try:
+                            result = prompt_once()
+                            break
+                        except Exception as retry_err:
+                            last_err = retry_err
+                            if not _is_quota_error(retry_err):
+                                break
+                    if result is None:
+                        raise last_err from first_err
                 session.status = "idle"
                 self._emit(session, "turn_done", {"stop_reason": result.get("stopReason")})
             except Exception as e:

@@ -294,6 +294,8 @@ class TranslatorService:
                 "没有启用的翻译后端。先在翻译设置里启用 Ollama 本地模型或填自己的 API。",
             )
         attempts = []
+        # 锁只护上下文快照与缓存读回；后端网络请求必须在锁外，
+        # 否则并行翻译会退化成串行（#128 回归用例的两路重叠会被卡死）。
         with self._lock:
             context = list(self.context) if use_context else []
             for cfg in chain:
@@ -303,19 +305,28 @@ class TranslatorService:
                     attempts.append({"backend": cfg.kind, "ok": True, "cached": True})
                     self.context.append((text, hit))
                     return TranslateResult(text, hit, cfg.kind, cached=True, attempts=attempts)
-                try:
-                    out = make_backend(cfg, opener=self.opener).translate(
-                        text, source_lang, target_lang, context, self.glossary
-                    )
-                except TranslateError as e:
-                    attempts.append(
-                        {"backend": cfg.kind, "ok": False, "code": e.code, "detail": str(e)}
-                    )
-                    continue
+        for cfg in chain:
+            key = cache_key(text, source_lang, target_lang, cfg.kind, self.glossary)
+            with self._lock:
+                hit = self.cache.get(key)
+                if hit:
+                    attempts.append({"backend": cfg.kind, "ok": True, "cached": True})
+                    self.context.append((text, hit))
+                    return TranslateResult(text, hit, cfg.kind, cached=True, attempts=attempts)
+            try:
+                out = make_backend(cfg, opener=self.opener).translate(
+                    text, source_lang, target_lang, context, self.glossary
+                )
+            except TranslateError as e:
+                attempts.append(
+                    {"backend": cfg.kind, "ok": False, "code": e.code, "detail": str(e)}
+                )
+                continue
+            with self._lock:
                 self.cache[key] = out
-                attempts.append({"backend": cfg.kind, "ok": True, "cached": False})
                 self.context.append((text, out))
-                return TranslateResult(text, out, cfg.kind, attempts=attempts)
+            attempts.append({"backend": cfg.kind, "ok": True, "cached": False})
+            return TranslateResult(text, out, cfg.kind, attempts=attempts)
         raise TranslateError(
             "all_backends_failed",
             "全部翻译后端都失败了："

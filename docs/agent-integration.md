@@ -9,7 +9,7 @@
 Agent 窗口（AppShell / AgentWorkspace）
   → 侧车 /api/agent/sessions（AgentSessionManager）
     → AcpClient（JSON-RPC over stdio）
-      → 内核：codex-acp | claude-agent-acp | gemini --acp | dsh --profile acp
+      → 内核：codex-acp | claude-agent-acp | gemini --acp | dsh --profile acp | codebuddy --acp | atomcode acp
         → 模型（各内核自己的账号 / 路由 / 本地模型）
 ```
 
@@ -22,6 +22,40 @@ Agent 窗口（AppShell / AgentWorkspace）
 - **权限**：`session/request_permission` 转前端权限卡片，用户点批准/拒绝，
   Agent 不能自批；`fs` 读写限工作区根内，不开放 terminal。
 - **安全**：cleanup 仍是「计划 + 已确认计划」，确认 token 不进 Agent 手里。
+
+### 已接入内核：腾讯 CodeBuddy（`codebuddy`）
+
+- 安装：`npm install -g @tencent-ai/codebuddy-code --registry=https://registry.npmjs.org`。
+  CLI 自带 `codebuddy --acp`（ACP v1 stdio）与 `codebuddy-acp-server` 入口，复用 `~/.codebuddy` 登录态。
+- 实测注意：
+  - CodeBuddy 的 ACP 在 `session/new` 前若未登录会报 `auth_required (-32000)`，需先在终端运行
+    `codebuddy` 或走 ACP `authenticate` 完成浏览器授权。
+  - 从 WorkBuddy 内启动 GG-Agent 时，宿主注入的 `CODEBUDDY_FORCE_LITE_WB_BUNDLE`、
+    `CODEBUDDY_CURRENT_MODEL_ID` 等内部变量会让 CodeBuddy CLI 直接退出或串模型；
+    GGA 的 `_child_env` 已统一剔除非白名单 `CODEBUDDY_*` 变量。
+  - 默认模型（如 `hy4std`）若触发 429 配额限制，GGA 会自动尝试轻量候选模型（如 `glm-5.3-flash`），
+    界面上也可随时用模型下拉框手动切换（`POST /api/agent/sessions/{id}/model`）。
+
+### 已接入内核：AtomCode（`atomcode`）
+
+- 启动命令：`atomcode acp --no-telemetry`（隐藏 stdio ACP 子命令，支持 ACP v1/v2），
+  复用 `~/.atomcode/auth.toml` 登录态（`atomcode login` 登录）。
+- 模型在 `session/new` 的 `configOptions`（`category: "model"`）里返回；AtomCode 对
+  `session/set_model` 回 `-32603 unhandled request`，GGA 的 `_apply_model` 会自动回退到
+  `session/set_config_option(configId="model")`。
+- 已实测可加载并调用 GGA 的 stdio MCP（`mcp__gg-agent__*`）。
+
+### 换内核时的上下文交接（`handoff`）
+
+- 后端 ACP 会话严格与单一内核进程绑定；同一窗口换内核会关闭旧会话并在下一条消息新建会话。
+- 为了换内核「不断片」，前端用 `buildKernelHandoff(turns)` 把当前窗口的用户指令、助手回复、
+  工具轨迹按字符预算（默认 12000 字，超预算先压单条再丢最早轮次）整理成交接摘要，通过
+  `POST /api/agent/sessions/{id}/prompt` 的可选字段 `handoff`（上限 24000 字）传入。
+- 后端 `build_handoff_prompt` 只在发给内核的 `session/prompt` 文本外层包装「交接背景 + 本轮新指令」，
+  `user` 事件仍只存干净原话（带 `handoff_chars` 标记）；新会话首轮成功后前端清除 `handoff`，
+  避免重复注入。「新对话」（clear）直接清空 `handoff`。
+- 完整交接规则、自动化用例索引、CodeBuddy ↔ AtomCode 界面验收步骤与 API 核验脚本见
+  [docs/agent-handoff-testing.md](agent-handoff-testing.md)。
 
 ## DSH 的思想（借鉴什么，不搬代码）
 

@@ -250,10 +250,23 @@ Tauri 场景有 stdin 信号覆盖。手动启动的独立服务不带这两个�
 
 ## Agent 工作区
 
-当前版本在客户端匹配本地指令，不调用外部模型。入库先查 `files`，用 `extractPlan`/`games`
+Agent 窗口优先走 ACP 内核（`codebuddy`、`atomcode`、`dsh`、`codex`、`claude`、`gemini`），
+无可用内核或内核不可用时降级本地指令。入库先查 `files`，用 `extractPlan`/`games`
 核对文件与目标；确认后再次预检，再调用 `extractJob` 并传入 `deploy_as`。侧车任务返回
 `result.deployed.path` 后，发起窗口在对话仍保留时调用 `prelaunch`。体检结果与部署结果分开。
 `/events` 共享的是任务，不是聊天记录。分享识别只调用 `detect`，不会自动请求下载。
+
+| 方法 / 路径 | 请求体与说明 |
+|---|---|
+| `GET /api/agent/kernels` | 本机可用与已知内核列表（含 `available`、`install_hint`） |
+| `POST /api/agent/sessions` | `{kernel_id?, model_id?}` 建会话；返回 `{session}`（含 `model_id`、`models`） |
+| `GET /api/agent/sessions/{id}?after_seq=` | 增量拉取 `events` 与 `status`（`after_seq` 须为非负整数） |
+| `POST /api/agent/sessions/{id}/prompt` | `{text, handoff?}` 发指令；`handoff` 可选、≤24000 字，只在新会话首轮注入一次 |
+| `POST /api/agent/sessions/{id}/model` | `{model_id}` 会话内切模型（非 running 状态，模型须在列表内） |
+| `POST /api/agent/sessions/{id}/permission` | `{request_id, option_id?}` 回应权限卡（`option_id=null` 为拒绝） |
+| `POST /api/agent/sessions/{id}/cancel` / `close` | 取消当前轮 / 关闭并回收内核进程 |
+
+交接测试步骤与验收清单见 [agent-handoff-testing.md](agent-handoff-testing.md)。
 
 ## 测试
 

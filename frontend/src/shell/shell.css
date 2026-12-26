@@ -13,8 +13,9 @@
 .workbench h1 { margin: 0 0 22px; font-size: 27px; line-height: 1.3; letter-spacing: .02em; }
 .ambient, .wallpaper, .glow { position: absolute; inset: 0; pointer-events: none; }
 .ambient { z-index: -1; overflow: hidden; background: rgb(var(--canvas)); }
-.wallpaper { background: var(--art) var(--bg-position, 70% center) / var(--bg-fit, cover) no-repeat; filter: blur(var(--bg-blur)) saturate(var(--bg-saturation, 1)); transform: scale(1.08); opacity: calc((1 - var(--bg-dim)) * var(--bg-opacity, .4)); }
-.wallpaper-media { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: var(--bg-fit, cover); object-position: var(--bg-position, 70% center); filter: blur(var(--bg-blur)) saturate(var(--bg-saturation, 1)); transform: scale(1.08); opacity: calc((1 - var(--bg-dim)) * var(--bg-opacity, .4)); }
+.wallpaper { background: var(--art) var(--bg-position, center) / var(--bg-fit, cover) no-repeat; filter: blur(var(--bg-blur)) saturate(var(--bg-saturation, 1)); transform: scale(var(--bg-scale, 1.08)); opacity: var(--bg-opacity, .68); }
+.wallpaper-media { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: var(--bg-fit, cover); object-position: var(--bg-position, center); filter: blur(var(--bg-blur)) saturate(var(--bg-saturation, 1)); transform: scale(var(--bg-scale, 1.08)); opacity: var(--bg-opacity, .68); }
+.wall-dim { position: absolute; inset: 0; pointer-events: none; background: rgb(var(--scrim) / var(--bg-dim)); }
 .glow { inset: 0 -25% 0 auto; width: 62%; opacity: .16; mask-image: radial-gradient(ellipse at right, black, transparent 74%); transition: background-color var(--motion-nav); }
 [data-privacy=on] .glow, [data-power=save] .glow { display: none; }
 [data-wall=flow] .wallpaper { animation: drift 26s ease-in-out infinite alternate; }
@@ -52,10 +53,8 @@ kbd { margin-left: auto; border: 1px solid var(--edge); padding: 0 6px; border-r
 .nav-custom > button { margin-top: 12px; }
 .stage { grid-area: main; min-width: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: rgb(var(--line) / .55) transparent; }
 .stage-inner { margin: auto; max-width: 1540px; padding: clamp(18px, 2.2vw, 38px) clamp(18px, 2.6vw, 44px) 44px; }
-.horizon { position: relative; isolation: isolate; overflow: hidden; border-radius: 24px; border: var(--hairline); min-height: clamp(238px, 23vw, 342px); display: flex; align-items: center; background: #152744; box-shadow: var(--shadow-panel); }
-.horizon::before,.horizon::after { content: ''; position: absolute; inset: 0; z-index: -1; }
-.horizon::before { background: var(--art) 72% 47% / cover no-repeat; }
-.horizon::after { background: linear-gradient(90deg, rgb(7 17 40 / .94) 0%, rgb(11 24 51 / .77) 25%, rgb(12 24 53 / .08) 67%), linear-gradient(0deg, #111c3838, transparent 56%); }
+.horizon { position: relative; isolation: isolate; overflow: hidden; border-radius: 24px; border: var(--hairline); min-height: clamp(238px, 23vw, 342px); display: flex; align-items: center; background: rgb(var(--panel) / .24); box-shadow: var(--shadow-panel); }
+.horizon::after { content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none; background: linear-gradient(90deg, rgb(8 16 31 / .86) 0%, rgb(8 16 31 / .64) 38%, rgb(8 16 31 / .18) 76%, rgb(8 16 31 / .06) 100%), linear-gradient(0deg, rgb(8 16 31 / .42), transparent 55%); }
 .hero-copy { color: white; margin: 30px clamp(22px, 3.2vw, 64px); max-width: 48%; }
 .hero-copy h1 { font-size: clamp(34px, 3.6vw, 54px); font-weight: 680; margin: 12px 0 7px; letter-spacing: .055em; }
 .hero-copy p { margin: 0 0 24px; font-size: 14px; color: #e2edff; text-shadow: 0 1px 4px #0a1222; }

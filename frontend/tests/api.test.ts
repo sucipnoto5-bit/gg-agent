@@ -19,6 +19,31 @@ afterEach(() => vi.unstubAllGlobals());
 beforeEach(() => setToken(""));
 
 describe("侧车契约", () => {
+  it("Agent 建会话可带模型，切模型走会话 /model 端点", async () => {
+    const fetchMock = vi.fn(async (_path: string, _init: RequestInit) =>
+      Response.json({ session: { id: "s1", model_id: "glm-5.3-flash" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    await api.agentSessionCreate("codebuddy", "glm-5.3-flash");
+    await api.agentSessionModel("s 1", "hy4std");
+    expect(fetchMock.mock.calls.map(([path, init]) => [path, init.method, JSON.parse(String(init.body))]))
+      .toEqual([
+        ["/api/agent/sessions", "POST", { kernel_id: "codebuddy", model_id: "glm-5.3-flash" }],
+        ["/api/agent/sessions/s%201/model", "POST", { id: "s 1", model_id: "hy4std" }],
+      ]);
+  });
+
+  it("Agent prompt 可携带换内核交接 handoff，不带时不附加字段", async () => {
+    const fetchMock = vi.fn(async (_path: string, _init: RequestInit) =>
+      Response.json({ session: { id: "s1" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    await api.agentPrompt("s1", "继续", "用户：之前的背景");
+    await api.agentPrompt("s1", "第二轮");
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init.body)))).toEqual([
+      { id: "s1", text: "继续", handoff: "用户：之前的背景" },
+      { id: "s1", text: "第二轮" },
+    ]);
+  });
+
   it("扫码进度问 qrPoll 并编码 provider/qr_id，不拿验证码列表当进度", async () => {
     const fetchMock = vi.fn(async (_path: string, _init: RequestInit) => Response.json({ state: "waiting" }));
     vi.stubGlobal("fetch", fetchMock);

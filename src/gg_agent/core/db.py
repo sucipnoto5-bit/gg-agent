@@ -11,8 +11,10 @@ schema v1 — Day1 交付物。
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sqlite3
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -143,23 +145,72 @@ def init_schema(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+# 进程内按工作区复用单个连接：避免每个请求反复打开 WAL 共享内存文件，
+# 既省掉每次 schema 检查的开销，也消除 Windows 下并发 open WAL 偶发
+# "attempt to write a readonly database" 的环境竞态。
+_CONN_LOCK = threading.RLock()
+_CONNS: dict[str, tuple[sqlite3.Connection, tuple]] = {}
+
+
+def _db_key(db_path: str | Path) -> str:
+    return os.path.normcase(os.path.abspath(str(db_path)))
+
+
+def _file_identity(db_path: str | Path) -> tuple | None:
+    try:
+        st = os.stat(db_path)
+        return (st.st_dev, st.st_ino)
+    except OSError:
+        return None
+
+
+def close_connections(db_path: str | Path | None = None) -> None:
+    """关闭缓存连接（工作区删除、切换或测试清理时调用）。"""
+    with _CONN_LOCK:
+        keys = [_db_key(db_path)] if db_path is not None else list(_CONNS)
+        for key in keys:
+            conn, _ = _CONNS.pop(key, (None, None))
+            if conn is not None:
+                with contextlib.suppress(Exception):
+                    conn.close()
+
+
 @contextmanager
 def connect(db_path: str | Path):
-    """上下文管理器：连接数据库 + 开 WAL + 初始化 schema。
+    """上下文管理器：复用连接 + 必要时初始化 schema。
 
     用法:
         with connect("gg_agent.db") as conn:
             conn.execute("INSERT ...")
     """
-    conn = sqlite3.connect(str(db_path))
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")  # 并发读 + 单写
-    conn.execute("PRAGMA foreign_keys=ON")  # 外键约束
-    init_schema(conn)
-    try:
-        yield conn
-    finally:
-        conn.close()
+    key = _db_key(db_path)
+    with _CONN_LOCK:
+        cached = _CONNS.get(key)
+        ident = _file_identity(db_path)
+        if cached is None or cached[1] != ident or ident is None:
+            if cached is not None:
+                with contextlib.suppress(Exception):
+                    cached[0].close()
+                _CONNS.pop(key, None)
+            # 所有访问都由 _CONN_LOCK 串行化，允许跨线程复用同一连接
+            conn = sqlite3.connect(str(db_path), timeout=15.0, check_same_thread=False)
+            conn.row_factory = sqlite3.Row
+            with contextlib.suppress(sqlite3.OperationalError):
+                conn.execute("PRAGMA journal_mode=WAL")  # 并发读 + 单写
+            conn.execute("PRAGMA foreign_keys=ON")  # 外键约束
+            from gg_agent.core.migrations import is_current
+
+            if not is_current(conn):
+                init_schema(conn)
+            _CONNS[key] = (conn, _file_identity(db_path))
+        else:
+            conn = cached[0]
+        try:
+            yield conn
+        except BaseException:
+            with contextlib.suppress(sqlite3.Error):
+                conn.rollback()
+            raise
 
 
 def get_schema_version(conn: sqlite3.Connection) -> int:

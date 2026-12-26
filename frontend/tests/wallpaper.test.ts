@@ -1,8 +1,12 @@
+import { readFileSync } from "node:fs";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createElement } from "react";
 import { describe, expect, it } from "vitest";
 import {
   builtinWallpapers, classifyWallpaperFile, findWeFile, parseWeProject, wallSizeAdvice,
 } from "../src/shell/wallpaper";
-import { wallStyle } from "../src/shell/Appearance";
+import { AmbientBackground, wallStyle } from "../src/shell/Appearance";
+import { readPreferences } from "../src/shell/model";
 import { defaults } from "../src/shell/model";
 import type { CSSProperties } from "react";
 
@@ -75,5 +79,68 @@ describe("背景系统", () => {
     expect(video).toContain("10–30 秒");
     expect(wallSizeAdvice("image", 1080, 1920)).toContain("竖版");
     expect(wallSizeAdvice("image", 0, 0)).toBe("");
+  });
+
+  it("local 壁纸尚未从 IndexedDB 加载时不回退内置图（不闪海边车站）", () => {
+    const local = { ...defaults, wallpaper: "local" as const };
+    const vars = wallStyle(local, null) as Record<string, string>;
+    expect(vars["--art"]).toBe("none");
+    const html = renderToStaticMarkup(createElement(AmbientBackground, { tone: null, prefs: local, wall: null }));
+    expect(html).not.toContain("wallpaper-media");
+    expect(html).toContain("wall-dim");
+  });
+
+  it("对齐位置真居中（横向 50%），无模糊不外扩裁切，隐私模式独立压暗", () => {
+    const pos = (bgPosition: "center" | "top" | "bottom", blur = 6, power = false) =>
+      wallStyle({ ...defaults, bgPosition, blur, power }, null) as Record<string, string>;
+    expect(pos("center")["--bg-position"]).toBe("50% center");
+    expect(pos("top")["--bg-position"]).toBe("50% top");
+    expect(pos("bottom")["--bg-position"]).toBe("50% bottom");
+    expect(pos("center", 8)["--bg-scale"]).toBe("1.08");
+    expect(pos("center", 0)["--bg-scale"]).toBe("1");
+    expect(pos("center", 8, true)["--bg-scale"]).toBe("1");
+    expect((wallStyle({ ...defaults, privacy: true }, null) as Record<string, string>)["--bg-dim"]).toBe(1);
+  });
+
+  it("CSS 契约：卡片不再私画第二份壁纸或只画 84% 高，浓淡与压暗不相乘", () => {
+    const shellCss = readFileSync(new URL("../src/shell/shell.css", import.meta.url), "utf8");
+    const agentCss = readFileSync(new URL("../src/shell/agent.css", import.meta.url), "utf8");
+    expect(shellCss).not.toContain(".horizon::before");
+    expect(shellCss).not.toContain("calc((1 - var(--bg-dim)) * var(--bg-opacity");
+    expect(agentCss).not.toContain(".agent-start::before");
+    expect(agentCss).not.toContain("height: 84%");
+    expect(agentCss).toContain(".agent-body.agent-start");
+    const dimRule = shellCss.match(/\.wall-dim\s*\{[^}]+\}/)?.[0] ?? "";
+    expect(dimRule).toContain("rgb(var(--scrim) / var(--bg-dim))");
+  });
+
+  it("旧默认 56/40/8 只迁移一次，保留其它偏好且不覆盖用户迁移后的手调", async () => {
+    const store = new Map<string, string>([["gga.appearance.v1", JSON.stringify({
+      dim: 56, bgOpacity: 40, blur: 8, theme: "mist", wallpaper: "starry",
+    })]]);
+    const stub = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+    };
+    const prev = (globalThis as Record<string, unknown>).localStorage;
+    (globalThis as Record<string, unknown>).localStorage = stub;
+    try {
+      const first = readPreferences();
+      // 模拟 StrictMode 第二次调用初始化器：结果必须一致保持迁移后的值
+      const strictAgain = readPreferences();
+      expect([strictAgain.dim, strictAgain.bgOpacity, strictAgain.blur]).toEqual([
+        defaults.dim, defaults.bgOpacity, defaults.blur,
+      ]);
+      expect([first.dim, first.bgOpacity, first.blur]).toEqual([defaults.dim, defaults.bgOpacity, defaults.blur]);
+      expect(first.theme).toBe("mist");
+      expect(first.wallpaper).toBe("starry");
+      store.set("gga.appearance.v1", JSON.stringify({ ...first, dim: 56, bgOpacity: 40 }));
+      const second = readPreferences();
+      expect(second.dim).toBe(56);
+      expect(second.bgOpacity).toBe(40);
+    } finally {
+      if (prev === undefined) delete (globalThis as Record<string, unknown>).localStorage;
+      else (globalThis as Record<string, unknown>).localStorage = prev;
+    }
   });
 });
