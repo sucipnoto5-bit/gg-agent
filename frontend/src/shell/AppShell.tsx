@@ -4,12 +4,14 @@ import {
   Languages, Library, PanelLeft, Plus, Search, Settings2,
 } from "lucide-react";
 import type { Game, Job, SidecarStatus } from "../types/api";
-import { Appearance, AmbientBackground, useWallpaper, wallStyle } from "./Appearance";
+import { Appearance, AmbientBackground, useWallpapers, wallStyle } from "./Appearance";
 import { Collection, GameDetails, useLibrary } from "./Collection";
 import { AddGame, CommandSearch, Panel, Tasks, WorkspacePicker } from "./Panels";
 import { AgentWorkspace, useAgentSession } from "./AgentWorkspace";
 import { pages, preferenceKey, readPreferences, visiblePages, type Drawer, type Page, type Preferences } from "./model";
+import { resolveActiveWall } from "./wallpaper";
 import { useWallpaperZen } from "./wallZen";
+import { useWallpaperUninstall, WallpaperUninstallLayer } from "./WallpaperUninstall";
 import "./shell.css";
 
 const navigation = [Bot, Library, ArrowDownToLine, Archive, Languages, HardDrive, Settings2];
@@ -28,18 +30,25 @@ interface ShellProps {
 
 export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob, refresh, connection, children }: ShellProps) {
   const [prefs, setPrefs] = useState(readPreferences);
+  // 异步长任务（壁纸大文件上传等）完成后调用 change，必须基于最新偏好合并，不能拿旧闭包覆盖上传期间改的设置
+  const prefsRef = useRef(prefs);
+  useEffect(() => { prefsRef.current = prefs; });
   const [page, setPage] = useState<Page>(prefs.home);
   const [drawer, setDrawer] = useState<Drawer>(null);
   const [selected, setSelected] = useState<Game | null>(null);
   const [tone, setTone] = useState<string | null>(null);
   const [selectedTone, setSelectedTone] = useState<string | null>(null);
   const [warning, setWarning] = useState("");
-  const [wall, setWall] = useWallpaper();
+  const [walls, setWalls, uploads, setUploads] = useWallpapers();
+  const rawWall = resolveActiveWall(prefs, walls);
   const session = useAgentSession();
   const library = useLibrary(connected, refresh);
   const content = useRef<HTMLElement>(null);
   const rail = visiblePages(prefs);
   const privacy = prefs.privacy;
+  const uninstall = useWallpaperUninstall({ walls, setWalls, prefs, change });
+  const deletingSet = new Set(uninstall.deletingIds);
+  const wall = rawWall?.id && deletingSet.has(rawWall.id) ? null : rawWall;
   const zen = useWallpaperZen(prefs.wallZen, prefs.wallZenDelay, privacy || prefs.wallpaper === "local" && !wall);
   const active = jobs.filter(job => job.status === "running" || job.status === "queued").length;
   function close() { setDrawer(null); setSelected(null); }
@@ -56,7 +65,8 @@ export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob,
     setSelected(game);
   }
   function change(patch: Partial<Preferences>) {
-    const next = { ...prefs, ...patch };
+    const next = { ...prefsRef.current, ...patch };
+    prefsRef.current = next;
     setPrefs(next);
     if (next.privacy) close();
     try { localStorage.setItem(preferenceKey, JSON.stringify(next)); }
@@ -64,7 +74,12 @@ export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob,
   }
   useEffect(() => {
     const sync = (e: StorageEvent) => {
-      if (e.key === preferenceKey) { setPrefs(readPreferences()); close(); }
+      if (e.key === preferenceKey) {
+        const fresh = readPreferences();
+        prefsRef.current = fresh;
+        setPrefs(fresh);
+        close();
+      }
     };
     const key = (e: KeyboardEvent) => {
       if (!privacy && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && !document.querySelector("dialog[open]")) {
@@ -80,6 +95,7 @@ export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob,
   return <div data-gga="" data-theme={prefs.theme} data-accent={prefs.accent}
     data-power={prefs.power ? "save" : "normal"} data-motion={prefs.motion ? "full" : "reduced"}
     data-privacy={privacy ? "on" : "off"} data-compact={prefs.compact} data-wall={prefs.wallpaper}
+    data-fit={prefs.bgFit}
     data-zen={zen ? "on" : "off"}
     className="workbench" style={wallStyle(prefs, wall)}>
     <AmbientBackground tone={privacy ? null : tone ?? selectedTone} prefs={prefs} wall={wall} />
@@ -112,7 +128,10 @@ export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob,
           {page !== "游戏库" && page !== "Agent" && <h1>{page}</h1>}
           {connected && <AgentWorkspace session={privacy ? { ...session, turns: [] } : session} privacy={privacy}
             visible={page === "Agent"} jobs={jobs} onJob={updateJob} navigate={next => navigate(next, true)} />}
-          {page === "设置" && <Appearance prefs={prefs} change={change} wall={wall} setWall={setWall} />}
+          {page === "设置" && <Appearance prefs={prefs} change={change} walls={walls} setWalls={setWalls}
+            uploads={uploads} setUploads={setUploads}
+            removals={uninstall.byWall} onRemoveWallpaper={uninstall.startRemoval}
+            onOpenJobForWall={uninstall.openModalForWallpaper} />}
           {!connected && connection}
           {connected && page === "游戏库" && <Collection {...library} privacy={privacy} grid={prefs.grid}
             setGrid={grid => change({ grid })} changePage={navigate} add={() => setDrawer("add")}
@@ -144,6 +163,7 @@ export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob,
             library.reload();
           }} />
       </Panel>}
+      <WallpaperUninstallLayer ctrl={uninstall} />
     </>
   </div>;
 }

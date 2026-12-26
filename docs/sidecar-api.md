@@ -107,7 +107,21 @@ Tauri 桌面壳不走这条路：token 由 Rust 侧车启动时生成，前端�
 下载的进度是真字节数。解压的进度只到「第几层、哪个包」——7z 外部进程的百分比
 没接，UI 也就不编百分比。
 
-### 密码库
+### 外部壁纸仓库
+
+外部导入壁纸统一存当前工作区 `.wallpapers/`（索引 `index.json`），不再塞进浏览器 IndexedDB；
+切换工作区后跟随新工作区。内置壁纸是前端静态资源，不进入本仓库，因此删除接口永远碰不到内置壁纸。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/wallpapers` | 列出仓库内的外部壁纸（`items`：id/name/kind/mime/size/poster/width/height） |
+| POST | `/api/wallpapers/upload?name=…&kind=…&width=…&height=…` | 请求体为原始二进制流（非 JSON，不受 `MAX_BODY_BYTES` 限制），分块落盘到 `.part` 后原子改名；上限 16 GB（远超 1 GB），磁盘余量不足返回 `disk_full` |
+| POST | `/api/wallpapers/meta` | `{id, poster, width?, height?}` 写入首帧缩略图 data URL（≤900KB 字符且须 `data:image/` 开头） |
+| GET / HEAD | `/api/wallpapers/{id}/file` | 从磁盘流式返回媒体，支持 `Range: bytes=start-end`（`206` + `Content-Range`）与 `416`；除 `X-GG-Token` 外仅本端点允许 `?token=`（供 `<video src>` / CSS `url()`） |
+| POST | `/api/wallpapers/delete` | `{id}` 启动后台卸载任务并立即返回 `202 {job}`（同壁纸重复提交幂等返回同一任务）；先标记卸载中拒绝新流并中断进行中的媒体流以释放文件句柄（防 Windows `WinError 32`），再经 `core.safety.recycle` 软删除进 `.quarantine`，成功后移出索引。`?sync=1` 保留同步 `{ok, id}` 兼容模式；未知 id 返回 `404 not_found` |
+| GET | `/api/wallpapers/jobs` / `/api/wallpapers/jobs/{job_id}` | 查询卸载任务进度（`status`: `queued/running/done/error`、`progress` 0–100、`stage`、`error`、`error_code`）；失败如 `file_in_use` 时保留仓库索引，可重新提交重试 |
+
+## 密码库
 
 解压页下面就是密码库，没另开一个 tab：加密包解不开的那个瞬间，人就在这一页，
 失败提示直接把他引到加密码表单。加完重新点解压，侧车会按文件名匹配站点模式

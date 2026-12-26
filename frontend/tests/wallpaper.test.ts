@@ -3,9 +3,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createElement } from "react";
 import { describe, expect, it } from "vitest";
 import {
-  builtinWallpapers, classifyWallpaperFile, findWeFile, parseWeProject, wallSizeAdvice,
+  builtinWallpapers, classifyWallpaperFile, findWeFile, parseWeProject,
+  resolveActiveWall, wallpaperAfterRemoval, wallpaperImportErrorDetail, wallpaperUploadPercent,
 } from "../src/shell/wallpaper";
-import { AmbientBackground, wallStyle } from "../src/shell/Appearance";
+import { AmbientBackground, WallpaperImportErrorDialog, WallpaperUploadTile, wallStyle } from "../src/shell/Appearance";
+import { isJobActive, jobHeadline, latestJobByWallpaper, nextPollDelay, progressPercent } from "../src/shell/wallpaperUninstallModel";
+import { normalizeWallZenDelayMs, parseWallZenDelayInput } from "../src/shell/model";
 import { readPreferences } from "../src/shell/model";
 import { defaults } from "../src/shell/model";
 import type { CSSProperties } from "react";
@@ -70,15 +73,43 @@ describe("背景系统", () => {
     expect(art(wallStyle({ ...local, motion: false }, mk("video")))).toBe("none");
   });
 
-  it("导入尺寸建议：分辨率够/偏低/太低与竖版裁切都给人话", () => {
-    expect(wallSizeAdvice("image", 1920, 1080)).toContain("分辨率合适");
-    expect(wallSizeAdvice("image", 800, 600)).toContain("1920×1080 或更高");
-    expect(wallSizeAdvice("animated", 1280, 720)).toContain("动图建议 1280×720");
-    const video = wallSizeAdvice("video", 1920, 1080);
-    expect(video).toContain("分辨率合适");
-    expect(video).toContain("10–30 秒");
-    expect(wallSizeAdvice("image", 1080, 1920)).toContain("竖版");
-    expect(wallSizeAdvice("image", 0, 0)).toBe("");
+  it("导入失败弹框说明：带文件名与具体原因，磁盘不足/超过 16GB/不认识的原因都有详细说明", () => {
+    const withCode = (code: string, message: string) => Object.assign(new Error(message), { code });
+    expect(wallpaperImportErrorDetail(withCode("disk_full", "磁盘剩余空间不足，放不下这个壁纸文件"), "大视频.mp4"))
+      .toContain("「大视频.mp4」没能保存：磁盘剩余空间不足，放不下这个壁纸文件");
+    expect(wallpaperImportErrorDetail(withCode("disk_full", "磁盘剩余空间不足，放不下这个壁纸文件"), "大视频.mp4"))
+      .toContain("清理工作区所在磁盘");
+    expect(wallpaperImportErrorDetail(withCode("body_too_large", "单个壁纸文件不能超过 16 GB"), "超大.mp4"))
+      .toBe("「超大.mp4」没能导入：单个壁纸文件不能超过 16 GB。");
+    expect(wallpaperImportErrorDetail(withCode("workspace_not_configured", "侧车没配置工作区"), "a.png"))
+      .toContain("请重新打开应用");
+    expect(wallpaperImportErrorDetail(new Error("不支持这个文件类型。支持 PNG、JPEG"), "a.exe"))
+      .toBe("「a.exe」没能导入：不支持这个文件类型。支持 PNG、JPEG");
+    expect(wallpaperImportErrorDetail(withCode("internal_error", "炸了"), "a.png"))
+      .toContain("错误码：internal_error");
+    expect(wallpaperImportErrorDetail(null, "")).toContain("这个文件没能导入");
+    expect(wallpaperImportErrorDetail({}, "b.png")).toContain("文件可能已损坏");
+  });
+
+  it("导入失败用居中报错弹框（alertdialog）展示，壁纸区底部不再塞状态文字", () => {
+    const dialogHtml = renderToStaticMarkup(createElement(WallpaperImportErrorDialog, {
+      detail: "「a.exe」没能导入：不支持这个文件类型。", onClose: () => {},
+    }));
+    expect(dialogHtml).toContain("<dialog");
+    expect(dialogHtml).toContain(`role="alertdialog"`);
+    expect(dialogHtml).toContain("导入壁纸失败");
+    expect(dialogHtml).toContain("不支持这个文件类型");
+    expect(dialogHtml).toContain("知道了");
+    const src = readFileSync(new URL("../src/shell/Appearance.tsx", import.meta.url), "utf8");
+    expect(src).not.toContain("已设为背景");
+    expect(src).not.toContain("只保存在这台电脑上");
+    expect(src).not.toContain("setWarning");
+    expect(src).not.toContain("setNote");
+    expect(src).toContain("wallpaperImportErrorDetail(error, label)");
+    expect(src).toContain("showImportError(e, file.name)");
+    const css = readFileSync(new URL("../src/shell/shell.css", import.meta.url), "utf8");
+    expect(css).toContain("dialog.wall-import-error");
+    expect(css).toContain("@keyframes wall-error-pop");
   });
 
   it("local 壁纸尚未从 IndexedDB 加载时不回退内置图（不闪海边车站）", () => {
@@ -100,6 +131,67 @@ describe("背景系统", () => {
     expect(pos("center", 0)["--bg-scale"]).toBe("1");
     expect(pos("center", 8, true)["--bg-scale"]).toBe("1");
     expect((wallStyle({ ...defaults, privacy: true }, null) as Record<string, string>)["--bg-dim"]).toBe(defaults.dim / 100);
+  });
+
+  it("完整显示 contain 不放大外扩：带模糊也是 scale=1，覆盖 cover 才按需 1.08 遮柔焦边", () => {
+    const style = (p: Record<string, unknown>) =>
+      wallStyle({ ...defaults, ...p }, null) as Record<string, string>;
+    expect(defaults.bgFit).toBe("cover");
+    expect(style({ bgFit: "contain", blur: 8, power: false })["--bg-scale"]).toBe("1");
+    expect(style({ bgFit: "contain", blur: 30, power: false })["--bg-scale"]).toBe("1");
+    expect(style({ bgFit: "contain", blur: 0, power: false })["--bg-scale"]).toBe("1");
+    expect(style({ bgFit: "cover", blur: 8, power: false })["--bg-scale"]).toBe("1.08");
+    expect(style({ bgFit: "cover", blur: 0, power: false })["--bg-scale"]).toBe("1");
+    expect(style({ bgFit: "cover", blur: 8, power: true })["--bg-scale"]).toBe("1");
+    const shellCss = readFileSync(new URL("../src/shell/shell.css", import.meta.url), "utf8");
+    // 极光夜幕的 drift 自带 scale(1.3)，只在 cover 时启用，contain 绝不能套上放大动画
+    expect(shellCss).toContain("[data-wall=flow][data-fit=cover] .wallpaper { animation: drift");
+    expect(shellCss).not.toMatch(/\[data-wall=flow\]\s+\.wallpaper\s*\{/);
+    const shellTsx = readFileSync(new URL("../src/shell/AppShell.tsx", import.meta.url), "utf8");
+    expect(shellTsx).toContain("data-fit={prefs.bgFit}");
+  });
+
+  it("上传占位格：选完立刻占住画廊位置显示圈圈/阶段/进度条，未完成不可点击，上传用 XHR 报真实字节进度", () => {
+    expect(wallpaperUploadPercent(0, 100)).toBe(0);
+    expect(wallpaperUploadPercent(50, 100)).toBe(50);
+    expect(wallpaperUploadPercent(999, 1000)).toBe(99);
+    expect(wallpaperUploadPercent(1000, 1000)).toBe(99);
+    expect(wallpaperUploadPercent(2000, 1000)).toBe(99);
+    expect(wallpaperUploadPercent(0, 0)).toBeNull();
+    expect(wallpaperUploadPercent(Number.NaN, 100)).toBeNull();
+
+    const preparing = renderToStaticMarkup(createElement(WallpaperUploadTile, {
+      upload: { key: "u1", name: "大视频.mp4", kind: "video", stage: "正在读取视频信息…", percent: null, poster: "" },
+    }));
+    expect(preparing).not.toContain("<button");
+    expect(preparing).toContain("wall-thumb-uploading");
+    expect(preparing).toContain("wall-spin");
+    expect(preparing).toContain("is-indeterminate");
+    expect(preparing).toContain("正在读取视频信息…");
+    expect(preparing).toContain('role="progressbar"');
+    expect(preparing).toContain('aria-busy="true"');
+
+    const uploading = renderToStaticMarkup(createElement(WallpaperUploadTile, {
+      upload: { key: "u2", name: "大视频.mp4", kind: "video", stage: "正在上传", percent: 42, poster: "data:image/webp;base64,AA" },
+    }));
+    expect(uploading).toContain("正在上传 42%");
+    expect(uploading).toContain('aria-valuenow="42"');
+    expect(uploading).toContain("width:42%");
+    expect(uploading).toContain('src="data:image/webp;base64,AA"');
+
+    const src = readFileSync(new URL("../src/shell/Appearance.tsx", import.meta.url), "utf8");
+    expect(src).toContain("uploads.map(upload => <WallpaperUploadTile");
+    expect(src).toContain("beginUpload(file.name");
+    expect(src).toContain("setWalls(prev => [...prev, nextWall])");
+    expect(src).toContain("endUpload(key)");
+    const apiSrc = readFileSync(new URL("../src/api.ts", import.meta.url), "utf8");
+    expect(apiSrc).toContain("new XMLHttpRequest()");
+    expect(apiSrc).toContain("xhr.upload.onprogress");
+    const appShell = readFileSync(new URL("../src/shell/AppShell.tsx", import.meta.url), "utf8");
+    expect(appShell).toContain("const [walls, setWalls, uploads, setUploads] = useWallpapers();");
+    const css = readFileSync(new URL("../src/shell/shell.css", import.meta.url), "utf8");
+    expect(css).toContain(".wall-thumb-uploading");
+    expect(css).toContain("@keyframes wall-upload-slide");
   });
 
   it("CSS 契约：卡片不再私画第二份壁纸或只画 84% 高，浓淡与压暗不相乘", () => {
@@ -143,5 +235,89 @@ describe("背景系统", () => {
       if (prev === undefined) delete (globalThis as Record<string, unknown>).localStorage;
       else (globalThis as Record<string, unknown>).localStorage = prev;
     }
+  });
+});
+
+describe("外部壁纸仓库与删除按钮边界", () => {
+  const walls = [{ id: "a1" }, { id: "b2" }];
+
+  it("只有选中外部导入壁纸时 resolveActiveWall 才返回对象，内置壁纸返回 null", () => {
+    expect(resolveActiveWall({ wallpaper: "art", customWallpaperId: "a1" }, walls)).toBeNull();
+    expect(resolveActiveWall({ wallpaper: "local", customWallpaperId: "b2" }, walls)).toBe(walls[1]);
+    expect(resolveActiveWall({ wallpaper: "local", customWallpaperId: "" }, walls)).toBe(walls[0]);
+    expect(resolveActiveWall({ wallpaper: "local", customWallpaperId: "missing" }, walls)).toBe(walls[0]);
+    expect(resolveActiveWall({ wallpaper: "local", customWallpaperId: "a1" }, [])).toBeNull();
+  });
+
+  it("删除当前外部壁纸后回退到剩余外部壁纸，删光回内置海边车站；删内置目标不变", () => {
+    expect(wallpaperAfterRemoval({ wallpaper: "local", customWallpaperId: "a1" }, [walls[1]]))
+      .toEqual({ wallpaper: "local", customWallpaperId: "b2" });
+    expect(wallpaperAfterRemoval({ wallpaper: "local", customWallpaperId: "b2" }, []))
+      .toEqual({ wallpaper: "art", customWallpaperId: "" });
+    expect(wallpaperAfterRemoval({ wallpaper: "flow", customWallpaperId: "a1" }, walls))
+      .toEqual({ wallpaper: "flow", customWallpaperId: "a1" });
+  });
+
+  it("源码契约：删除按钮只在 selectedCustom 非空时渲染，导入不再按 16/32/96MB 拒绝", () => {
+    const src = readFileSync(new URL("../src/shell/Appearance.tsx", import.meta.url), "utf8");
+    expect(src).toContain("{selectedCustom && <button className=\"wall-remove-btn\"");
+    expect(src).not.toContain("移除我的壁纸");
+    expect(src).not.toContain("customLimits");
+    expect(src).not.toContain("customLimitLine");
+    const wpSrc = readFileSync(new URL("../src/shell/wallpaper.ts", import.meta.url), "utf8");
+    expect(wpSrc).not.toContain("customLimits");
+  });
+
+  it("静置赏壁纸秒数输入支持 0.1 秒精度与手动任意小数", () => {
+    expect(parseWallZenDelayInput("0.1")).toBe(100);
+    expect(parseWallZenDelayInput("0.3")).toBe(300);
+    expect(parseWallZenDelayInput("1.5")).toBe(1500);
+    expect(parseWallZenDelayInput("0.15")).toBe(150);
+    expect(parseWallZenDelayInput("0")).toBeNull();
+    expect(parseWallZenDelayInput("")).toBeNull();
+    expect(parseWallZenDelayInput("abc")).toBeNull();
+    expect(parseWallZenDelayInput("99")).toBe(60000);
+    expect(normalizeWallZenDelayMs(50)).toBe(100);
+    expect(normalizeWallZenDelayMs(0.1 as unknown as number, 1600)).toBe(100);
+  });
+});
+
+describe("壁纸后台卸载进度与防连点契约", () => {
+  const wid = "a".repeat(16);
+  const baseJob = { id: "j1", wallpaper_id: wid, name: "大视频.mp4", progress: 0, stage: "准备中", error: null, error_code: null, created_at: 1, updated_at: 1 };
+
+  it("进行中的任务才算活跃，百分比被夹在 0–100", () => {
+    expect(isJobActive({ status: "queued" })).toBe(true);
+    expect(isJobActive({ status: "running" })).toBe(true);
+    expect(isJobActive({ status: "done" })).toBe(false);
+    expect(isJobActive({ status: "error" })).toBe(false);
+    expect(isJobActive(undefined)).toBe(false);
+    expect(progressPercent({ progress: 42.6 })).toBe(43);
+    expect(progressPercent({ progress: 140 })).toBe(100);
+    expect(progressPercent({ progress: -3 })).toBe(0);
+  });
+
+  it("同一壁纸优先展示进行中的最新任务，网络抖动轮询退避有上限", () => {
+    const done = { ...baseJob, id: "old", status: "done" as const, progress: 100, updated_at: 5 };
+    const running = { ...baseJob, id: "cur", status: "running" as const, progress: 40, updated_at: 3 };
+    const byWall = latestJobByWallpaper({ old: done, cur: running });
+    expect(byWall[wid].id).toBe("cur");
+    expect(jobHeadline(byWall[wid])).toBe("正在卸载壁纸");
+    expect(jobHeadline({ ...done })).toBe("壁纸已卸载完成");
+    expect(nextPollDelay(0)).toBe(280);
+    expect(nextPollDelay(5)).toBeGreaterThan(nextPollDelay(1));
+    expect(nextPollDelay(100)).toBe(2000);
+  });
+
+  it("UI 契约：缩略图进度条、同步引用锁防连点、可关闭后台继续弹窗与底部进度卡片齐全", () => {
+    const hookSrc = readFileSync(new URL("../src/shell/WallpaperUninstall.tsx", import.meta.url), "utf8");
+    const viewSrc = readFileSync(new URL("../src/shell/Appearance.tsx", import.meta.url), "utf8");
+    expect(hookSrc).toContain("inFlightWalls.current.has(wid)");
+    expect(hookSrc).toContain("转到后台继续（关闭窗口）");
+    expect(hookSrc).toContain('className="wall-uninstall-dock"');
+    expect(viewSrc).toContain('removeAttribute("src")');
+    expect(viewSrc).toContain("wall-thumb-uninstall");
+    expect(viewSrc).toContain("disabled={removingSelected}");
+    expect(viewSrc).not.toContain("deleteWallpaper(");
   });
 });

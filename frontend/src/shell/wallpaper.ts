@@ -1,5 +1,5 @@
 // 背景系统（issue #150）：内置原创背景清单、自定义文件分类、
-// Wallpaper Engine 本地壁纸目录解析。纯函数层，方便单测钉住契约。
+// Wallpaper Engine 本地壁纸目录解析、导入失败详细说明。纯函数层，方便单测钉住契约。
 
 export const builtinWallpapers = [
   { id: "art", name: "海边车站", src: "/dusk.svg" },
@@ -35,16 +35,28 @@ export function classifyWallpaperFile(name: string, type: string): CustomKind | 
   return byExt[ext] ?? null;
 }
 
-// 上限按种类分：动图/视频进 IndexedDB（localStorage 装不下），
-// 太大的直接拒绝并给人话，不静默截断。
-export const customLimits: Record<CustomKind, number> = {
-  image: 16 * 1024 ** 2,
-  animated: 32 * 1024 ** 2,
-  video: 96 * 1024 ** 2,
-};
+// 外部导入壁纸存工作区 .wallpapers 目录（磁盘流式写入、按 Range 播放），
+// 不再塞进浏览器 IndexedDB，因此不再有 16/32/96 MB 这类小上限；侧车端只设 16 GB 防呆上限。
+export function resolveActiveWall<T extends { id?: string }>(
+  prefs: { wallpaper: string; customWallpaperId?: string },
+  walls: T[],
+): T | null {
+  if (prefs.wallpaper !== "local" || !walls.length) return null;
+  return walls.find(w => w.id && w.id === prefs.customWallpaperId) ?? walls[0] ?? null;
+}
 
-export function customLimitLine(kind: CustomKind): string {
-  return { image: "静态图片请小于 16 MB", animated: "GIF / 动图请小于 32 MB", video: "视频请小于 96 MB" }[kind];
+/** 移除一张外部壁纸后的选中项回退：优先剩余的第一张外部壁纸，没有则回内置「海边车站」。 */
+export function wallpaperAfterRemoval(
+  prefs: { wallpaper: string; customWallpaperId?: string },
+  wallsAfter: { id?: string }[],
+): { wallpaper: string; customWallpaperId: string } {
+  if (prefs.wallpaper !== "local") {
+    return { wallpaper: prefs.wallpaper, customWallpaperId: prefs.customWallpaperId ?? "" };
+  }
+  const first = wallsAfter[0];
+  return first
+    ? { wallpaper: "local", customWallpaperId: first.id ?? "" }
+    : { wallpaper: "art", customWallpaperId: "" };
 }
 
 // Wallpaper Engine 壁纸目录里有 project.json：type 决定形态，
@@ -97,23 +109,46 @@ export function findWeFile<T extends { name: string; webkitRelativePath?: string
     ?? null;
 }
 
-// 导入后的尺寸建议：桌面舞台基线 1920 宽；小图能用但会被放大发糊，
-// 竖版会被裁。只提示不阻拦，人话一句。
-export function wallSizeAdvice(kind: CustomKind, width: number, height: number): string {
-  if (!width || !height) return "";
-  const longSide = Math.max(width, height);
-  const parts: string[] = [];
-  if (kind === "video") {
-    parts.push(longSide >= 1920
-      ? "分辨率合适"
-      : longSide >= 1280 ? "分辨率偏低，铺满时会略糊" : "分辨率偏低，建议 1920×1080 或更高");
-    parts.push("建议 10–30 秒可循环短片、30fps");
-  } else {
-    parts.push(longSide >= 1920
-      ? "分辨率合适"
-      : longSide >= 1280 ? "分辨率偏低，铺满时略糊" : "分辨率偏低，建议 1920×1080 或更高");
-    if (kind === "animated") parts.push("动图建议 1280×720 左右，更省电更顺");
+// 上传中的壁纸占位：先占画廊格子（圈圈 + 进度条 + 阶段文字），上传完成后才变成可点击缩略图。
+export type WallpaperUpload = {
+  key: string;
+  name: string;
+  kind: CustomKind | null;
+  stage: string;
+  /** 0–99 的已上传百分比；null 表示还在读取/处理文件或总大小未知（不确定进度条） */
+  percent: number | null;
+  poster: string;
+};
+
+/** 已上传字节 → 百分比：完成前最多显示 99%，等侧车落盘并返回成功才由缩略图替换占位。 */
+export function wallpaperUploadPercent(loaded: number, total: number): number | null {
+  if (!Number.isFinite(loaded) || !Number.isFinite(total) || total <= 0) return null;
+  return Math.max(0, Math.min(99, Math.floor((loaded / total) * 100)));
+}
+
+// 导入失败时的详细说明：带上出错的文件/文件夹名与具体原因（含侧车错误码），
+// 直接展示在居中报错弹框里，不再在壁纸区底部堆提示文字。
+type ImportErrorLike = { message?: unknown; code?: unknown };
+
+export function wallpaperImportErrorDetail(error: unknown, label: string): string {
+  const target = label ? `「${label}」` : "这个文件";
+  const info = (error && typeof error === "object" ? error : {}) as ImportErrorLike;
+  const message = typeof info.message === "string" ? info.message.trim() : "";
+  const code = typeof info.code === "string" ? info.code.trim() : "";
+  if (code === "disk_full") {
+    return `${target}没能保存：${message || "磁盘剩余空间不足"}。请清理工作区所在磁盘（壁纸保存在工作区的 .wallpapers 目录）的剩余空间后再导入。`;
   }
-  if (height > width) parts.push("竖版图会被裁切两侧");
-  return parts.join("；") + "。";
+  if (code === "body_too_large") {
+    return `${target}没能导入：${message || "文件太大"}。`;
+  }
+  if (code === "workspace_not_configured") {
+    return `${target}没能导入：${message || "侧车没配置工作区"}。请重新打开应用，或先在设置里确认工作区。`;
+  }
+  if (code === "wallpaper_deleting") {
+    return `${target}正在卸载中，等卸载完成后再导入同名壁纸。`;
+  }
+  if (message) {
+    return `${target}没能导入：${message}${code ? `（错误码：${code}）` : ""}`;
+  }
+  return `${target}没能导入：文件可能已损坏、不是支持的格式，或者磁盘剩余空间不足。请换一个文件或检查磁盘后再试。`;
 }

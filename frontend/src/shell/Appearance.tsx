@@ -1,18 +1,29 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { ArrowDown, ArrowUp, FolderOpen, ImagePlus } from "lucide-react";
-import { fixedPages, pages, type Page, type Preferences } from "./model";
+import { useEffect, useId, useRef, useState, type CSSProperties, type Dispatch, type SetStateAction } from "react";
+import { ArrowDown, ArrowUp, CircleAlert, FolderOpen, ImagePlus, LoaderCircle, Trash2 } from "lucide-react";
 import {
-  builtinSrc, builtinWallpapers, classifyWallpaperFile, customLimitLine, customLimits,
-  findWeFile, parseWeProject, wallSizeAdvice, type CustomKind,
+  listWallpapers, saveWallpaperPoster, uploadWallpaperFile,
+  wallpaperMediaUrl, type WallpaperItem,
+} from "../api";
+import { isJobActive, progressPercent, type WallpaperDeleteJob } from "./wallpaperUninstallModel";
+import {
+  fixedPages, normalizeWallZenDelayMs, pages, parseWallZenDelayInput, type Page, type Preferences,
+} from "./model";
+import {
+  builtinSrc, builtinWallpapers, classifyWallpaperFile,
+  findWeFile, parseWeProject, resolveActiveWall,
+  wallpaperImportErrorDetail, wallpaperUploadPercent,
+  type CustomKind, type WallpaperUpload,
 } from "./wallpaper";
 
-// 自定义背景（issue #150）：静态图压缩后存，GIF/动图 WebP/视频原文件
-// 进 IndexedDB（localStorage 装不下）。只存本机，不保存路径与 EXIF。
+// 自定义背景：存到工作区 .wallpapers 磁盘目录（侧车流式写入 + Range 播放），
+// 支持 >1GB 大视频；IndexedDB 里的旧版壁纸会在首次加载时自动迁移到磁盘仓库。
 export type CustomWallpaper = {
+  id?: string;       // 磁盘仓库中的壁纸 id
   kind: CustomKind;
-  url: string;       // object URL 或旧版 data URL
+  url: string;       // 侧车媒体 URL 或 object URL / 旧版 data URL
   poster: string;    // 动图/视频的静态首帧，省电/减动效时显示
   name: string;
+  size?: number;
 };
 const legacyKey = "gga.wallpaper.v1";
 
@@ -41,6 +52,20 @@ async function idbGet(): Promise<{ blob: Blob; kind: CustomKind; poster: string;
     req.onsuccess = () => resolve(req.result ?? null);
     req.onerror = () => reject(req.error);
   });
+}
+
+function withTimeout<T>(work: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise(resolve => {
+    const timer = setTimeout(() => resolve(fallback), ms);
+    work.then(v => { clearTimeout(timer); resolve(v); }, () => { clearTimeout(timer); resolve(fallback); });
+  });
+}
+
+function toCustomWallpaper(item: WallpaperItem): CustomWallpaper {
+  return {
+    id: item.id, kind: item.kind, url: wallpaperMediaUrl(item.id), poster: item.poster,
+    name: item.name, size: item.size,
+  };
 }
 
 async function shrinkImage(file: Blob): Promise<Blob> {
@@ -96,6 +121,9 @@ async function capturePoster(file: File, kind: CustomKind): Promise<string> {
 
 // 读导入媒体的原始尺寸，用于按建议尺寸给一句提示（不拦导入）。
 async function mediaSize(file: Blob, kind: CustomKind): Promise<{ width: number; height: number }> {
+  return withTimeout(_mediaSizeInner(file, kind), 6000, { width: 0, height: 0 });
+}
+async function _mediaSizeInner(file: Blob, kind: CustomKind): Promise<{ width: number; height: number }> {
   try {
     if (kind === "video") {
       const url = URL.createObjectURL(file);
@@ -114,25 +142,78 @@ async function mediaSize(file: Blob, kind: CustomKind): Promise<{ width: number;
   } catch { return { width: 0, height: 0 }; }
 }
 
-export function useWallpaper() {
-  const [wall, setWall] = useState<CustomWallpaper | null>(null);
+const migrateFlagKey = "gga.wallpaper.diskMigrated.v1";
+
+// 壁纸仓库列表 + 导入上传占位（占位跨页面保存在 AppShell 层）
+
+export function useWallpapers() {
+  const [walls, setWalls] = useState<CustomWallpaper[]>([]);
+  // 上传占位放在 AppShell 层：切去别的页面再回来，正在传的大文件占位仍在画廊原位
+  const [uploads, setUploads] = useState<WallpaperUpload[]>([]);
   useEffect(() => {
     let alive = true;
-    idbGet().then(saved => {
-      if (!alive) return;
-      if (saved?.blob) {
-        setWall({ kind: saved.kind, url: URL.createObjectURL(saved.blob), poster: saved.poster, name: saved.name });
-        return;
+    (async () => {
+      const migrateNeeded = (() => {
+        try { return localStorage.getItem(migrateFlagKey) !== "1"; } catch { return false; }
+      })();
+      if (migrateNeeded) {
+        try {
+          const saved = await idbGet().catch(() => null);
+          if (saved?.blob) {
+            try {
+              const { item } = await uploadWallpaperFile(saved.blob, saved.name, saved.kind);
+              if (saved.poster) await saveWallpaperPoster(item.id, saved.poster).catch(() => {});
+              await idbSet(null).catch(() => {});
+            } catch {
+              // 侧车暂时不可达：先用内存中的旧图顶着，下次启动再迁移，不打断显示
+              if (alive) {
+                setWalls([{
+                  id: "legacy-idb", kind: saved.kind, url: URL.createObjectURL(saved.blob),
+                  poster: saved.poster, name: saved.name,
+                }]);
+              }
+              return;
+            }
+          }
+          try {
+            const cached = localStorage.getItem(legacyKey);
+            if (cached?.startsWith("data:image/")) {
+              const blob = await (await fetch(cached)).blob();
+              await uploadWallpaperFile(blob, "我的壁纸.png", "image");
+            }
+            localStorage.removeItem(legacyKey);
+          } catch { /* 旧 localStorage 图迁移失败就丢弃标记，不影响磁盘壁纸 */ }
+          try { localStorage.setItem(migrateFlagKey, "1"); } catch { /* 忽略 */ }
+        } catch { /* 迁移失败不阻塞正常列表加载 */ }
       }
-      // 旧版 localStorage 静态壁纸迁过来显示，不丢用户已选的图。
       try {
-        const cached = localStorage.getItem(legacyKey);
-        if (cached?.startsWith("data:image/")) setWall({ kind: "image", url: cached, poster: "", name: "我的壁纸" });
-      } catch { /* 本机存储不可用就用内置背景 */ }
-    }).catch(() => { /* IndexedDB 不可用就用内置背景 */ });
+        const data = await listWallpapers();
+        if (alive) setWalls(data.items.map(toCustomWallpaper));
+      } catch { /* 侧车暂不可达时保持空列表 */ }
+    })();
     return () => { alive = false; };
   }, []);
-  return [wall, setWall] as const;
+  return [walls, setWalls, uploads, setUploads] as const;
+}
+
+function AmbientVideo({ src }: { src: string }) {
+  const ref = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    // src 完全交给 effect 管理：StrictMode 二次挂载会重设，真实卸载时清理释放句柄
+    el.src = src;
+    return () => {
+      // 卸载壁纸或切走背景时立即断开视频网络连接并释放解码器句柄（Windows 防 WinError 32）
+      if (!el) return;
+      try {
+        el.pause();
+        el.removeAttribute("src");
+        el.load();
+      } catch { /* 元素已分离时忽略 */ }
+    };
+  }, [src]);
+  return <video ref={ref} className="wallpaper-media" autoPlay muted loop playsInline />;
 }
 
 export function AmbientBackground({ tone, prefs, wall }: {
@@ -142,7 +223,7 @@ export function AmbientBackground({ tone, prefs, wall }: {
   const showCustom = prefs.wallpaper === "local" && wall && !prefs.privacy;
   return <div className="ambient" aria-hidden="true">
     {showCustom && wall.kind === "video" && animated
-      ? <video className="wallpaper-media" src={wall.url} autoPlay muted loop playsInline />
+      ? <AmbientVideo src={wall.url} />
       : showCustom && wall.kind !== "image" && animated
         ? <img className="wallpaper-media" src={wall.url} alt="" />
         : showCustom && wall.poster && wall.kind !== "image"
@@ -169,72 +250,200 @@ export function wallStyle(p: Preferences, wall: CustomWallpaper | null): CSSProp
     "--bg-opacity": p.bgOpacity / 100,
     "--bg-saturation": p.bgSaturation / 100,
     "--bg-fit": p.bgFit,
-    // 柔焦外扩只在有模糊时开 1.08 遮边；0 模糊或完整显示（contain）不额外裁切画面边缘
-    "--bg-scale": p.blur > 0 && !p.power ? "1.08" : "1",
+    // 柔焦外扩（1.08）只为遮住 cover 铺满 + 模糊时边缘透出的虚化毛边；
+    // 完整显示 contain 再放大就是把画面四周裁掉 4%，所以 contain / 0 模糊 / 省电一律不缩放。
+    "--bg-scale": p.blur > 0 && !p.power && p.bgFit !== "contain" ? "1.08" : "1",
     "--bg-position": p.bgPosition === "center" ? "50% center" : `50% ${p.bgPosition}`,
   } as CSSProperties;
 }
 
-export function Appearance({ prefs, change, wall, setWall }: {
+// 导入出错时直接弹居中报错框（弹性缩放出现）：写明哪个文件/文件夹失败、具体原因与错误码，
+// 不再在壁纸区底部堆一行文字。Esc、点遮罩或「知道了」关闭，焦点退回触发处。
+export function WallpaperImportErrorDialog({ detail, onClose }: { detail: string; onClose: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const id = useId();
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) return;
+    const previous = document.activeElement;
+    if (!dialog.open) dialog.showModal();
+    return () => {
+      if (dialog.open) dialog.close();
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
+    };
+  }, []);
+  return <dialog ref={ref} className="wall-import-error" role="alertdialog"
+    aria-labelledby={`${id}-title`} aria-describedby={`${id}-detail`}
+    onCancel={event => { event.preventDefault(); onClose(); }}
+    onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
+    <div className="wall-import-error-head">
+      <span className="wall-import-error-icon" aria-hidden="true"><CircleAlert size={22} /></span>
+      <h2 id={`${id}-title`}>导入壁纸失败</h2>
+    </div>
+    <p id={`${id}-detail`} className="wall-import-error-detail">{detail}</p>
+    <div className="wall-import-error-actions">
+      <button className="primary" autoFocus onClick={onClose}>知道了</button>
+    </div>
+  </dialog>;
+}
+
+// 导入占位格：选中文件/文件夹的瞬间就占住画廊里的位置（不渲染成按钮，未完成前不可点击），
+// 中间转圈 + 阶段文字 + 进度条；上传完成/失败后移除占位，换成真正的缩略图或弹报错框。
+export function WallpaperUploadTile({ upload }: { upload: WallpaperUpload }) {
+  const percent = upload.percent;
+  const statusText = percent === null ? upload.stage : `${upload.stage} ${percent}%`;
+  return <div className="wall-thumb wall-thumb-uploading" role="group"
+    aria-label={`正在导入「${upload.name}」：${statusText}`} aria-busy="true"
+    title={`正在导入「${upload.name}」：${statusText}`}>
+    <div className="wall-thumb-upload-media">
+      {upload.poster && <img src={upload.poster} alt="" />}
+      <span className="wall-thumb-upload-spin" aria-hidden="true">
+        <LoaderCircle className="wall-spin" size={22} />
+      </span>
+    </div>
+    <span className="wall-thumb-upload-name">{upload.name}</span>
+    <div className="wall-thumb-upload-status">
+      <i className={`wall-progress-track mini${percent === null ? " is-indeterminate" : ""}`}
+        role="progressbar" aria-label={`${upload.name} 导入进度`}
+        aria-valuemin={0} aria-valuemax={100}
+        aria-valuenow={percent ?? undefined} aria-valuetext={statusText}>
+        <i className="wall-progress-fill" style={percent === null ? undefined : { width: `${percent}%` }} />
+      </i>
+      <b>{statusText}</b>
+    </div>
+  </div>;
+}
+
+export function Appearance({ prefs, change, walls, setWalls, uploads, setUploads, removals, onRemoveWallpaper, onOpenJobForWall }: {
   prefs: Preferences; change: (patch: Partial<Preferences>) => void;
-  wall: CustomWallpaper | null; setWall: (wall: CustomWallpaper | null) => void;
+  walls: CustomWallpaper[]; setWalls: Dispatch<SetStateAction<CustomWallpaper[]>>;
+  uploads: WallpaperUpload[]; setUploads: Dispatch<SetStateAction<WallpaperUpload[]>>;
+  removals: Record<string, WallpaperDeleteJob>;
+  onRemoveWallpaper: (target: CustomWallpaper) => void;
+  onOpenJobForWall: (wid: string) => void;
 }) {
-  const [warning, setWarning] = useState("");
-  const [note, setNote] = useState("");
+  const [importError, setImportError] = useState<{ detail: string; seq: number } | null>(null);
+  const errorSeq = useRef(0);
+  const uploadSeq = useRef(0);
   const dirRef = useRef<HTMLInputElement>(null);
   useEffect(() => { dirRef.current?.setAttribute("webkitdirectory", ""); }, []);
+  const selectedCustom = resolveActiveWall(prefs, walls);
+  const selectedJob = selectedCustom?.id ? removals[selectedCustom.id] : undefined;
+  const removingSelected = isJobActive(selectedJob);
 
-  async function applyFile(file: File, label: string): Promise<{ kind: CustomKind; width: number; height: number }> {
+  function showImportError(error: unknown, label: string) {
+    errorSeq.current += 1;
+    setImportError({ detail: wallpaperImportErrorDetail(error, label), seq: errorSeq.current });
+  }
+
+  function beginUpload(name: string, kind: CustomKind | null): string {
+    uploadSeq.current += 1;
+    const key = `upload-${Date.now()}-${uploadSeq.current}`;
+    const stage = kind === "video" ? "正在读取视频信息…"
+      : kind === "animated" ? "正在读取动图信息…"
+        : kind === "image" ? "正在处理图片…" : "正在准备导入…";
+    setUploads(prev => [...prev, { key, name, kind, stage, percent: null, poster: "" }]);
+    return key;
+  }
+  function patchUpload(key: string, patch: Partial<WallpaperUpload>) {
+    setUploads(prev => prev.map(u => u.key === key ? { ...u, ...patch } : u));
+  }
+  function endUpload(key: string) {
+    setUploads(prev => prev.filter(u => u.key !== key));
+  }
+
+  async function applyFile(file: File, label: string, uploadKey: string): Promise<void> {
     const kind = classifyWallpaperFile(file.name, file.type);
     if (!kind) throw new Error("不支持这个文件类型。支持 PNG、JPEG、WebP、AVIF、GIF 动图和 MP4/WebM 视频。");
-    if (file.size > customLimits[kind]) throw new Error(`${customLimitLine(kind)}，这个文件太大了。`);
+    patchUpload(uploadKey, { kind, stage: kind === "video" ? "正在读取视频信息…" : kind === "animated" ? "正在读取动图信息…" : "正在处理图片…" });
     const size = await mediaSize(file, kind);
-    const blob = kind === "image" ? await shrinkImage(file) : file;
-    const poster = kind === "image" ? "" : await capturePoster(file, kind);
-    await idbSet({ blob, kind, poster, name: label });
-    try { localStorage.removeItem(legacyKey); } catch { /* 忽略 */ }
-    setWall({ kind, url: URL.createObjectURL(blob), poster, name: label });
-    change({ wallpaper: "local" });
-    return { kind, width: size.width, height: size.height };
-  }
-  async function choose(file: File) {
+    // 静态图缩到 1920px WebP 省空间；动图/视频直接把磁盘原文件流式复制进工作区壁纸目录，不写 IndexedDB。
+    let blob: Blob = file;
+    let previewUrl = "";
+    if (kind === "image") {
+      try { blob = await shrinkImage(file); } catch { blob = file; }
+      // 先用本地压缩结果当占位缩略图，上传完成后换成磁盘 URL
+      previewUrl = URL.createObjectURL(blob);
+      patchUpload(uploadKey, { poster: previewUrl, stage: "正在准备上传…" });
+    } else {
+      patchUpload(uploadKey, { stage: "正在生成预览帧…" });
+    }
+    const poster = kind === "image" ? "" : await withTimeout(capturePoster(file, kind), 8000, "");
+    if (poster) patchUpload(uploadKey, { poster });
+    patchUpload(uploadKey, { stage: "正在上传", percent: 0 });
+    let lastPct = -1;
+    let item: WallpaperItem;
     try {
-      const result = await applyFile(file, file.name);
-      const dims = result.width && result.height ? `（${result.width}×${result.height}）` : "";
-      const advice = wallSizeAdvice(result.kind, result.width, result.height);
-      setWarning("");
-      setNote(`已设为背景${dims}。${advice}只保存在这台电脑上。`);
+      ({ item } = await uploadWallpaperFile(blob, label, kind, size.width, size.height, (loaded, total) => {
+        const pct = wallpaperUploadPercent(loaded, total);
+        if (pct === lastPct) return;
+        lastPct = pct ?? -1;
+        patchUpload(uploadKey, { stage: "正在上传", percent: pct });
+      }));
     } catch (e) {
-      setWarning(e instanceof Error && e.message ? e.message : "没能读这个文件，请换一个试试，并检查本地存储空间。");
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      throw e;
+    }
+    if (poster) {
+      patchUpload(uploadKey, { stage: "正在保存缩略图…", percent: null });
+      await saveWallpaperPoster(item.id, poster).catch(() => {});
+    }
+    const nextWall = toCustomWallpaper({ ...item, poster: poster || item.poster });
+    // 用函数式更新：大文件上传期间用户可能删过壁纸或并行导入另一张，不能用旧闭包覆盖 walls
+    setWalls(prev => [...prev, nextWall]);
+    try { localStorage.setItem(migrateFlagKey, "1"); } catch { /* 忽略 */ }
+    change({ wallpaper: "local", customWallpaperId: item.id });
+    if (previewUrl) setTimeout(() => URL.revokeObjectURL(previewUrl), 1500);
+  }
+
+  async function choose(file: File) {
+    const key = beginUpload(file.name, classifyWallpaperFile(file.name, file.type));
+    try {
+      await applyFile(file, file.name, key);
+      // 成功静默：画廊选中态即反馈，底部的文字已去掉
+      setImportError(null);
+    } catch (e) {
+      showImportError(e, file.name);
+    } finally {
+      endUpload(key);
     }
   }
   // Wallpaper Engine 导入：选壁纸文件夹，读 project.json 找主文件。
   // 只导入用户本地已有的壁纸，不打包、不分发他人素材；素材版权归作者。
   async function chooseWeDir(files: File[]) {
+    const folder = files.find(f => f.webkitRelativePath)?.webkitRelativePath.split("/")[0] ?? "";
+    let label = folder || "Wallpaper Engine 壁纸文件夹";
+    const key = beginUpload(label, null);
     try {
       const projectFile = files.find(f => f.name.toLowerCase() === "project.json");
       if (!projectFile) throw new Error("这个文件夹里没有 project.json，不像 Wallpaper Engine 壁纸目录。Windows 上通常在 Steam\\steamapps\\workshop\\content\\431960\\<壁纸编号> 里。");
       const project = parseWeProject(await projectFile.text());
       if (!project) throw new Error("project.json 读不懂，换一个壁纸文件夹试试。");
+      label = project.title;
+      patchUpload(key, { name: project.title, stage: "正在查找壁纸主文件…" });
       if (project.supported) {
         const main = findWeFile(files, project.file);
         if (!main) throw new Error(`壁纸主文件「${project.file}」不在这个文件夹里，可能没下载完整。`);
-        await applyFile(main, project.title);
-        setWarning(""); setNote(`已导入 Wallpaper Engine 壁纸「${project.title}」，只保存在这台电脑上。`);
+        await applyFile(main, project.title, key);
+        setImportError(null);
         return;
       }
       const preview = findWeFile(files, project.preview);
       if (preview && classifyWallpaperFile(preview.name, preview.type)) {
-        await applyFile(preview, project.title);
-        setWarning(""); setNote(`${project.reason}已改用预览图「${project.title}」做静态背景。`);
+        patchUpload(key, { stage: "正在改用预览图导入…" });
+        await applyFile(preview, project.title, key);
+        setImportError(null);
         return;
       }
       throw new Error(project.reason);
     } catch (e) {
-      setWarning(e instanceof Error && e.message ? e.message : "导入失败，请换一个壁纸文件夹试试。");
+      showImportError(e, label);
+    } finally {
+      endUpload(key);
     }
   }
-  return <section className="card appearance">
+  return <>
+  <section className="card appearance">
     <h2>外观与偏好</h2>
     <fieldset><legend>界面主题</legend><div className="choices">
       {([['ocean','深海夜蓝','#14243c'],['mist','雾紫炭灰','#37304a'],['light','晴空白','#eef5ff'],['sakura','薄樱粉','#f8daef']] as const).map(([id, name, swatch]) =>
@@ -255,38 +464,58 @@ export function Appearance({ prefs, change, wall, setWall }: {
             onClick={() => change({ wallpaper: item.id })}>
             <img src={item.src} alt="" loading="lazy" /><span>{item.name}</span>
           </button>)}
-        {wall && <button className="wall-thumb" aria-pressed={prefs.wallpaper === "local"}
-          onClick={() => change({ wallpaper: "local" })}>
-          <img src={wall.kind === "image" ? wall.url : wall.poster || wall.url} alt="" />
-          <span>{wall.name}{wall.kind === "video" ? "（视频）" : wall.kind === "animated" ? "（动图）" : ""}</span>
-        </button>}
+        {walls.map((item, idx) => {
+          const job = item.id ? removals[item.id] : undefined;
+          const active = isJobActive(job);
+          return <button key={item.id ?? `wall-${idx}`}
+            className={`wall-thumb${active ? " is-uninstalling" : ""}${job?.status === "error" ? " has-error" : ""}`}
+            title={active ? `${item.name}（正在卸载 ${progressPercent(job!)}%）` : item.name}
+            aria-busy={active}
+            aria-pressed={prefs.wallpaper === "local" && selectedCustom === item}
+            onClick={() => {
+              if (job && item.id) { onOpenJobForWall(item.id); return; }
+              change({ wallpaper: "local", customWallpaperId: item.id ?? "" });
+            }}>
+            {item.kind === "image" || item.poster
+              ? <img src={item.kind === "image" ? item.url : item.poster} alt="" />
+              : <span className="wall-thumb-placeholder">视频</span>}
+            <span>{item.name}{item.kind === "video" ? "（视频）" : item.kind === "animated" ? "（动图）" : ""}</span>
+            {job && (active || job.status === "error") && <span className="wall-thumb-uninstall">
+              <LoaderCircle className="wall-spin" size={20} aria-hidden="true" />
+              <b>{active ? `正在卸载 ${progressPercent(job)}%` : "卸载失败"}</b>
+              <i className={`wall-progress-track mini${job.status === "error" ? " is-error" : ""}`}>
+                <i className="wall-progress-fill" style={{ width: `${progressPercent(job)}%` }} />
+              </i>
+            </span>}
+          </button>;
+        })}
+        {uploads.map(upload => <WallpaperUploadTile key={upload.key} upload={upload} />)}
       </div>
       <div className="choices">
-        <label className="file-picker"><ImagePlus size={17} />添加背景图片 / 动图 / 视频
+        <label className="file-picker"
+          title="支持 PNG、JPEG、WebP、AVIF、GIF 动图和 MP4/WebM/MOV 视频；导入后复制到工作区磁盘目录保存，几 GB 的大视频也可以">
+          <ImagePlus size={17} />添加背景图片 / 动图 / 视频
           <input type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif,video/mp4,video/webm,video/quicktime"
             onChange={event => {
               const file = event.currentTarget.files?.[0];
               if (file) void choose(file);
               event.currentTarget.value = "";
             }} /></label>
-        <label className="file-picker"><FolderOpen size={17} />导入 Wallpaper Engine 壁纸
+        <label className="file-picker"
+          title="选择包含 project.json 的 Wallpaper Engine 本地壁纸文件夹；只导入图片/视频类，场景和网页类改用预览图">
+          <FolderOpen size={17} />导入 Wallpaper Engine 壁纸
           <input ref={dirRef} type="file" multiple onChange={event => {
             const files = [...(event.currentTarget.files ?? [])];
             if (files.length) void chooseWeDir(files);
             event.currentTarget.value = "";
           }} /></label>
-        {wall && <button onClick={() => {
-          void idbSet(null).catch(() => {});
-          try { localStorage.removeItem(legacyKey); } catch { /* 忽略 */ }
-          setWall(null); change({ wallpaper: "art" }); setNote("");
-        }}>移除我的壁纸</button>}
+        {selectedCustom && <button className="wall-remove-btn" disabled={removingSelected}
+          onClick={() => onRemoveWallpaper(selectedCustom)}>
+          {removingSelected ? <LoaderCircle className="wall-spin" size={15} /> : <Trash2 size={15} />}
+          {removingSelected ? `正在卸载（${progressPercent(selectedJob!)}%）` : "删除这个壁纸"}
+        </button>}
       </div>
-      <p className="muted">支持 PNG、JPEG、WebP、AVIF、GIF 动图和 MP4/WebM 视频；大图会自动缩小，动图和视频在省电模式或关闭动态效果时停在首帧。
-        推荐尺寸：横版 1920×1080 或更高（16:9 / 16:10，竖版会被裁切两侧）；动图建议 1280×720 以内（小于 32 MB）；视频建议 1920×1080、30fps、10–30 秒循环（小于 96 MB）。
-        Wallpaper Engine 只导入你本地已有的壁纸（图片/视频类），素材版权归原作者，GGA 不打包分发；场景和网页类会改用预览图。</p>
     </fieldset>
-    {warning && <p role="alert">{warning}</p>}
-    {note && <p className="muted">{note}</p>}
     <div className="sliders">
       <label>亮度 · {100 - prefs.dim}%<input type="range" min="10" max="100" value={100 - prefs.dim} onChange={e => change({ dim: 100 - Number(e.target.value) })} /></label>
       <label>背景模糊 · {prefs.blur}px<input type="range" min="0" max="30" disabled={prefs.power} value={prefs.blur} onChange={e => change({ blur: Number(e.target.value) })} /></label>
@@ -303,12 +532,9 @@ export function Appearance({ prefs, change, wall, setWall }: {
       {([['motion','启用动态效果'],['power','省电模式'],['compact','紧凑侧栏'],['privacy','隐私模式'],['wallZen','静置赏壁纸']] as const).map(([key,label]) =>
         <label key={key}><input type="checkbox" checked={prefs[key]} onChange={e => change({ [key]: e.target.checked })} />{label}</label>)}
     </div>
-    {prefs.wallZen && <label>静置多久进入赏壁纸 <select value={prefs.wallZenDelay} disabled={prefs.privacy}
-      onChange={e => change({ wallZenDelay: Number(e.target.value) })}>
-      <option value={1200}>1.2 秒</option><option value={1600}>1.6 秒（默认）</option>
-      <option value={2500}>2.5 秒</option><option value={4000}>4 秒</option>
-    </select></label>}
-    {prefs.wallZen && <p className="muted">鼠标停在卡片、按钮之外的透明留白处不动达到设定时间后，侧栏、顶栏与卡片会平滑虚化消失，壁纸同步去模糊变清晰；动一下鼠标（或点击、按键）立即还原。</p>}
+    {prefs.wallZen && <WallZenDelayInput valueMs={prefs.wallZenDelay} disabled={prefs.privacy}
+      onChange={ms => change({ wallZenDelay: ms })} />}
+    {prefs.wallZen && <p className="muted">直接输入秒数，最小 0.1 秒（如 0.1、0.3、1.5），范围 0.1–60 秒。鼠标停在卡片、按钮之外的透明留白处不动达到设定时间后，侧栏、顶栏与卡片会平滑虚化消失，壁纸同步去模糊变清晰；动一下鼠标（或点击、按键）立即还原。</p>}
     <label>启动页 <select value={prefs.home} onChange={e => {
       const home = e.target.value as Page;
       change({ home, hidden: prefs.hidden.filter(item => item !== home) });
@@ -333,5 +559,33 @@ export function Appearance({ prefs, change, wall, setWall }: {
       <button onClick={() => change({ order: [...pages], hidden: [] })}>恢复默认侧栏</button>
     </details>
     <p className="muted">设置仅保存在本机。系统减弱动态效果或省电模式优先。</p>
-  </section>;
+  </section>
+  {importError && <WallpaperImportErrorDialog key={importError.seq} detail={importError.detail}
+    onClose={() => setImportError(null)} />}
+  </>;
+}
+
+export function WallZenDelayInput({ valueMs, disabled, onChange }: {
+  valueMs: number; disabled?: boolean; onChange: (ms: number) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const shown = draft ?? String(Number((valueMs / 1000).toFixed(2)));
+  return <label className="wall-zen-field">静置多久进入赏壁纸
+    <span className="wall-zen-input">
+      <input type="number" min="0.1" max="60" step="0.1" inputMode="decimal" disabled={disabled}
+        aria-label="静置秒数" value={shown}
+        onChange={e => {
+          const raw = e.target.value;
+          setDraft(raw);
+          const ms = parseWallZenDelayInput(raw);
+          if (ms !== null) onChange(ms);
+        }}
+        onBlur={() => {
+          const ms = parseWallZenDelayInput(shown) ?? normalizeWallZenDelayMs(valueMs);
+          onChange(ms);
+          setDraft(null);
+        }} />
+      秒
+    </span>
+  </label>;
 }
