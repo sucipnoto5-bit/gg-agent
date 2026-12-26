@@ -219,8 +219,9 @@ export const api = {
     post<"quarantineRestoreConfirm">("/api/quarantine/restore/confirm", { plan_id, confirmed: true }),
   quarantineRestore: (plan_id: string, confirmation_token: string) =>
     post<"quarantineRestore">("/api/quarantine/restore", { plan_id, confirmation_token }),
-  quarantinePurgePlan: (paths?: string[]) =>
-    post<"quarantinePurgePlan">("/api/quarantine/purge/plan", paths ? { paths } : {}),
+  quarantinePurgePlan: (paths?: string[], all?: boolean) =>
+    post<"quarantinePurgePlan">(
+      "/api/quarantine/purge/plan", all ? { all: true } : paths ? { paths } : {}),
   quarantinePurgeConfirm: (plan_id: string) =>
     post<"quarantinePurgeConfirm">(
       "/api/quarantine/purge/confirm", { plan_id, confirmed: true, acknowledge_permanent: true }),
@@ -270,6 +271,12 @@ export const api = {
   checkPasswords: () => request<ApiResponse<"checkPasswords">>("POST", "/api/passwords/check"),
   // ACP Agent 内核（issue #56）：无内核时 kernels.available=false，前端降级本地指令。
   agentKernels: () => request<ApiResponse<"agentKernels">>("GET", "/api/agent/kernels"),
+  agentKernelInstall: (id: string) =>
+    post<"agentKernelInstall">("/api/agent/kernels/install", { id }),
+  agentKernelLogin: (id: string) =>
+    post<"agentKernelLogin">("/api/agent/kernels/login", { id }),
+  agentKernelTest: (id: string) =>
+    post<"agentKernelTest">("/api/agent/kernels/test", { id }),
   agentSessionCreate: (kernel_id?: string, model_id?: string) =>
     post<"agentSessionCreate">("/api/agent/sessions", { kernel_id, model_id }),
   agentSessionModel: (id: string, model_id: string) =>

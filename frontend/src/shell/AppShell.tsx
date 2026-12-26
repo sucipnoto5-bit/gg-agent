@@ -1,18 +1,18 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Archive, ArrowDownToLine, Bot, ChevronRight, Eye, HardDrive,
-  Languages, Library, PanelLeft, Plus, Search, Settings2, ShieldCheck,
+  Languages, Library, PanelLeft, Plus, Search, Settings2,
 } from "lucide-react";
 import type { Game, Job, SidecarStatus } from "../types/api";
 import { Appearance, AmbientBackground, useWallpaper, wallStyle } from "./Appearance";
-import { Collection, GameDetails, Saves, useLibrary } from "./Collection";
+import { Collection, GameDetails, useLibrary } from "./Collection";
 import { AddGame, CommandSearch, Panel, Tasks, WorkspacePicker } from "./Panels";
 import { AgentWorkspace, useAgentSession } from "./AgentWorkspace";
 import { pages, preferenceKey, readPreferences, visiblePages, type Drawer, type Page, type Preferences } from "./model";
 import { useWallpaperZen } from "./wallZen";
 import "./shell.css";
 
-const navigation = [Bot, Library, ArrowDownToLine, Archive, Languages, ShieldCheck, HardDrive, Settings2];
+const navigation = [Bot, Library, ArrowDownToLine, Archive, Languages, HardDrive, Settings2];
 
 interface ShellProps {
   status: SidecarStatus | null;
@@ -92,7 +92,7 @@ export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob,
             const i = pages.indexOf(name);
             const Icon = navigation[i];
             return <button key={name} aria-label={name} title={name} aria-current={page === name ? "page" : undefined}
-              onClick={() => navigate(name)}><Icon size={21} strokeWidth={1.7} /><span>{["Agent", "游戏库", "获取", "解压", "翻译", "存档", "存储", "设置"][i]}</span></button>;
+              onClick={() => navigate(name)}><Icon size={21} strokeWidth={1.7} /><span>{["Agent", "游戏库", "获取", "解压", "翻译", "存储", "设置"][i]}</span></button>;
           })}
         </div>
         <button className="icon rail-toggle" title="切换紧凑侧栏" aria-label="切换紧凑侧栏" aria-pressed={prefs.compact} onClick={() => change({ compact: !prefs.compact })}><PanelLeft size={17} /></button>
@@ -117,7 +117,6 @@ export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob,
           {connected && page === "游戏库" && <Collection {...library} privacy={privacy} grid={prefs.grid}
             setGrid={grid => change({ grid })} changePage={navigate} add={() => setDrawer("add")}
             setTone={setTone} setSelectionTone={setSelectedTone} showGame={showGame} />}
-          {connected && page === "存档" && <Saves games={privacy ? [] : library.games} />}
           {connected && children(page, session.share, privacy)}
         </div>
       </main>

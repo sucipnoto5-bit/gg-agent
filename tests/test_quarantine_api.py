@@ -222,11 +222,21 @@ def test_purge_only_expired_with_second_confirmation_and_op_log(api):
     game_entry = next(e for e in listing["entries"] if e["path"] == rel(ws, game_loc))
     assert game_entry["is_dir"] is True and game_entry["original"] == "games/OldGame"
 
-    # 保留期不能被请求改小；未过期条目点名也不删
+    # 保留期不能被请求改小
     code, data = c.post("/api/quarantine/purge/plan", {"retain_days": 0})
     assert code == 422 and data["error"]["code"] == "retain_days_fixed"
-    code, data = c.post("/api/quarantine/purge/plan", {"paths": [rel(ws, fresh_loc)]})
-    assert code == 422 and data["error"]["code"] == "quarantine_not_expired"
+
+    # 手动删除：未过期条目点名删除（像回收站一样），走同一套计划 → 确认 → 执行
+    code, single = c.post("/api/quarantine/purge/plan", {"paths": [rel(ws, fresh_loc)]})
+    assert code == 200, single
+    assert [i["path"] for i in single["items"]] == [rel(ws, fresh_loc)]
+    assert "不可恢复" in single["detail"]
+    token_single = confirm_purge(c, single["plan_id"])
+    code, done_single = c.post(
+        "/api/quarantine/purge", {"plan_id": single["plan_id"], "confirmation_token": token_single}
+    )
+    assert code == 200 and done_single["purged"] == [rel(ws, fresh_loc)], done_single
+    assert not fresh_loc.exists() and not fresh_meta.exists()
 
     code, plan = c.post("/api/quarantine/purge/plan", {})
     assert code == 200, plan
@@ -235,7 +245,6 @@ def test_purge_only_expired_with_second_confirmation_and_op_log(api):
         rel(ws, game_loc),
         rel(ws, orphan_old),
     }
-    assert "待 Sato 拍板" in plan["detail"]
     # 二次确认：只 confirmed 不够，必须显式认下真删不可恢复
     code, data = c.post(
         "/api/quarantine/purge/confirm", {"plan_id": plan["plan_id"], "confirmed": True}
@@ -256,25 +265,66 @@ def test_purge_only_expired_with_second_confirmation_and_op_log(api):
     assert not old_loc.exists() and not old_meta.exists()
     assert not game_loc.exists() and not game_meta.exists()
     assert not orphan_old.exists()
-    # 未过期的一概没动
-    assert fresh_loc.exists() and fresh_meta.exists() and orphan_fresh.exists()
+    # 未过期的孤儿 .meta 没动
+    assert orphan_fresh.exists()
     # 重放同一计划+token：409
     code, data = c.post(
         "/api/quarantine/purge", {"plan_id": plan["plan_id"], "confirmation_token": token}
     )
-    assert code == 409 and fresh_loc.exists()
+    assert code == 409 and orphan_fresh.exists()
     rows = op_log(ws, "quarantine_purge")
-    assert [r["status"] for r in rows] == ["started", "success"]
+    assert [r["status"] for r in rows] == ["started", "success", "started", "success"]
     assert rel(ws, old_loc) in rows[-1]["detail"]
 
-    # 再计划：没有过期条目，执行是空操作，未过期条目仍在
+    # 再计划：没有过期条目，执行是空操作，未过期的孤儿 .meta 仍在
     code, plan2 = c.post("/api/quarantine/purge/plan", {})
     assert code == 200 and plan2["items"] == []
     token2 = confirm_purge(c, plan2["plan_id"])
     code, done2 = c.post(
         "/api/quarantine/purge", {"plan_id": plan2["plan_id"], "confirmation_token": token2}
     )
-    assert code == 200 and done2["purged"] == [] and fresh_loc.exists()
+    assert code == 200 and done2["purged"] == [] and orphan_fresh.exists()
+
+
+def test_purge_all_entries_by_paths(api):
+    """清空隔离区：把所有条目的 path 一起传给 purge plan，未过期的也一并删。"""
+    c, ws = api
+    old_loc, old_meta, _ = seed(ws, "downloads/old.zip", b"old", age_days=40)
+    fresh_loc, fresh_meta, _ = seed(ws, "downloads/fresh.zip", b"fresh", age_days=1)
+    code, listing = c.get("/api/quarantine")
+    paths = [e["path"] for e in listing["entries"]]
+    assert set(paths) == {rel(ws, old_loc), rel(ws, fresh_loc)}
+    code, plan = c.post("/api/quarantine/purge/plan", {"paths": paths})
+    assert code == 200 and {i["path"] for i in plan["items"]} == set(paths)
+    token = confirm_purge(c, plan["plan_id"])
+    code, done = c.post(
+        "/api/quarantine/purge", {"plan_id": plan["plan_id"], "confirmation_token": token}
+    )
+    assert code == 200 and set(done["purged"]) == set(paths), done
+    assert not old_loc.exists() and not fresh_loc.exists()
+    assert not old_meta.exists() and not fresh_meta.exists()
+
+
+def test_purge_all_flag_empties_quarantine_including_orphan_metas(api):
+    """清空隔离区：all: true 把未过期条目和孤儿 .meta 一起删；all 与 paths 不能同时给。"""
+    c, ws = api
+    fresh_loc, fresh_meta, _ = seed(ws, "downloads/fresh.zip", b"fresh", age_days=1)
+    orphan = ws / ".quarantine" / "2020-01-02" / "gone.87654321.meta"
+    orphan.parent.mkdir(parents=True, exist_ok=True)
+    orphan.write_text("original=/x\nreason=quarantine-default\nts=1\n", encoding="utf-8")
+    code, data = c.post("/api/quarantine/purge/plan", {"all": True, "paths": [rel(ws, fresh_loc)]})
+    assert code == 422 and data["error"]["code"] == "invalid_args"
+    code, data = c.post("/api/quarantine/purge/plan", {"all": "yes"})
+    assert code == 422 and data["error"]["code"] == "invalid_args"
+    code, plan = c.post("/api/quarantine/purge/plan", {"all": True})
+    assert code == 200, plan
+    assert {i["path"] for i in plan["items"]} == {rel(ws, fresh_loc), rel(ws, orphan)}
+    token = confirm_purge(c, plan["plan_id"])
+    code, done = c.post(
+        "/api/quarantine/purge", {"plan_id": plan["plan_id"], "confirmation_token": token}
+    )
+    assert code == 200 and set(done["purged"]) == {rel(ws, fresh_loc), rel(ws, orphan)}, done
+    assert not fresh_loc.exists() and not fresh_meta.exists() and not orphan.exists()
 
 
 def test_purge_token_expires(tmp_path):

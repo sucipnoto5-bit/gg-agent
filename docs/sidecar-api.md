@@ -1,7 +1,7 @@
 # 侧车业务 API 与 GUI 接线
 
-Python 侧车（`gg_agent.server`）把后端服务层接成了 localhost HTTP API，React 八页
-（Agent / 游戏库 / 获取游戏 / 解压 / 翻译工坊 / 存档 / 存储与清理 / 设置，
+Python 侧车（`gg_agent.server`）把后端服务层接成了 localhost HTTP API，React 七页
+（Agent / 游戏库 / 获取游戏 / 解压 / 翻译工坊 / 存储与清理 / 设置，
 以 `frontend/src/shell/model.ts` 的 `pages` 为准）直接用它。这份文档写端点、安全形状、开发模式怎么跑，以及哪些东西还没接——
 没接的在 API 和 UI 里都明说，不拿占位冒充功能。
 
@@ -35,8 +35,9 @@ Tauri 桌面壳不走这条路：token 由 Rust 侧车启动时生成，前端�
   用的是既有确认门，没复制逻辑。执行过再重放同一 token 会拿到 409。
 - 隔离区恢复和过期清理（issue #59）走同一套三步形状，确认 token 一次性、
   绑定计划哈希、10 分钟过期，计划单次尝试（失败也重新计划+确认）。
-  `purge` 是文件真删的唯一入口：只清超过 30 天保留期的条目，不整块清空
-  （待 Sato 拍板，保留期也不能通过请求改小），确认时除 `confirmed: true`
+  `purge` 是文件真删的唯一入口：默认只清超过 30 天保留期的条目；带 `paths`
+  点名可删任意条目（回收站式手动删除），带 `all: true` 清空整个隔离区；
+  保留期不能通过请求改小。确认时除 `confirmed: true`
   还要显式 `acknowledge_permanent: true`，执行前后写 `op_log`
   （`quarantine_purge`）。真删本体只在 `core.safety.purge_quarantine_entries`，
   路径严格限定在已知隔离区根内，中间层链接、解析逃逸、计划后条目被换过
@@ -163,14 +164,13 @@ Windows DPAPI 的真存取、GNOME Keyring 的解锁提示和 `clear` 退出码�
   回 409 `restore_conflict`，消息就是 `safety.restore()` 的
   `SafetyError` 原文「原处已有文件，拒绝覆盖」，不覆盖。成败都写
   `op_log`（`quarantine_restore`）。
-- **过期清理** `purge/plan`（`{}` 全部过期条目，或 `{"paths": [...]}` 子集）
+- **清理** `purge/plan`（`{}` 全部过期条目，`{"paths": [...]}` 点名任意条目，
+  `{"all": true}` 整个隔离区）
   → `purge/confirm`（`confirmed: true` + `acknowledge_permanent: true`）
-  → `POST /api/quarantine/purge`。只删超过 30 天保留期的条目连同其
-  `.meta`（含过期孤儿 `.meta`）；未过期条目点名进计划直接 422，
-  请求里带 `retain_days` 想改小保留期也 422。整块清空还是只清过期
-  issue #59 还没定，本切片选保守的只清过期，待 Sato 拍板。执行时逐条
-  复核位置/身份/过期状态，计划后变过的跳过并在 `skipped` 里说明，
-  单条失败进 `failed` 不拖死整批；`op_log` 先写 `started` 再真删，
+  → `POST /api/quarantine/purge`。删选中的条目连同其 `.meta`（含孤儿 `.meta`）；
+  请求里带 `retain_days` 想改小保留期还是 422。执行时逐条
+  复核位置/身份（手动删除不受保留期限制），计划后变过的跳过并在 `skipped`
+  里说明，单条失败进 `failed` 不拖死整批；`op_log` 先写 `started` 再真删，
   写不进去就不删。
 - 存储页「隔离区」卡片还没接（前端切片），`status` 的
   `capabilities.quarantine` 里如实标了。

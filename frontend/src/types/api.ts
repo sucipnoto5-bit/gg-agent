@@ -807,6 +807,11 @@ type ExtractProgress = { job_id: string; archive: string; depth: number } & (
 );
 
 /** ACP Agent 内核（issue #56）：可插拔 codex/claude/gemini，无内核降级本地指令。 */
+export type AgentKernelLogin = {
+  kind: "none" | "browser" | "manual" | "api_key" | string;
+  command: string[];
+  hint: string;
+};
 export type AgentKernel = {
   id: string;
   title: string;
@@ -814,6 +819,19 @@ export type AgentKernel = {
   available: boolean;
   path: string | null;
   install_hint: string;
+  install: string[][];
+  login: AgentKernelLogin;
+};
+/** 内核安装/登录引导的 SSE 事件（agent_kernel）：逐行日志 + 阶段状态 + 最终结果。 */
+export type KernelSetupEvent = {
+  kernel: string;
+  stage: "install" | "test" | "login" | "done";
+  status?: "started" | "running" | "line" | "done" | "failed" | "login_required";
+  line?: string;
+  message?: string;
+  ok?: boolean;
+  login_required?: boolean;
+  commands?: string[][];
 };
 export type AgentKernels = {
   kernels: AgentKernel[];
@@ -860,6 +878,7 @@ export type AgentStreamData = {
 /** GET /events 的 data 帧；注释与心跳不属于事件。 */
 export type SidecarEvent = { ts: number } & (
   | { kind: "agent"; data: AgentStreamData }
+  | { kind: "agent_kernel"; data: KernelSetupEvent }
   | { kind: "job"; data: Job }
   | { kind: "extract"; data: ExtractProgress }
   | { kind: "pan"; data: Record<string, unknown> }
@@ -1133,7 +1152,7 @@ export interface ApiEndpoints {
   quarantineRestorePlan: Endpoint<{ path: string }, QuarantineRestorePlan>;
   quarantineRestoreConfirm: Endpoint<{ plan_id: string; confirmed: true }, QuarantinePlanToken>;
   quarantineRestore: Endpoint<QuarantineExecute, { restored: string; entry: string; operation_id: string }>;
-  quarantinePurgePlan: Endpoint<{ paths?: string[] }, QuarantinePurgePlan>;
+  quarantinePurgePlan: Endpoint<{ paths?: string[]; all?: boolean }, QuarantinePurgePlan>;
   quarantinePurgeConfirm: Endpoint<{ plan_id: string; confirmed: true; acknowledge_permanent: true }, QuarantinePlanToken>;
   quarantinePurge: Endpoint<QuarantineExecute, { purged: string[]; purged_bytes: number; skipped: { path: string; reason: string }[]; failed: { path: string; error: string }[]; operation_id: string }>;
   uninstallPlan: Endpoint<{ game: string }, UninstallPlan>;
@@ -1164,6 +1183,12 @@ export interface ApiEndpoints {
   deletePassword: Endpoint<{ id: number }, { deleted: number; keyring_cleared: boolean; detail: string }>;
   checkPasswords: Endpoint<void, { total: number; readable: number; unreadable_ids: number[] }>;
   agentKernels: Endpoint<void, AgentKernels>;
+  agentKernelInstall: Endpoint<{ id: string }, { kernel: string; started: boolean; running?: string }>;
+  agentKernelLogin: Endpoint<
+    { id: string },
+    { kernel: string; started: boolean; manual?: boolean; hint?: string; running?: string }
+  >;
+  agentKernelTest: Endpoint<{ id: string }, { ok: boolean; login_required: boolean; message: string }>;
   agentSessionCreate: Endpoint<{ kernel_id?: string; model_id?: string }, { session: AgentSession }>;
   agentSessionModel: Endpoint<{ id: string; model_id: string }, { session: AgentSession }>;
   agentSession: Endpoint<{ id: string; after_seq?: number }, { session: AgentSession }>;

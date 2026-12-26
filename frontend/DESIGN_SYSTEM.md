@@ -4,7 +4,7 @@ GG-Agent（GGA）是本地优先的 GalGame 工作台。Agent 负责接收目标
 
 ## 舞台与导航
 
-桌面壳以 1100 × 720 为基线。66px 顶栏放品牌、工作区名、全局搜索与指令、添加、隐私和任务。侧栏默认依次排列 Agent、游戏库、获取游戏、解压、翻译工坊、存档、存储与清理、设置。Agent 页面可以独立开窗，游戏库保留海报和列表视图，搜索、添加、任务和详情按需展开。
+桌面壳以 1100 × 720 为基线。66px 顶栏放品牌、工作区名、全局搜索与指令、添加、隐私和任务。侧栏默认依次排列 Agent、游戏库、获取游戏、解压、翻译工坊、存储与清理、设置（不单设「存档」页）。Agent 页面可以独立开窗，游戏库保留海报和列表视图，搜索、添加、任务和详情按需展开。
 
 | 视口宽度 | 舞台布局 |
 | --- | --- |
@@ -21,13 +21,13 @@ GG-Agent（GGA）是本地优先的 GalGame 工作台。Agent 负责接收目标
 
 | 工作区 | 可接入的真实操作（客户端方法） | 仅作设计预留，不能生成成功态 |
 | --- | --- | --- |
-| M5 游戏库 | `games` 按名称列出已登记游戏，`scan` 扫描工作区，`deploy` 部署并登记，`gameMeta` 取封面与资料，`updateGameMeta` 只 PATCH 改动字段，`storage` 含隔离区，`junk` 只列候选，`prelaunch` 只读体检，`launchPlan`/`launch` 一键启动（先拼计划核对降级链再执行，失败逐环说人话），`launchProfileGet`/`launchProfileSave` 每游戏启动记忆，`launchFeedback` 回报结果换分类建议，`vndbMatch` 按标题查 VNDB 条目与发行版（五态各自说明下一步，多候选不自动绑定），`patchCheck` 补丁类型/发行版标注与本体兼容检查（未知不冒充人工），`quarantine*` 浏览隔离区并按「计划 → 确认 → 执行」恢复或清理过期项，`workspaces`/`openWorkspace` 切换已有工作区目录 | 手选封面、最近游玩、游玩时长、打开目录、人工绑定 VNDB 条目 |
+| M5 游戏库 | `games` 按名称列出已登记游戏，`scan` 扫描工作区，`deploy` 部署并登记，`gameMeta` 取封面与资料，`updateGameMeta` 只 PATCH 改动字段，`storage` 含隔离区，`junk` 只列候选，`prelaunch` 只读体检，`launchPlan`/`launch` 一键启动（先拼计划核对降级链再执行，失败逐环说人话），`launchProfileGet`/`launchProfileSave` 每游戏启动记忆，`launchFeedback` 回报结果换分类建议，`vndbMatch` 按标题查 VNDB 条目与发行版（五态各自说明下一步，多候选不自动绑定），`patchCheck` 补丁类型/发行版标注与本体兼容检查（未知不冒充人工），`quarantine*` 浏览隔离区并按「计划 → 确认 → 执行」恢复、删除单条、清理过期项或清空隔离区，`workspaces`/`openWorkspace` 切换已有工作区目录 | 手选封面、最近游玩、游玩时长、打开目录、人工绑定 VNDB 条目 |
 | M1 获取游戏 | `detect` 识别分享，`download` 提交，`downloads` 查询记录；直链可报告进度，网盘 `submitted` 只表示已提交；`openlistList`/`openlistDownload` 经 OpenList 中转浏览网盘目录并下载（面包屑导航，未配置诚实说明） | 任意系统目录导入、暂停、重新排队和完整网盘进度 |
 | M2 解压 | `files` 选择工作区文件，`extractPlan` 预检，`extractJob` 解压或解压后部署，`repairVolumes` 按确认过的清单修分卷名，`verifyVolumes` 提交逐卷哈希只读校验任务并显示报告；`jobs`/`cancelJob`/`retryJob` 查看持久化任务历史并取消或重试；密码库操作取决于系统凭证后端 | 任意文件拖入工作区、逐个密码匹配进度 |
 | M3 翻译工坊 | `parseShare` 解析现成汉化文案，`engine` 检测引擎并预览实时翻译配置，`lunaWsStatus`/`lunaWsProbe`/`lunaWsStart`/`lunaWsStop` Luna 原文消费端探测与受控启停（HOOK 判定如实显示），`translateInfo`/`translateSave`/`translateTest` 后端配置、key 只写不读、逐个测试，`translateText` 手动翻译带降级链与缓存标记，`clipboardStatus`/`clipboardStart`/`clipboardStop` 剪贴板监听（云后端开启前先确认会把内容发出去） | 在线搜索当前返回 501；完整翻译写回、术语审校未接入；OCR 未实现（界面明说待选型） |
-| M4 存档 | `games` 的 `save_path` 仅是识别到的位置；没有路径不等于没有存档 | 存档列表、修改模板、备份、写入、SHA256 校验及失败回滚均无侧车端点 |
+| M4 存档 | 不单设「存档」页；存档位置只在启动前体检与卸载确认里出现，备份/恢复走侧车 API（Agent 可调 `save_backup`） | 存档列表、修改模板、写入、SHA256 校验及失败回滚的界面均未接入 |
 
-**Agent 与后台任务。** Ctrl/Cmd+K 可查找本地游戏、跳转页面或把指令交给 Agent。任务状态在页脚任务中心查看。对话只保留在当前窗口内存，最多 30 轮。Agent 输入框下方显示内核状态：接入 ACP 内核时写「当前连接：内核名（ACP 内核）」，多个可用（codex / claude / gemini / dsh）给下拉切换；未接模型显示「本地指令 · 未接模型」，并在输入区上方逐内核列出安装命令与「装好后点新对话或刷新」的下一步，不编造模型可用。内核的思考过程折叠为「思考过程」，工具调用逐条列名与状态（`mcp__gg-agent__x` 显示为 `gg-agent · x`），末尾给上下文用量；正文、思考、工具调用、用量都从同一路 ACP session/update 事件流累积，SSE 断了用轮询按序号补齐。
+**Agent 与后台任务。** Ctrl/Cmd+K 可查找本地游戏、跳转页面或把指令交给 Agent。任务状态在页脚任务中心查看。对话只保留在当前窗口内存，最多 30 轮。Agent 输入框下方显示内核状态：接入 ACP 内核时写「当前连接：内核名（ACP 内核）」；内核下拉列出全部受支持内核，未安装的标「（未安装）」，选中后弹出居中的安装弹窗（`agentKernelInstall` → `agent_kernel` 事件流 → `agentKernelTest`）：先问「是否自动安装并连接」并列出将执行的命令，确认后逐阶段显示进度条和安装日志，装完自动做连接测试。需要登录的分两种：浏览器登录的给「打开登录」（`agentKernelLogin` 拉起登录命令，用户在浏览器里登完后自动重试）和「我已登录，重试连接」；要手动登录或填 API key 的只给说明，由用户自己完成后点重试。没有一键安装命令的内核只给手动安装说明和「检查连接」。一个内核都没装时显示「本地指令 · 未接模型」，不编造模型可用。内核的思考过程折叠为「思考过程」，工具调用逐条列名与状态（`mcp__gg-agent__x` 显示为 `gg-agent · x`），末尾给上下文用量；正文、思考、工具调用、用量都从同一路 ACP session/update 事件流累积，SSE 断了用轮询按序号补齐。
 
 **本地入库。** 只从下载区返回的候选匹配文件，同名时请用户选择。先通过 `extractPlan` 检查压缩包，列出来源、解压目录、游戏目录和体积。确认时再次比对文件大小、修改时间和预检摘要，发生变化则停下。`extractJob` 负责后台解压和部署。当前窗口保留对话时，收到带部署路径的完成回执才调用 `prelaunch`，每份回执只自动体检一次。新对话、关闭窗口不会取消已提交的侧车任务，但不能保证后续体检继续运行。分享文案只做识别，主窗口可转交获取页，不自动下载。
 

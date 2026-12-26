@@ -79,3 +79,22 @@
   .agent-foot, .agent-welcome .eyebrow { display: none; }
   .agent-composer textarea { height: 40px; }
 }
+
+/* 未安装内核的一键安装弹窗 */
+.kernel-modal-mask { position: fixed; inset: 0; z-index: 80; display: grid; place-items: center; padding: 20px; background: rgb(8 18 28 / .55); backdrop-filter: blur(6px); }
+.kernel-modal { width: min(600px, 100%); max-height: min(82vh, 640px); display: flex; flex-direction: column; background: rgb(var(--panel) / .98); border: 1px solid rgb(var(--line) / .6); border-radius: 18px; box-shadow: var(--shadow-panel); overflow: hidden; }
+.kernel-modal-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 18px 10px; }
+.kernel-modal-head strong { font-size: 17px; }
+.kernel-modal-head button { background: transparent; border: 0; font-size: 20px; line-height: 1; cursor: pointer; color: rgb(var(--muted)); padding: 4px 8px; }
+.kernel-modal-body { padding: 4px 18px 18px; display: grid; gap: 10px; overflow: auto; }
+.kernel-modal-body p { margin: 0; }
+.kernel-modal-cmds { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 13px; }
+.kernel-modal-cmds code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+.kernel-modal-stage { font-size: 13px; color: rgb(var(--muted)); }
+.kernel-modal-msg { font-size: 13px; }
+.kernel-modal-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+.kernel-modal-login { display: grid; gap: 8px; padding: 12px; border-radius: 12px; background: rgb(var(--accent) / .08); }
+.kernel-modal-login p { font-size: 13px; }
+.kernel-modal-log { max-height: 190px; overflow: auto; padding: 10px 12px; border-radius: 10px; background: rgb(10 22 30 / .85); color: #cfe3ea; font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.kernel-modal-log .muted { color: #8aa2ad; }
+
