@@ -34,9 +34,7 @@ def is_current(conn: sqlite3.Connection) -> bool:
     schema_meta 缺失都会返回 False，交给 init_schema 完整初始化。
     """
     try:
-        row = conn.execute(
-            "SELECT value FROM schema_meta WHERE key='schema_version'"
-        ).fetchone()
+        row = conn.execute("SELECT value FROM schema_meta WHERE key='schema_version'").fetchone()
     except sqlite3.OperationalError:
         return False
     if not row or row["value"] is None:

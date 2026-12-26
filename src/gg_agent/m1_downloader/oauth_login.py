@@ -156,9 +156,7 @@ class OAuthLoginSession:
     def start(self) -> None:
         if self._cancelled or self._server is None:
             return
-        threading.Thread(
-            target=self._server.serve_forever, daemon=True, name="oauth-cb"
-        ).start()
+        threading.Thread(target=self._server.serve_forever, daemon=True, name="oauth-cb").start()
         self._thread.start()
 
     def snapshot(self) -> dict:

@@ -113,7 +113,9 @@ class PanEngineClient:
                 )
                 self.proc.stdin.flush()
             except (OSError, ValueError) as e:
-                raise PanEngineError(f"pan-engine 写入失败，进程可能已退出：{e}", "engine_exited") from e
+                raise PanEngineError(
+                    f"pan-engine 写入失败，进程可能已退出：{e}", "engine_exited"
+                ) from e
         deadline = time.monotonic() + timeout
         with self._cond:
             while rid not in self._pending and not self._closed:

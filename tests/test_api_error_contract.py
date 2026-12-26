@@ -35,6 +35,7 @@ TOK = "t" * 24
 # 快照：顺序无关（比较用 sorted(set(...))），但必须与 server.py 一致。
 API_ERROR_CODES = [
     "agent_kernel_unavailable",
+    "agent_model_rejected",
     "agent_permission_stale",
     "agent_prompt_rejected",
     "agent_session_not_found",
@@ -73,6 +74,7 @@ API_ERROR_CODES = [
     "invalid_launch_profile",
     "invalid_link",
     "invalid_mcp_toggle",
+    "invalid_model_id",
     "invalid_note",
     "invalid_option_id",
     "invalid_outcome",

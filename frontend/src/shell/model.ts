@@ -481,6 +481,19 @@ export function emptyAgentStream(): AgentStreamState {
   return { text: "", thought: "", tools: [], usage: null };
 }
 
+// turn_failed/failed 的内核错误必须透出来，不能吞成「已完成但没有返回文本」。
+export function agentTurnFailure(kind: string, data: Record<string, unknown>): string | null {
+  if (kind !== "turn_failed" && kind !== "failed") return null;
+  const err = typeof data.error === "string" ? data.error.trim() : "";
+  return err || "Agent 本轮执行失败（内核未给出具体原因）。";
+}
+
+// 兜底轮询必须等 prompt POST 已下发且会话离开 running/starting 后再收尾；
+// 否则刚建完会话的 idle 会被 1.5s 轮询误判成「本轮已完成」。
+export function agentPollShouldFinish(status: string, promptAcknowledged: boolean): boolean {
+  return promptAcknowledged && status !== "running" && status !== "starting";
+}
+
 export function applyAgentUpdate(state: AgentStreamState, update: Record<string, unknown>): AgentStreamState {
   switch (update.sessionUpdate) {
     case "agent_message_chunk": {

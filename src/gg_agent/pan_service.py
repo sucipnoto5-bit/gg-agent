@@ -126,9 +126,7 @@ def detect_tg_proxy(timeout: float = 1.5) -> str:
         results.put(found)
 
     for proxy in candidates:
-        threading.Thread(
-            target=probe, args=(proxy,), daemon=True, name="tg-proxy-probe"
-        ).start()
+        threading.Thread(target=probe, args=(proxy,), daemon=True, name="tg-proxy-probe").start()
 
     # 所有候选同时探测，失败者也会回一个空串；收齐即返回，超时再兜底放弃。
     deadline = time.monotonic() + timeout + 0.5
@@ -568,9 +566,9 @@ class PanService:
         now = time.time()
         self._web_login_results[sid] = {"at": now, "snap": snap}
         if len(self._web_login_results) > WEB_LOGIN_RESULT_MAX:
-            old = sorted(
-                self._web_login_results, key=lambda k: self._web_login_results[k]["at"]
-            )[: WEB_LOGIN_RESULT_MAX // 2]
+            old = sorted(self._web_login_results, key=lambda k: self._web_login_results[k]["at"])[
+                : WEB_LOGIN_RESULT_MAX // 2
+            ]
             for k in old:
                 self._web_login_results.pop(k, None)
 
@@ -1778,8 +1776,7 @@ class PanService:
                 if api_id < 0:
                     raise PanServiceError(400, "invalid_api", "api_id 应该是纯数字")
                 if api_id and (
-                    len(api_hash) != 32
-                    or any(c not in "0123456789abcdefABCDEF" for c in api_hash)
+                    len(api_hash) != 32 or any(c not in "0123456789abcdefABCDEF" for c in api_hash)
                 ):
                     raise PanServiceError(
                         400,

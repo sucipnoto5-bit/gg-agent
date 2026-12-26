@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  agentToolName, agentToolStatusLabel, agentUsageLine, applyAgentUpdate, availableKernels,
+  agentPollShouldFinish, agentToolName, agentToolStatusLabel, agentTurnFailure, agentUsageLine,
+  applyAgentUpdate, availableKernels,
   clipboardConfirmLine, clipboardErrorText, clipboardScopeLabel, combineJobs,
   connectionGuide, emptyAgentStream, glossaryLines, glossaryParse, historyNote, isUserArea,
   kernelConnectionLabel, kernelSetupSteps, launchAttemptLine, launchResultLine, launchToolName,
@@ -403,5 +404,17 @@ describe("Agent 流事件显示（思考/工具调用/用量）", () => {
     expect(agentToolStatusLabel("weird")).toBe("weird");
     expect(agentUsageLine({ used: 9659, size: 1048576 })).toBe("上下文用量 9.7K / 1.0M");
     expect(agentUsageLine(null)).toBe("");
+  });
+  it("失败事件透出真实错误；兜底轮询不在 prompt 下发前提前收尾", () => {
+    expect(agentTurnFailure("turn_failed", { error: "AcpError: Quota exceeded 429" }))
+      .toBe("AcpError: Quota exceeded 429");
+    expect(agentTurnFailure("failed", {})).toContain("失败");
+    expect(agentTurnFailure("turn_done", {})).toBeNull();
+    // 刚建会话 status=idle 但 prompt 尚未下发完：不能收尾
+    expect(agentPollShouldFinish("idle", false)).toBe(false);
+    expect(agentPollShouldFinish("running", true)).toBe(false);
+    expect(agentPollShouldFinish("starting", true)).toBe(false);
+    expect(agentPollShouldFinish("idle", true)).toBe(true);
+    expect(agentPollShouldFinish("closed", true)).toBe(true);
   });
 });

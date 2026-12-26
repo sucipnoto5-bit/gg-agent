@@ -9,7 +9,7 @@
 Agent 窗口（AppShell / AgentWorkspace）
   → 侧车 /api/agent/sessions（AgentSessionManager）
     → AcpClient（JSON-RPC over stdio）
-      → 内核：codex-acp | claude-agent-acp | gemini --acp | dsh --profile acp
+      → 内核：codex-acp | claude-agent-acp | gemini --acp | dsh --profile acp | codebuddy --acp
         → 模型（各内核自己的账号 / 路由 / 本地模型）
 ```
 
@@ -22,6 +22,19 @@ Agent 窗口（AppShell / AgentWorkspace）
 - **权限**：`session/request_permission` 转前端权限卡片，用户点批准/拒绝，
   Agent 不能自批；`fs` 读写限工作区根内，不开放 terminal。
 - **安全**：cleanup 仍是「计划 + 已确认计划」，确认 token 不进 Agent 手里。
+
+### 已接入内核：腾讯 CodeBuddy（`codebuddy`）
+
+- 安装：`npm install -g @tencent-ai/codebuddy-code --registry=https://registry.npmjs.org`。
+  CLI 自带 `codebuddy --acp`（ACP v1 stdio）与 `codebuddy-acp-server` 入口，复用 `~/.codebuddy` 登录态。
+- 实测注意：
+  - CodeBuddy 的 ACP 在 `session/new` 前若未登录会报 `auth_required (-32000)`，需先在终端运行
+    `codebuddy` 或走 ACP `authenticate` 完成浏览器授权。
+  - 从 WorkBuddy 内启动 GG-Agent 时，宿主注入的 `CODEBUDDY_FORCE_LITE_WB_BUNDLE`、
+    `CODEBUDDY_CURRENT_MODEL_ID` 等内部变量会让 CodeBuddy CLI 直接退出或串模型；
+    GGA 的 `_child_env` 已统一剔除非白名单 `CODEBUDDY_*` 变量。
+  - 默认模型（如 `hy4std`）若触发 429 配额限制，GGA 会自动尝试轻量候选模型（如 `glm-5.3-flash`），
+    界面上也可随时用模型下拉框手动切换（`POST /api/agent/sessions/{id}/model`）。
 
 ## DSH 的思想（借鉴什么，不搬代码）
 

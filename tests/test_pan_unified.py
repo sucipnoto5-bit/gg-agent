@@ -401,16 +401,12 @@ def test_tg_auto_detects_and_applies_local_proxy(svc, monkeypatch):
     from gg_agent import pan_service
 
     assert "http://127.0.0.1:7897" in pan_service._tg_proxy_candidates()
-    monkeypatch.setattr(
-        pan_service, "detect_tg_proxy", lambda timeout=1.5: "http://127.0.0.1:7897"
-    )
+    monkeypatch.setattr(pan_service, "detect_tg_proxy", lambda timeout=1.5: "http://127.0.0.1:7897")
     assert svc.tg({"action": "status"})["proxy"] == "http://127.0.0.1:7897"
     assert svc._eng.tg_proxy == "http://127.0.0.1:7897"
     r = svc.tg({"action": "config", "proxy": "http://127.0.0.1:9999"})
     assert r["proxy"] == "http://127.0.0.1:9999" and svc._eng.tg_proxy == "http://127.0.0.1:9999"
-    monkeypatch.setattr(
-        pan_service, "detect_tg_proxy", lambda timeout=1.5: "http://127.0.0.1:1111"
-    )
+    monkeypatch.setattr(pan_service, "detect_tg_proxy", lambda timeout=1.5: "http://127.0.0.1:1111")
     assert svc.tg({"action": "status"})["proxy"] == "http://127.0.0.1:9999"
     assert svc._eng.tg_proxy == "http://127.0.0.1:9999"
 
@@ -514,8 +510,18 @@ def test_web_login_specs_and_extraction():
     assert provs["uc"]["webLogin"]
     assert provs["mega"]["webLogin"] is None
     assert set(WEB_LOGIN_SPECS) >= {
-        "baidu", "quark", "pan123", "uc", "115", "aliyun",
-        "tianyi", "yidong", "xunlei", "gdrive", "onedrive", "dropbox",
+        "baidu",
+        "quark",
+        "pan123",
+        "uc",
+        "115",
+        "aliyun",
+        "tianyi",
+        "yidong",
+        "xunlei",
+        "gdrive",
+        "onedrive",
+        "dropbox",
     }
 
     # 115：UID/CID/SEID 齐全才算登录成功
@@ -594,8 +600,18 @@ def test_web_login_only_official_pages(svc):
     provs = {p["id"]: p for p in PanService(None, Path(".")).providers(True)["providers"]}
     # 全部 12 家登录渠道都走网页授权/回传，用户不再自己填 Client ID / Cookie
     for pid in (
-        "baidu", "quark", "pan123", "uc", "115", "aliyun",
-        "tianyi", "yidong", "xunlei", "gdrive", "onedrive", "dropbox",
+        "baidu",
+        "quark",
+        "pan123",
+        "uc",
+        "115",
+        "aliyun",
+        "tianyi",
+        "yidong",
+        "xunlei",
+        "gdrive",
+        "onedrive",
+        "dropbox",
     ):
         wl = provs[pid]["webLogin"]
         assert wl and wl["needsClient"] is False, pid
@@ -692,6 +708,7 @@ def test_oauth_direct_official_authorize_url(monkeypatch):
     cb = base64.b64encode(_json.dumps({"refresh_token": "rt-direct-123"}).encode()).decode()
     got = {}
     monkeypatch.setattr(wl, "_oauth_authorize_url", lambda p, d: official)
+
     def fake_launch(self, url=""):
         seen.append(url)
         return 12345
@@ -779,7 +796,9 @@ def test_oauth_callback_intercepted_in_browser(monkeypatch):
     monkeypatch.setattr(wl, "_oauth_authorize_url", lambda p, d: official)
     monkeypatch.setattr(wl, "_oauth_exchange_code", fake_exchange)
     monkeypatch.setattr(wl.WebLoginSession, "_launch", lambda self, url="": 12345)
-    monkeypatch.setattr(wl, "_pick_page_ws", lambda port, urls: "ws://127.0.0.1:12345/devtools/page/1")
+    monkeypatch.setattr(
+        wl, "_pick_page_ws", lambda port, urls: "ws://127.0.0.1:12345/devtools/page/1"
+    )
     monkeypatch.setattr(wl, "_CDP", FakeCDP)
     monkeypatch.setattr(wl, "_eval_on_all_pages", lambda port, js: [])
     monkeypatch.setattr(wl.urllib.request, "build_opener", lambda *a, **k: FakeOpener())
@@ -928,8 +947,10 @@ def test_oauth_local_callback_rejects_bad_state_and_duplicate(monkeypatch):
     class Provider(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-            loc = q["redirect_uri"][0] + "?" + urllib.parse.urlencode(
-                {"code": "CODE_OK", "state": q["state"][0]}
+            loc = (
+                q["redirect_uri"][0]
+                + "?"
+                + urllib.parse.urlencode({"code": "CODE_OK", "state": q["state"][0]})
             )
             self.send_response(302)
             self.send_header("Location", loc)

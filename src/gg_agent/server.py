@@ -4106,10 +4106,30 @@ class SidecarApp:
         kernel_id = body.get("kernel_id")
         if kernel_id is not None and not isinstance(kernel_id, str):
             raise _bad("invalid_kernel", "kernel_id 必须是字符串")
+        model_id = body.get("model_id")
+        if model_id is not None and not isinstance(model_id, str):
+            raise _bad("invalid_model_id", "model_id 必须是字符串")
         try:
-            session = self._agent.create(kernel_id or None)
+            session = (
+                self._agent.create(kernel_id or None, model_id=model_id)
+                if model_id
+                else self._agent.create(kernel_id or None)
+            )
         except AcpError as e:
+            if "内核不支持模型" in str(e):
+                raise _bad("invalid_model_id", str(e)) from e
             raise ApiError(503, "agent_kernel_unavailable", str(e)) from e
+        return {"session": session.public()}
+
+    def agent_session_model(self, session_id: str, body: dict) -> dict:
+        model_id = body.get("model_id")
+        if not isinstance(model_id, str) or not model_id.strip():
+            raise _bad("invalid_model_id", "model_id 必须是非空字符串")
+        try:
+            session = self._agent.set_model(session_id, model_id)
+        except AcpError as e:
+            status = 404 if "没有这个" in str(e) else 409
+            raise ApiError(status, "agent_model_rejected", str(e)) from e
         return {"session": session.public()}
 
     def agent_session_get(self, session_id: str, query: dict) -> dict:
@@ -4339,7 +4359,7 @@ def make_server(
                 body = self._body() if method in ("POST", "PATCH") else {}
                 job_match = re.fullmatch(r"/api/jobs/([0-9a-f]+)(?:/(cancel|retry))?", path)
                 agent_match = re.fullmatch(
-                    r"/api/agent/sessions/([0-9a-f]+)(?:/(prompt|permission|cancel|close))?",
+                    r"/api/agent/sessions/([0-9a-f]+)(?:/(prompt|permission|model|cancel|close))?",
                     path,
                 )
                 if agent_match:
@@ -4348,6 +4368,8 @@ def make_server(
                         return self._send(200, app.agent_session_get(sid, query))
                     if action == "prompt" and method == "POST":
                         return self._send(202, app.agent_session_prompt(sid, body))
+                    if action == "model" and method == "POST":
+                        return self._send(200, app.agent_session_model(sid, body))
                     if action == "permission" and method == "POST":
                         return self._send(200, app.agent_session_permission(sid, body))
                     if action == "cancel" and method == "POST":

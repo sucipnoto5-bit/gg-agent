@@ -9,7 +9,7 @@ import pkgutil
 import threading
 from pathlib import Path
 
-from gg_agent.core import db, migrations
+from gg_agent.core import db, migrations, safety
 
 
 def test_registry_matches_directory():
@@ -61,9 +61,7 @@ def test_schema_fast_path_and_connection_reuse(tmp_path):
 
         # 旧库版本会被识别为需要迁移
         with db.connect(path) as conn:
-            conn.execute(
-                "UPDATE schema_meta SET value='1' WHERE key='schema_version'"
-            )
+            conn.execute("UPDATE schema_meta SET value='1' WHERE key='schema_version'")
             assert migrations.is_current(conn) is False
             conn.commit()
         db.close_connections(path)
@@ -82,7 +80,7 @@ def test_connect_rebuilds_after_file_removed(tmp_path):
             conn.execute("CREATE TABLE IF NOT EXISTS probe(x INT)")
             conn.commit()
         db.close_connections(path)
-        path.unlink()
+        safety.recycle(path, tmp_path / "quarantine")
         with db.connect(path) as conn:
             assert conn is not first
             assert migrations.is_current(conn) is True

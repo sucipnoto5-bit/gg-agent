@@ -832,12 +832,19 @@ export type AgentSessionEvent = {
   data: Record<string, unknown>;
   ts: number;
 };
+export type AgentModelOption = {
+  id: string;
+  name: string;
+  description?: string | null;
+};
 export type AgentSession = {
   id: string;
   kernel_id: string;
   kernel_title: string;
   status: "starting" | "idle" | "running" | "failed" | "closed";
   error: string | null;
+  model_id?: string | null;
+  models?: AgentModelOption[];
   seq: number;
   events: AgentSessionEvent[];
   pending_permissions: AgentPermission[];
@@ -1156,7 +1163,8 @@ export interface ApiEndpoints {
   deletePassword: Endpoint<{ id: number }, { deleted: number; keyring_cleared: boolean; detail: string }>;
   checkPasswords: Endpoint<void, { total: number; readable: number; unreadable_ids: number[] }>;
   agentKernels: Endpoint<void, AgentKernels>;
-  agentSessionCreate: Endpoint<{ kernel_id?: string }, { session: AgentSession }>;
+  agentSessionCreate: Endpoint<{ kernel_id?: string; model_id?: string }, { session: AgentSession }>;
+  agentSessionModel: Endpoint<{ id: string; model_id: string }, { session: AgentSession }>;
   agentSession: Endpoint<{ id: string; after_seq?: number }, { session: AgentSession }>;
   agentPrompt: Endpoint<{ id: string; text: string }, { session: AgentSession }>;
   agentPermission: Endpoint<

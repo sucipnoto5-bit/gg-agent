@@ -25,6 +25,26 @@ _next_id = 1000
 _waiters = {}
 _cancelled = threading.Event()
 _mcp_servers = []
+_current_model = "mock-default"
+_available_models = [
+    {"modelId": "mock-default", "name": "默认模型", "description": "x0.20 credits"},
+    {"modelId": "mock-quota", "name": "限流模型", "description": "x0.10 credits"},
+    {"modelId": "mock-flash", "name": "Flash 轻量模型", "description": "x0.05 credits"},
+]
+
+
+def _quota_error(rid):
+    send(
+        {
+            "jsonrpc": "2.0",
+            "id": rid,
+            "error": {
+                "code": -32003,
+                "message": "Quota exceeded: 429 模型频率限制",
+                "data": {"statusCode": 429},
+            },
+        }
+    )
 
 
 def send(obj):
@@ -71,6 +91,16 @@ def handle_prompt(rid, params):
     session_id = params.get("sessionId")
     text = "".join(p.get("text", "") for p in params.get("prompt", []) if p.get("type") == "text")
     _cancelled.clear()
+    if "全模型限流" in text:
+        _quota_error(rid)
+        return
+    if "限流切换" in text and _current_model != "mock-flash":
+        _quota_error(rid)
+        return
+    if "只查模型" in text:
+        chunk(session_id, f"当前模型：{_current_model}")
+        send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+        return
     if "慢" in text:
         chunk(session_id, "开始慢任务…")
         _cancelled.wait(30)
@@ -118,6 +148,7 @@ def handle_prompt(rid, params):
 
 
 def main():
+    global _current_model
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -147,7 +178,28 @@ def main():
         elif method == "session/new":
             _mcp_servers.clear()
             _mcp_servers.extend(params.get("mcpServers") or [])
-            send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "mock-session-1"}})
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": rid,
+                    "result": {
+                        "sessionId": "mock-session-1",
+                        "models": {
+                            "currentModelId": _current_model,
+                            "availableModels": _available_models,
+                        },
+                    },
+                }
+            )
+        elif method == "session/set_model":
+            mid = params.get("modelId")
+            if any(m["modelId"] == mid for m in _available_models):
+                _current_model = mid
+                send({"jsonrpc": "2.0", "id": rid, "result": {"modelId": mid}})
+            else:
+                send(
+                    {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "bad model"}}
+                )
         elif method == "session/prompt":
             threading.Thread(target=handle_prompt, args=(rid, params), daemon=True).start()
         elif method == "session/cancel":

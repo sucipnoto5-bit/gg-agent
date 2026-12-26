@@ -1040,7 +1040,7 @@ class WebLoginSession:
                             with contextlib.suppress(Exception):
                                 cdp.close()
                             cdp = None
-                    for ev in (cdp.drain_events() if cdp is not None else []):
+                    for ev in cdp.drain_events() if cdp is not None else []:
                         if ev.get("method") != "Fetch.requestPaused":
                             continue
                         params = ev.get("params") or {}
@@ -1052,9 +1052,9 @@ class WebLoginSession:
                         err = (q.get("error_description") or q.get("error") or [""])[0]
                         # 只截 OAuth 回调；/requests 等授权页自身请求必须放行，
                         # 否则拿授权链接的接口会被本地「授权完成」页顶掉。
-                        is_callback = (
-                            "api.oplist.org" in url
-                            and (parsed.path.rstrip("/").lower().endswith("/callback") or bool(code or err))
+                        is_callback = "api.oplist.org" in url and (
+                            parsed.path.rstrip("/").lower().endswith("/callback")
+                            or bool(code or err)
                         )
                         if not is_callback:
                             with contextlib.suppress(Exception):
