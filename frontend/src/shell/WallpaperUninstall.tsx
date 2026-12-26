@@ -3,6 +3,7 @@ import { CheckCircle2, CircleAlert, LoaderCircle } from "lucide-react";
 import {
   getWallpaperJob, listWallpaperJobs, startWallpaperDelete, type WallpaperDeleteJob,
 } from "../api";
+import { tZh, useT, type T } from "../i18n";
 import { Panel } from "./Panels";
 import { type Preferences } from "./model";
 import { wallpaperAfterRemoval } from "./wallpaper";
@@ -17,10 +18,10 @@ const legacyKey = "gga.wallpaper.v1";
 
 function nowSec() { return Date.now() / 1000; }
 
-function placeholderJob(wid: string, name: string): WallpaperDeleteJob {
+function placeholderJob(wid: string, name: string, t: T = tZh): WallpaperDeleteJob {
   return {
     id: `local-${wid}`, wallpaper_id: wid, name, status: "queued", progress: 2,
-    stage: "正在关闭壁纸播放、提交卸载任务…", error: null, error_code: null,
+    stage: t("正在关闭壁纸播放、提交卸载任务…"), error: null, error_code: null,
     created_at: nowSec(), updated_at: nowSec(),
   };
 }
@@ -54,6 +55,7 @@ type HookArgs = {
 };
 
 export function useWallpaperUninstall({ walls, setWalls, prefs, change }: HookArgs) {
+  const t = useT();
   const [jobs, setJobs] = useState<Record<string, WallpaperDeleteJob>>({});
   const [modalJobId, setModalJobId] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState<Record<string, boolean>>({});
@@ -111,12 +113,12 @@ export function useWallpaperUninstall({ walls, setWalls, prefs, change }: HookAr
         } else {
           const cur = jobsRef.current[jobId];
           if (cur) inFlightWalls.current.delete(cur.wallpaper_id);
-          if (cur) putJob({ ...cur, status: "error", error: "无法连接侧车查询卸载进度，请检查侧车后重试（后台任务可能已完成）。" });
+          if (cur) putJob({ ...cur, status: "error", error: t("无法连接侧车查询卸载进度，请检查侧车后重试（后台任务可能已完成）。") });
         }
       }
     };
     void run();
-  }, [putJob, setWalls]);
+  }, [putJob, setWalls, t]);
 
   // 刷新页面/重新打开窗口后接管仍在后台运行的卸载任务
   useEffect(() => {
@@ -157,7 +159,7 @@ export function useWallpaperUninstall({ walls, setWalls, prefs, change }: HookAr
     }
 
     const localId = `local-${wid}`;
-    const initial = placeholderJob(wid, name);
+    const initial = placeholderJob(wid, name, t);
     putJob(initial);
     setDismissed(prev => { const n = { ...prev }; delete n[localId]; return n; });
     setModalJobId(localId);
@@ -166,7 +168,7 @@ export function useWallpaperUninstall({ walls, setWalls, prefs, change }: HookAr
       cleanLegacyWallpaper(wid).then(() => {
         setWalls(prev => prev.filter(w => w.id !== wid));
         inFlightWalls.current.delete(wid);
-        putJob({ ...initial, status: "done", progress: 100, stage: "已从壁纸仓库移除", updated_at: nowSec() });
+        putJob({ ...initial, status: "done", progress: 100, stage: t("已从壁纸仓库移除"), updated_at: nowSec() });
       }).catch(() => inFlightWalls.current.delete(wid));
       return;
     }
@@ -182,11 +184,11 @@ export function useWallpaperUninstall({ walls, setWalls, prefs, change }: HookAr
       pollJob(job.id);
     }).catch(e => {
       inFlightWalls.current.delete(wid);
-      const message = e instanceof Error && e.message ? e.message : "提交卸载任务失败，请稍后再试。";
+      const message = e instanceof Error && e.message ? e.message : t("提交卸载任务失败，请稍后再试。");
       putJob({ ...initial, status: "error", error: message, error_code: "submit_failed", updated_at: nowSec() });
       setModalJobId(localId);
     });
-  }, [pollJob, putJob, setWalls]);
+  }, [pollJob, putJob, setWalls, t]);
 
   const startRemoval = useCallback((target: CustomWallpaper) => {
     startRemovalById(target.id ?? "", target.name);
@@ -249,11 +251,12 @@ function JobIcon({ job }: { job: WallpaperDeleteJob }) {
 }
 
 export function WallpaperUninstallLayer({ ctrl }: { ctrl: ReturnType<typeof useWallpaperUninstall> }) {
+  const t = useT();
   const { modalJob, visibleJobs } = ctrl;
   const dockJobs = modalJob ? visibleJobs.filter(j => j.id !== modalJob.id) : visibleJobs;
 
   return <>
-    {modalJob && <Panel center title={jobHeadline(modalJob)} onClose={ctrl.closeModal}>
+    {modalJob && <Panel center title={jobHeadline(modalJob, t)} onClose={ctrl.closeModal}>
       <div className={`wall-job-modal is-${modalJob.status}`} role="status" aria-live="polite">
         <div className="wall-job-top">
           <JobIcon job={modalJob} />
@@ -267,20 +270,20 @@ export function WallpaperUninstallLayer({ ctrl }: { ctrl: ReturnType<typeof useW
         {isJobActive(modalJob)
           ? <>
             <div className="wall-job-actions">
-              <button className="primary" onClick={ctrl.closeModal}>转到后台继续（关闭窗口）</button>
+              <button className="primary" onClick={ctrl.closeModal}>{t("转到后台继续（关闭窗口）")}</button>
             </div>
-            <p className="muted">关闭此窗口不会中断卸载，后台会继续处理。右下角底部进度卡片与壁纸缩略图上的进度条会同步更新，可随时点开查看。</p>
+            <p className="muted">{t("关闭此窗口不会中断卸载，后台会继续处理。右下角底部进度卡片与壁纸缩略图上的进度条会同步更新，可随时点开查看。")}</p>
           </>
           : modalJob.status === "done"
-            ? <div className="wall-job-actions"><button className="primary" onClick={() => ctrl.dismissJob(modalJob.id)}>完成</button></div>
+            ? <div className="wall-job-actions"><button className="primary" onClick={() => ctrl.dismissJob(modalJob.id)}>{t("完成")}</button></div>
             : <div className="wall-job-actions">
-              <button className="primary" onClick={() => ctrl.retryJob(modalJob)}>重试卸载</button>
-              <button onClick={() => ctrl.dismissJob(modalJob.id)}>关闭</button>
+              <button className="primary" onClick={() => ctrl.retryJob(modalJob)}>{t("重试卸载")}</button>
+              <button onClick={() => ctrl.dismissJob(modalJob.id)}>{t("关闭")}</button>
             </div>}
       </div>
     </Panel>}
 
-    {dockJobs.length > 0 && <aside className="wall-uninstall-dock" aria-label="壁纸卸载进度" aria-live="polite">
+    {dockJobs.length > 0 && <aside className="wall-uninstall-dock" aria-label={t("壁纸卸载进度")} aria-live="polite">
       {dockJobs.map(job => <div key={job.id} className={`wall-dock-item is-${job.status}`}>
         <div className="wall-job-top">
           <JobIcon job={job} />
@@ -292,10 +295,10 @@ export function WallpaperUninstallLayer({ ctrl }: { ctrl: ReturnType<typeof useW
         </div>
         <p className="wall-job-stage">{job.error || job.stage}</p>
         <div className="wall-dock-actions">
-          {isJobActive(job) && <button onClick={() => ctrl.openModalById(job.id)}>查看弹窗进度</button>}
+          {isJobActive(job) && <button onClick={() => ctrl.openModalById(job.id)}>{t("查看弹窗进度")}</button>}
           {job.status === "error" && <>
-            <button onClick={() => ctrl.retryJob(job)}>重试</button>
-            <button onClick={() => ctrl.dismissJob(job.id)}>关闭</button>
+            <button onClick={() => ctrl.retryJob(job)}>{t("重试")}</button>
+            <button onClick={() => ctrl.dismissJob(job.id)}>{t("关闭")}</button>
           </>}
         </div>
       </div>)}

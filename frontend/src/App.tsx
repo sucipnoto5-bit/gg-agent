@@ -16,6 +16,7 @@ import {
   type StreamState,
   type VaultState,
 } from "./api";
+import { tZh, useT, type T } from "./i18n";
 import { AppShell } from "./shell/AppShell";
 import { downloadHandoffUrl, openDownloadHandoff } from "./shell/downloadHandoff";
 import { TaskActions } from "./shell/Panels";
@@ -52,15 +53,15 @@ import type {
 import "./App.css";
 import "./PanLogin.css";
 
-function linkKind(text: string): string {
-  const t = text.trim();
-  if (!t) return "";
-  if (/magnet:\?/i.test(t)) return "识别为磁力链接，点下载即可";
-  if (/(t\.me|telegram\.me)\//i.test(t)) return "识别为 Telegram 链接，公开频道点下载即可，私有频道需登录";
-  if (/(pan\.quark\.cn|pan\.baidu\.com|123pan|123865|mega\.nz|alipan\.com|drive\.uc\.cn|cloud\.189\.cn|yun\.139\.com|115\.com|pan\.xunlei\.com|drive\.google\.com|onedrive\.live\.com|1drv\.ms|dropbox\.com|pikpak\.com)/i.test(t))
-    return "识别为网盘分享链接：可直接点「下载」，或用下方「解析分享」预览文件、转存到自己网盘";
-  if (/https?:\/\//i.test(t)) return "识别为直链，点下载即可";
-  return "贴上磁力、直链或网盘分享链接";
+function linkKind(text: string, t: T = tZh): string {
+  const value = text.trim();
+  if (!value) return "";
+  if (/magnet:\?/i.test(value)) return t("识别为磁力链接，点下载即可");
+  if (/(t\.me|telegram\.me)\//i.test(value)) return t("识别为 Telegram 链接，公开频道点下载即可，私有频道需登录");
+  if (/(pan\.quark\.cn|pan\.baidu\.com|123pan|123865|mega\.nz|alipan\.com|drive\.uc\.cn|cloud\.189\.cn|yun\.139\.com|115\.com|pan\.xunlei\.com|drive\.google\.com|onedrive\.live\.com|1drv\.ms|dropbox\.com|pikpak\.com)/i.test(value))
+    return t("识别为网盘分享链接：可直接点「下载」，或用下方「解析分享」预览文件、转存到自己网盘");
+  if (/https?:\/\//i.test(value)) return t("识别为直链，点下载即可");
+  return t("贴上磁力、直链或网盘分享链接");
 }
 
 type Conn = "checking" | "connected" | "unauthorized" | "unreachable" | "not_configured";
@@ -70,19 +71,20 @@ function ErrorBox({ error }: { error: string }) {
 }
 
 function JobList({ jobs, kind, onJob, privacy = false }: { jobs: Job[]; kind?: string; onJob: (job: Job) => void; privacy?: boolean }) {
+  const t = useT();
   const shown = kind ? jobs.filter((j) => j.kind === kind) : jobs;
-  if (!shown.length) return <p className="muted">还没有任务。</p>;
+  if (!shown.length) return <p className="muted">{t("还没有任务。")}</p>;
   return (
     <ul className="jobs">
       {shown.map((j) => (
         <li key={j.id}>
           <div>
-            <strong>{privacy ? "本地任务" : j.label}</strong> <TaskStatusBadge {...taskDisplay(j)} />
+            <strong>{privacy ? t("本地任务") : j.label}</strong> <TaskStatusBadge {...taskDisplay(j, t)} />
           </div>
           {j.progress !== null && j.status === "running" && (
             <progress value={j.progress} max={1} />
           )}
-          <div className="muted">{privacy ? "后台任务记录" : taskDetail(j)}</div>
+          <div className="muted">{privacy ? t("后台任务记录") : taskDetail(j, t)}</div>
           {!privacy && <TaskActions job={j} onChange={onJob} />}
         </li>
       ))}
@@ -104,6 +106,7 @@ export default function App() {
   const stopStream = useRef<(() => void) | null>(null);
   const [booted, setBooted] = useState(false);
   const [bootGrace, setBootGrace] = useState(true);
+  const t = useT();
 
   const generation = useRef(0);
   const connect = useCallback(async () => {
@@ -130,10 +133,10 @@ export default function App() {
       else setConn("unreachable");
       setConnDetail(
         e instanceof SidecarError && e.status === 401
-          ? "后台拒绝了连接，通常是程序还没完全启动。可以试试：1) 完全关闭本程序后重新打开；2) 重启电脑；3) 看是否被杀毒软件拦截。还不行就点「复制诊断信息」求助。"
+          ? t("后台拒绝了连接，通常是程序还没完全启动。可以试试：1) 完全关闭本程序后重新打开；2) 重启电脑；3) 看是否被杀毒软件拦截。还不行就点「复制诊断信息」求助。")
           : e instanceof SidecarError && e.status === 503
-            ? "还没设置工作区，设置好就能用。"
-            : "和后台部分的连接断开了，你的文件不会丢。可以试试：1) 完全关闭本程序后重新打开；2) 重启电脑；3) 看是否被杀毒软件拦截。还不行就点「复制诊断信息」求助。",
+            ? t("还没设置工作区，设置好就能用。")
+            : t("和后台部分的连接断开了，你的文件不会丢。可以试试：1) 完全关闭本程序后重新打开；2) 重启电脑；3) 看是否被杀毒软件拦截。还不行就点「复制诊断信息」求助。"),
       );
       return;
     }
@@ -157,7 +160,7 @@ export default function App() {
       },
       setStream,
     );
-  }, []);
+  }, [t]);
 
   // 取消/重试接口直接回任务快照，先合进列表，不等 SSE 那一帧。
   const updateJob = useCallback((job: Job) => setJobs((prev) => combineJobs(prev, [job])), []);
@@ -176,11 +179,11 @@ export default function App() {
       if (active) {
         setRuntime("tauri");
         setConn("unreachable");
-        setConnDetail("初始化桌面壳失败");
+        setConnDetail(t("初始化桌面壳失败"));
       }
     });
     return () => { active = false; disconnect(); };
-  }, [connect, disconnect]);
+  }, [connect, disconnect, t]);
 
   useEffect(() => {
     if (conn !== "connected") return;
@@ -192,13 +195,13 @@ export default function App() {
         setJobs(old => combineJobs(old, snapshot.jobs));
         if (stream !== "connected") setRefreshKey(v => v + 1);
       } catch {
-        if (active) { stopStream.current?.(); setConn("unreachable"); setConnDetail("事件流断开"); }
+        if (active) { stopStream.current?.(); setConn("unreachable"); setConnDetail(t("事件流断开")); }
       }
     };
     void sync();
     const timer = stream !== "connected" ? window.setInterval(sync, 5000) : undefined;
     return () => { active = false; window.clearInterval(timer); };
-  }, [conn, stream]);
+  }, [conn, stream, t]);
 
   // 连接失败自动重连并计数（密钥已自动注入，unauthorized 也能自愈）；
   // 连上后计数清零，不让用户守着点。首次打开还没连上时用更短的间隔重试，
@@ -222,16 +225,18 @@ export default function App() {
   // 首次启动 6 秒内没连上先保持“正在连接本地服务…”，给后台留启动时间。
   const graceActive = conn === "unreachable" && !booted && bootGrace;
   const shownConn = graceActive ? "checking" : conn;
-  const guide = connectionGuide(shownConn, runtime, retryCount);
+  const guide = connectionGuide(shownConn, runtime, retryCount, t);
   const connection = <section className="card connect-card">
     <h2>{guide.title}</h2>
     {shownConn !== "checking" && <>
       <p>{guide.detail}</p>
       {guide.hint && <p className="muted">{guide.hint}</p>}
-      <button onClick={connect}>重试连接</button>
+      <button onClick={connect}>{t("重试连接")}</button>
       <button onClick={() => void navigator.clipboard?.writeText(
-        `GG-Agent 诊断信息\n状态: ${conn}\n运行方式: ${runtime || "未知"}\n详情: ${connDetail}\n时间: ${new Date().toISOString()}`)}>
-        复制诊断信息
+        t("GG-Agent 诊断信息\n状态: {state}\n运行方式: {runtime}\n详情: {detail}\n时间: {time}", {
+          state: conn, runtime: runtime || t("未知"), detail: connDetail, time: new Date().toISOString(),
+        }))}>
+        {t("复制诊断信息")}
       </button>
       </>}
   </section>;
@@ -239,18 +244,18 @@ export default function App() {
     jobTotal={jobTotal} updateJob={updateJob}
     refresh={refreshKey} connection={connection}>
     {(page, share, privacy) => <>
-      {page === "获取游戏" && <DownloadPage jobs={jobs} onJob={updateJob} refreshKey={refreshKey} status={status} initialText={share} privacy={privacy} />}
-      {page === "解压" && <ExtractPage jobs={jobs} onJob={updateJob} refreshKey={refreshKey} privacy={privacy} />}
-      {page === "翻译工坊" && <TranslatePage refreshKey={refreshKey} />}
-      {page === "存储与清理" && <LibraryPage refreshKey={refreshKey} />}
-      {page === "设置" && <SettingsPage status={status} events={events} runtime={runtime} stream={stream} />}
+      {page === "获取游戏" && <DownloadPage jobs={jobs} onJob={updateJob} refreshKey={refreshKey} status={status} initialText={share} privacy={privacy} />} {/* i18n:ignore 页面 id，比较用 */}
+      {page === "解压" && <ExtractPage jobs={jobs} onJob={updateJob} refreshKey={refreshKey} privacy={privacy} />} {/* i18n:ignore 页面 id */}
+      {page === "翻译工坊" && <TranslatePage refreshKey={refreshKey} />} {/* i18n:ignore 页面 id */}
+      {page === "存储与清理" && <LibraryPage refreshKey={refreshKey} />} {/* i18n:ignore 页面 id */}
+      {page === "设置" && <SettingsPage status={status} events={events} runtime={runtime} stream={stream} />} {/* i18n:ignore 页面 id */}
     </>}
   </AppShell><TranslateOverlay /></>;
 }
 
-function sourceName(value: string) {
-  try { return new URL(value).hostname || "本地资源"; }
-  catch { return "来源未知"; }
+function sourceName(value: string, t: T = tZh) {
+  try { return new URL(value).hostname || t("本地资源"); }
+  catch { return t("来源未知"); }
 }
 
 function DownloadPage({ jobs, onJob, refreshKey, status, initialText, privacy = false }: {
@@ -261,6 +266,7 @@ function DownloadPage({ jobs, onJob, refreshKey, status, initialText, privacy = 
   const [found, setFound] = useState<any>(null);
   const [tasks, setTasks] = useState<any[]>([]);
   const [error, setError] = useState("");
+  const t = useT();
   const handoff = downloadHandoffUrl(text);
 
   useEffect(() => {
@@ -270,18 +276,18 @@ function DownloadPage({ jobs, onJob, refreshKey, status, initialText, privacy = 
   return (
     <>
       <section className="card">
-        <h2>贴链接，点下载</h2>
-        <p className="muted">磁力、直链、网盘分享、Telegram 链接都行，整段分享文案也可以直接贴。</p>
+        <h2>{t("贴链接，点下载")}</h2>
+        <p className="muted">{t("磁力、直链、网盘分享、Telegram 链接都行，整段分享文案也可以直接贴。")}</p>
         {status?.user_notice && <p className="muted">{status.user_notice}</p>}
         <textarea
           rows={3}
-          placeholder="把链接贴到这里"
+          placeholder={t("把链接贴到这里")}
           value={text}
           onChange={(e) => setText(e.target.value)}
         />
         {handoff ? (
-          <p className="muted">这是樱之歌的下载页面，不是文件直链。若站点要求验证，请在浏览器完成；下载后将压缩包放入工作区的 downloads 目录，再到「解压」页处理。</p>
-        ) : linkKind(text) && <p className="muted">{linkKind(text)}</p>}
+          <p className="muted">{t("这是樱之歌的下载页面，不是文件直链。若站点要求验证，请在浏览器完成；下载后将压缩包放入工作区的 downloads 目录，再到「解压」页处理。")}</p>
+        ) : linkKind(text, t) && <p className="muted">{linkKind(text, t)}</p>}
         <div className="row">
           <button
             className="primary"
@@ -291,23 +297,23 @@ function DownloadPage({ jobs, onJob, refreshKey, status, initialText, privacy = 
               setFound(null);
               try {
                 if (handoff) {
-                  await openDownloadHandoff(handoff);
+                  await openDownloadHandoff(handoff, t);
                   return;
                 }
                 await api.download(text, sha.trim() || undefined);
-                setFound("已开始下载，进度看下面任务列表。");
+                setFound(t("已开始下载，进度看下面任务列表。"));
               } catch (e) {
                 setError(errorText(e));
               }
             }}
           >
-            {handoff ? "在浏览器打开下载页" : "下载"}
+            {handoff ? t("在浏览器打开下载页") : t("下载")}
           </button>
         </div>
         <details className="download-advanced">
-          <summary>高级选项（一般不用管）</summary>
+          <summary>{t("高级选项（一般不用管）")}</summary>
           <div className="row">
-            <input placeholder="文件校验码（可选，发布者给了才填）" value={sha} onChange={(e) => setSha(e.target.value)} />
+            <input placeholder={t("文件校验码（可选，发布者给了才填）")} value={sha} onChange={(e) => setSha(e.target.value)} />
           </div>
         </details>
         <ErrorBox error={error} />
@@ -315,17 +321,17 @@ function DownloadPage({ jobs, onJob, refreshKey, status, initialText, privacy = 
       </section>
       <PanHub onJob={onJob} initialText={initialText} status={status} refreshKey={refreshKey} />
       <section className="card">
-        <h2>任务</h2>
+        <h2>{t("任务")}</h2>
         <JobList jobs={jobs} onJob={onJob} kind="download" privacy={privacy} />
-        {tasks.length === 0 && <p className="muted">还没有下载任务。把链接粘贴到上面，点「开始下载」就会出现在这里。</p>}
+        {tasks.length === 0 && <p className="muted">{t("还没有下载任务。把链接粘贴到上面，点「开始下载」就会出现在这里。")}</p>}
         {!privacy && tasks.length > 0 && (
           <table>
-            <thead><tr><th>状态</th><th>目标</th><th>来源</th><th>详情</th></tr></thead>
+            <thead><tr><th>{t("状态")}</th><th>{t("目标")}</th><th>{t("来源")}</th><th>{t("详情")}</th></tr></thead>
             <tbody>
-              {tasks.map((t) => (
-                <tr key={t.id}>
-                  <td>{{queued:"排队中",running:"下载中",done:"已完成",failed:"失败",cancelled:"已取消"}[t.status as string] ?? t.status}</td><td className="mono">{t.dest}</td>
-                  <td className="mono trunc">{sourceName(t.source)}</td><td>{t.status === "failed" ? "没下成：可能是链接失效、提取码不对或网络中断。检查后重新粘贴再试；网盘链接还要先连接网盘服务。" : "—"}</td>
+              {tasks.map((task) => (
+                <tr key={task.id}>
+                  <td>{{queued: t("排队中"), running: t("下载中"), done: t("已完成"), failed: t("失败"), cancelled: t("已取消")}[task.status as string] ?? task.status}</td><td className="mono">{task.dest}</td>
+                  <td className="mono trunc">{sourceName(task.source, t)}</td><td>{task.status === "failed" ? t("没下成：可能是链接失效、提取码不对或网络中断。检查后重新粘贴再试；网盘链接还要先连接网盘服务。") : "—"}</td>
                 </tr>
               ))}
             </tbody>
@@ -354,6 +360,7 @@ function ExtractPage({ jobs, onJob, refreshKey, privacy = false }: any) {
   const [verifyJob, setVerifyJob] = useState<VolumeVerifyJob | null>(null);
   const [verifyBusy, setVerifyBusy] = useState(false);
   const [verifyError, setVerifyError] = useState("");
+  const t = useT();
 
   useEffect(() => {
     Promise.all([api.files("downloads"), api.files("extracted")])
@@ -417,7 +424,7 @@ function ExtractPage({ jobs, onJob, refreshKey, privacy = false }: any) {
       setPlan(done.plan);
       setArchive(done.plan.archive ?? plan.archive);
       setRepairChecked(false);
-      setRepairNotice(`已改名 ${done.renamed.length} 个文件，并按新名字重新检查。`);
+      setRepairNotice(t("已改名 {count} 个文件，并按新名字重新检查。", { count: done.renamed.length }));
       setLocalRefresh((key) => key + 1);
     } catch (e) {
       if (e instanceof SidecarError && e.code === "repair_plan_stale") {
@@ -426,7 +433,7 @@ function ExtractPage({ jobs, onJob, refreshKey, privacy = false }: any) {
           const fresh = await api.extractPlan(plan.archive);
           setPlan(fresh);
           setArchive(fresh.archive ?? plan.archive);
-          setError("磁盘在计划之后变过，已重新检查。请核对新的改名清单。");
+          setError(t("磁盘在计划之后变过，已重新检查。请核对新的改名清单。"));
         } catch (inner) {
           setError(errorText(inner));
         }
@@ -465,16 +472,16 @@ function ExtractPage({ jobs, onJob, refreshKey, privacy = false }: any) {
   return (
     <>
       <section className="card">
-        <h2>检查压缩包</h2>
-        <p className="muted">先检查格式、缺卷和目标目录。填入游戏名后，解压完成会自动入库。</p>
+        <h2>{t("检查压缩包")}</h2>
+        <p className="muted">{t("先检查格式、缺卷和目标目录。填入游戏名后，解压完成会自动入库。")}</p>
         <div className="row">
-          <select aria-label="选择压缩包" value={archive} onChange={(e) => {
+          <select aria-label={t("选择压缩包")} value={archive} onChange={(e) => {
             setArchive(e.target.value);
             setPlan(null);
             setRepairChecked(false);
             setRepairNotice("");
           }}>
-            <option value="">选择工作区里的压缩包…</option>
+            <option value="">{t("选择工作区里的压缩包…")}</option>
             {files.map((f) => (
               <option key={f.path} value={f.path}>
                 {f.path}（{formatBytes(f.size)}）
@@ -485,62 +492,61 @@ function ExtractPage({ jobs, onJob, refreshKey, privacy = false }: any) {
             disabled={!archive}
             onClick={() => run(loadPlan)}
           >
-            看计划
+            {t("看计划")}
           </button>
         </div>
         <div className="row">
           <input
             type="password"
-            placeholder="解压密码（没密码或密码库里有就留空）"
+            placeholder={t("解压密码（没密码或密码库里有就留空）")}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
           />
           <input
-            placeholder="解完部署为游戏名（可选）"
+            placeholder={t("解完部署为游戏名（可选）")}
             value={deployAs}
             onChange={(e) => setDeployAs(e.target.value)}
           />
           <button disabled={!archive} onClick={startExtract}>
-            开始解压
+            {t("开始解压")}
           </button>
         </div>
         <ErrorBox error={error} />
         {needPassword && (
           <div className="plan">
             <p>
-              <code>{needPassword.archive}</code> 需要密码。把密码加进下面的密码库，
-              以后同站的包会自动试，不用每个包填一次。
+              <code>{needPassword.archive}</code>{" "}{t("需要密码。把密码加进下面的密码库，以后同站的包会自动试，不用每个包填一次。")}
               {needPassword.unreadable > 0 &&
-                `另外库里有 ${needPassword.unreadable} 条记录根本读不了（钥匙串条目没了或不是这台机器存的），在密码库里点「检查可读性」能找出来删掉。`}
+                t("另外库里有 {count} 条记录根本读不了（钥匙串条目没了或不是这台机器存的），在密码库里点「检查可读性」能找出来删掉。", { count: needPassword.unreadable })}
             </p>
             <button onClick={() => goAddPassword(needPassword.archive, needPassword.unreadable)}>
-              去密码库添加
+              {t("去密码库添加")}
             </button>
           </div>
         )}
         {plan && (
           <div>
             <p>
-              格式 <code>{plan.format}</code> · 后端 <code>{plan.backend ?? "无"}</code> · 目标{" "}
-              <code>{plan.dest}</code> · 解压后 {formatBytes(plan.total_bytes)}
+              {t("格式")} <code>{plan.format}</code> {t("· 后端")} <code>{plan.backend ?? t("无")}</code> {t("· 目标")}{" "}
+              <code>{plan.dest}</code> {t("· 解压后")} {formatBytes(plan.total_bytes)}
             </p>
             {plan.degraded && <p className="error">{plan.degraded}</p>}
-            {plan.safety_error && <p className="error">安全拦截：{plan.safety_error}</p>}
-            {plan.password_rejected && <p className="error">密码错误，清单都读不了（头部加密）。</p>}
+            {plan.safety_error && <p className="error">{t("安全拦截：")}{plan.safety_error}</p>}
+            {plan.password_rejected && <p className="error">{t("密码错误，清单都读不了（头部加密）。")}</p>}
             {plan.needs_password && !plan.password_rejected && (
               <p className="warn-text">
-                这个包加密了。直接点开始解压会先让密码库试；知道密码的话先{" "}
+                {t("这个包加密了。直接点开始解压会先让密码库试；知道密码的话先")}{" "}
                 <button className="linklike" onClick={() => goAddPassword(plan.archive)}>
-                  加进密码库
+                  {t("加进密码库")}
                 </button>{" "}
-                更省事，以后同站的包不用再填。
+                {t("更省事，以后同站的包不用再填。")}
               </p>
             )}
             {repair && repair.renames.length > 0 && (
               <div className="plan">
-                <strong>分卷命名需要修复 · {repair.renames.length} 个文件</strong>
+                <strong>{t("分卷命名需要修复 · {count} 个文件", { count: repair.renames.length })}</strong>
                 <p className="muted">
-                  网盘改名会让解压后端找不到后续分卷。这里只改文件名，不动内容；磁盘在计划之后变化会要求重新检查。
+                  {t("网盘改名会让解压后端找不到后续分卷。这里只改文件名，不动内容；磁盘在计划之后变化会要求重新检查。")}
                 </p>
                 <ul>
                   {repair.renames.map((item) => (
@@ -551,13 +557,13 @@ function ExtractPage({ jobs, onJob, refreshKey, privacy = false }: any) {
                   ))}
                 </ul>
                 {repair.missing.length > 0 && (
-                  <p className="error">仍缺分卷：{repair.missing.join(", ")}。改名后还要补齐这些卷。</p>
+                  <p className="error">{t("仍缺分卷：{names}。改名后还要补齐这些卷。", { names: repair.missing.join(", ") })}</p>
                 )}
                 {repair.conflicts.length > 0 && (
-                  <p className="error">有 {repair.conflicts.length} 组分卷重名冲突，先手动处理再回来检查。</p>
+                  <p className="error">{t("有 {count} 组分卷重名冲突，先手动处理再回来检查。", { count: repair.conflicts.length })}</p>
                 )}
                 {repair.incomplete.length > 0 && (
-                  <p className="warn-text">还有分卷在下载中（{repair.incomplete.join("、")}），下完再改名。</p>
+                  <p className="warn-text">{t("还有分卷在下载中（{names}），下完再改名。", { names: repair.incomplete.join("、") })}</p>
                 )}
                 {!repairBlocked && (
                   <>
@@ -567,11 +573,11 @@ function ExtractPage({ jobs, onJob, refreshKey, privacy = false }: any) {
                         checked={repairChecked}
                         onChange={(event) => setRepairChecked(event.target.checked)}
                       />
-                      我已核对上面的改名清单
+                      {t("我已核对上面的改名清单")}
                     </label>
                     <div className="row">
                       <button disabled={!repairChecked || repairBusy} onClick={repairVolumes}>
-                        {repairBusy ? "改名中…" : "确认改名并重新检查"}
+                        {repairBusy ? t("改名中…") : t("确认改名并重新检查")}
                       </button>
                     </div>
                   </>
@@ -580,40 +586,39 @@ function ExtractPage({ jobs, onJob, refreshKey, privacy = false }: any) {
             )}
             {repairNotice && <p className="ok">{repairNotice}</p>}
             {plan.volumes?.missing?.length > 0 && (
-              <p className="error">分卷不完整：缺 {plan.volumes.missing.join(", ")}</p>
+              <p className="error">{t("分卷不完整：缺 {names}", { names: plan.volumes.missing.join(", ") })}</p>
             )}
-            {plan.dest_exists && <p className="warn-text">目标目录已有内容，执行会被拒绝，先清理或部署。</p>}
+            {plan.dest_exists && <p className="warn-text">{t("目标目录已有内容，执行会被拒绝，先清理或部署。")}</p>}
             {plan.entries.length > 0 && (
               <table>
-                <thead><tr><th>条目</th><th>大小</th><th></th></tr></thead>
+                <thead><tr><th>{t("条目")}</th><th>{t("大小")}</th><th></th></tr></thead>
                 <tbody>
                   {plan.entries.slice(0, 200).map((e: any, i: number) => (
                     <tr key={i}>
                       <td className="mono">{e.name}</td>
-                      <td>{e.is_dir ? "目录" : formatBytes(e.size)}</td>
-                      <td>{e.encrypted ? "加密" : e.is_link ? "链接" : ""}</td>
+                      <td>{e.is_dir ? t("目录") : formatBytes(e.size)}</td>
+                      <td>{e.encrypted ? t("加密") : e.is_link ? t("链接") : ""}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             )}
-            {plan.entries.length > 200 && <p className="muted">只显示前 200 条，共 {plan.entries.length} 条。</p>}
+            {plan.entries.length > 200 && <p className="muted">{t("只显示前 {limit} 条，共 {total} 条。", { limit: 200, total: plan.entries.length })}</p>}
           </div>
         )}
       </section>
       <section className="card">
-        <h2>逐卷哈希校验</h2>
+        <h2>{t("逐卷哈希校验")}</h2>
         <p className="muted">
-          粘贴发布页提供的 MD5、SHA-1 或 SHA-256 校验列表。逐卷读取并对照，不会修改或重命名文件；
-          只有纯哈希且条数对不上时会标为无法对应，不猜哪卷损坏。
+          {t("粘贴发布页提供的 MD5、SHA-1 或 SHA-256 校验列表。逐卷读取并对照，不会修改或重命名文件；只有纯哈希且条数对不上时会标为无法对应，不猜哪卷损坏。")}
         </p>
         <p className="muted">
-          当前选择：{archive ? <code>{archive}</code> : "先在上方选择一份压缩包或分卷文件。"}
+          {t("当前选择：")}{archive ? <code>{archive}</code> : t("先在上方选择一份压缩包或分卷文件。")}
         </p>
-        <label htmlFor="volume-checklist">校验列表</label>
+        <label htmlFor="volume-checklist">{t("校验列表")}</label>
         <textarea
           id="volume-checklist"
-          aria-label="粘贴逐卷校验列表"
+          aria-label={t("粘贴逐卷校验列表")}
           rows={6}
           placeholder={'d41d8cd98f00b204e9800998ecf8427e  game.part1.rar\ngame.part2.rar: 5e884898da28047151d0e56f8dc62927'}
           value={checklist}
@@ -621,13 +626,13 @@ function ExtractPage({ jobs, onJob, refreshKey, privacy = false }: any) {
         />
         <div className="row">
           <button disabled={!archive || verifyBusy} onClick={startVolumeVerify}>
-            {verifyBusy ? "提交校验任务…" : "开始逐卷校验"}
+            {verifyBusy ? t("提交校验任务…") : t("开始逐卷校验")}
           </button>
         </div>
-        <p className="muted">没有可用校验列表也可以提交；报告会明确说明无法据此点名坏卷。</p>
+        <p className="muted">{t("没有可用校验列表也可以提交；报告会明确说明无法据此点名坏卷。")}</p>
         <ErrorBox error={verifyError} />
         {verifyJobState && <VolumeVerifyResult job={verifyJobState} />}
-        <h3>逐卷校验任务</h3>
+        <h3>{t("逐卷校验任务")}</h3>
         <JobList jobs={jobs} onJob={onJob} kind="volume-verify" privacy={privacy} />
       </section>
       <PasswordVaultCard
@@ -636,14 +641,14 @@ function ExtractPage({ jobs, onJob, refreshKey, privacy = false }: any) {
         onAdded={() => setNeedPassword(null)}
       />
       <section className="card">
-        <h2>解压任务</h2>
+        <h2>{t("解压任务")}</h2>
         {!privacy && failedForPassword && (
           <p className="warn-text">
-            有个解压任务卡在密码上（{failedForPassword.label}，可能是内层包用了另一个密码）。
+            {t("有个解压任务卡在密码上（{label}，可能是内层包用了另一个密码）。", { label: failedForPassword.label })}
             <button className="linklike" onClick={() => goAddPassword(failedForPassword.label)}>
-              把密码加进密码库
+              {t("把密码加进密码库")}
             </button>
-            再重新解压。
+            {t("再重新解压。")}
           </p>
         )}
         <JobList jobs={jobs} onJob={onJob} kind="extract" privacy={privacy} />
@@ -652,62 +657,67 @@ function ExtractPage({ jobs, onJob, refreshKey, privacy = false }: any) {
   );
 }
 
-function volumeVerifyStatusLabel(status: VolumeVerifyRowStatus) {
+function volumeVerifyStatusLabel(status: VolumeVerifyRowStatus, t: T = tZh) {
   const labels: Record<VolumeVerifyRowStatus, string> = {
-    ok: "匹配",
-    mismatch: "哈希不符",
-    missing: "未找到",
-    ambiguous: "无法对应",
-    symlink_refused: "拒绝符号链接",
-    not_a_file: "不是普通文件",
-    unreadable: "读取失败",
+    ok: t("匹配"),
+    mismatch: t("哈希不符"),
+    missing: t("未找到"),
+    ambiguous: t("无法对应"),
+    symlink_refused: t("拒绝符号链接"),
+    not_a_file: t("不是普通文件"),
+    unreadable: t("读取失败"),
   };
   return labels[status];
 }
 
 function VolumeVerifyResult({ job }: { job: VolumeVerifyJob }) {
+  const t = useT();
   if (job.status === "failed") {
-    return <div className="plan"><strong>逐卷校验任务失败</strong><p className="error">检查本地文件和服务状态后重试。</p></div>;
+    return <div className="plan"><strong>{t("逐卷校验任务失败")}</strong><p className="error">{t("检查本地文件和服务状态后重试。")}</p></div>;
   }
   if (job.status !== "done") {
     return (
       <div className="plan">
-        <strong>{job.status === "queued" ? "校验任务已排队" : "正在逐卷校验"}</strong>
-        <p className="muted"><code>{job.label}</code> · 任务在后台只读计算哈希。</p>
+        <strong>{job.status === "queued" ? t("校验任务已排队") : t("正在逐卷校验")}</strong>
+        <p className="muted"><code>{job.label}</code> {t("· 任务在后台只读计算哈希。")}</p>
         {job.progress !== null && job.status === "running" && <progress value={job.progress} max={1} />}
       </div>
     );
   }
-  if (!job.result) return <div className="plan"><strong>校验任务已结束，但没有返回报告。</strong></div>;
+  if (!job.result) return <div className="plan"><strong>{t("校验任务已结束，但没有返回报告。")}</strong></div>;
 
   const report = job.result;
   const statusLabel = report.status === "ok"
-    ? "校验列表匹配"
-    : report.status === "no_checklist" ? "没有可用校验列表，无法点名坏卷" : "发现分卷问题";
-  const rowLabel = (row: VolumeVerifyEntry) => volumeVerifyStatusLabel(row.status);
+    ? t("校验列表匹配")
+    : report.status === "no_checklist" ? t("没有可用校验列表，无法点名坏卷") : t("发现分卷问题");
+  const rowLabel = (row: VolumeVerifyEntry) => volumeVerifyStatusLabel(row.status, t);
 
   return (
     <div className="plan">
       <strong>{statusLabel}</strong>
-      <p className="muted">校验文件：<code>{report.archive}</code></p>
+      <p className="muted">{t("校验文件：")}<code>{report.archive}</code></p>
       {report.status !== "problems" && report.diagnosis.message && <p>{report.diagnosis.message}</p>}
-      {report.diagnosis.suggestion && <p className="muted">下一步：{report.diagnosis.suggestion}</p>}
-      {report.ok.length > 0 && <p className="ok">匹配 {report.ok.length} 个校验条目。</p>}
-      {report.bad_volumes.length > 0 && <p className="error">哈希不符：{report.bad_volumes.join("、")}</p>}
-      {report.missing.length > 0 && <p className="error">缺少文件：{report.missing.join("、")}</p>}
+      {report.diagnosis.suggestion && <p className="muted">{t("下一步：")}{report.diagnosis.suggestion}</p>}
+      {report.ok.length > 0 && <p className="ok">{t("匹配 {count} 个校验条目。", { count: report.ok.length })}</p>}
+      {report.bad_volumes.length > 0 && <p className="error">{t("哈希不符：{names}", { names: report.bad_volumes.join("、") })}</p>}
+      {report.missing.length > 0 && <p className="error">{t("缺少文件：{names}", { names: report.missing.join("、") })}</p>}
       {report.extra.length > 0 && (
         <p className="warn-text">
-          列表未提及的本地文件：{report.extra.map((item) =>
-            `${item.name}${item.symlink ? "（符号链接，未跟随）" : ""}`
+          {t("列表未提及的本地文件：")}{report.extra.map((item) =>
+            `${item.name}${item.symlink ? t("（符号链接，未跟随）") : ""}`
           ).join("、")}
         </p>
       )}
       {report.ambiguous.length > 0 && (
         <div>
-          <strong>无法对应的校验项</strong>
+          <strong>{t("无法对应的校验项")}</strong>
           <ul>{report.ambiguous.map((item, index) => (
             <li key={`${item.line}:${index}`}>
-              第 {item.line} 行 · {item.name ?? "未标注文件名"} · {item.algorithm.toUpperCase()} · <code>{item.expected}</code>
+              {t("第 {line} 行 · {name} · {algorithm}", {
+                line: item.line,
+                name: item.name ?? t("未标注文件名"),
+                algorithm: item.algorithm.toUpperCase(),
+              })} · <code>{item.expected}</code>
             </li>
           ))}</ul>
         </div>
@@ -717,34 +727,34 @@ function VolumeVerifyResult({ job }: { job: VolumeVerifyJob }) {
       )}
       {report.unparsed_lines.length > 0 && (
         <div>
-          <strong>未识别的列表行</strong>
+          <strong>{t("未识别的列表行")}</strong>
           <ul>{report.unparsed_lines.map((item) => (
-            <li key={`${item.line}:${item.text}`}>第 {item.line} 行：<code>{item.text}</code></li>
+            <li key={`${item.line}:${item.text}`}>{t("第 {line} 行：", { line: item.line })}<code>{item.text}</code></li>
           ))}</ul>
         </div>
       )}
       {report.entries.length > 0 && (
         <>
           <table>
-            <thead><tr><th>分卷</th><th>结果</th><th>哈希对照</th><th>说明</th></tr></thead>
+            <thead><tr><th>{t("分卷")}</th><th>{t("结果")}</th><th>{t("哈希对照")}</th><th>{t("说明")}</th></tr></thead>
             <tbody>
               {report.entries.slice(0, 100).map((row, index) => (
                 <tr key={`${row.line}:${row.name ?? ""}:${row.algorithm}:${index}`}>
-                  <td className="mono">{row.local_name ?? row.name ?? "按卷序"}</td>
+                  <td className="mono">{row.local_name ?? row.name ?? t("按卷序")}</td>
                   <td className={row.status === "ok" ? "ok" : row.status === "ambiguous" ? "warn-text" : "error"}>
                     <strong>{rowLabel(row)}</strong>
                     <div className="muted">{row.algorithm.toUpperCase()}</div>
                   </td>
                   <td>
-                    <div><span className="muted">列表 </span><code className="mono" style={{ overflowWrap: "anywhere" }}>{row.expected}</code></div>
-                    <div><span className="muted">本地 </span><code className="mono" style={{ overflowWrap: "anywhere" }}>{row.actual ?? "—"}</code></div>
+                    <div><span className="muted">{t("列表")} </span><code className="mono" style={{ overflowWrap: "anywhere" }}>{row.expected}</code></div>
+                    <div><span className="muted">{t("本地")} </span><code className="mono" style={{ overflowWrap: "anywhere" }}>{row.actual ?? "—"}</code></div>
                   </td>
                   <td>{row.note ?? ""}</td>
                 </tr>
               ))}
             </tbody>
           </table>
-          {report.entries.length > 100 && <p className="muted">只显示前 100 条，共 {report.entries.length} 条。</p>}
+          {report.entries.length > 100 && <p className="muted">{t("只显示前 {limit} 条，共 {total} 条。", { limit: 100, total: report.entries.length })}</p>}
         </>
       )}
     </div>
@@ -771,6 +781,7 @@ function PasswordVaultCard({ refreshKey, forArchive, onAdded }: any) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [localRefresh, setLocalRefresh] = useState(0);
+  const t = useT();
 
   useEffect(() => {
     api.passwords().then(setVault).catch((e) => setError(errorText(e)));
@@ -805,44 +816,42 @@ function PasswordVaultCard({ refreshKey, forArchive, onAdded }: any) {
 
   return (
     <section className="card" id="password-vault">
-      <h2>密码库</h2>
+      <h2>{t("密码库")}</h2>
       <p className="muted">
-        解压没填密码时，侧车会按文件名匹配站点模式自动试这里的密码（命中的先试）。
-        {backend && `凭证后端：${backend.name ?? "无"} — ${backend.detail}。`}
+        {t("解压没填密码时，侧车会按文件名匹配站点模式自动试这里的密码（命中的先试）。")}
+        {backend && t("凭证后端：{name} — {detail}。", { name: backend.name ?? t("无"), detail: backend.detail })}
       </p>
       {backend && !backend.available && (
         <p className="error">
-          这台机器存不了凭证：{backend.detail}。我们不会退而求其次存明文，
-          装好钥匙串之前，密码只能每次填在上面的解压表单里。
+          {t("这台机器存不了凭证：{detail}。我们不会退而求其次存明文，装好钥匙串之前，密码只能每次填在上面的解压表单里。", { detail: backend.detail })}
         </p>
       )}
       {builtin && (
         <p className={builtin.error ? "error" : "muted"}>
-          内置字典：{builtin.patterns} 个站点 / {builtin.entries} 条。{builtin.detail}
-          {builtin.error && `（${builtin.error}）`}
+          {t("内置字典：{patterns} 个站点 / {entries} 条。", { patterns: builtin.patterns, entries: builtin.entries })}{builtin.detail}
+          {builtin.error && t("（{detail}）", { detail: builtin.error })}
         </p>
       )}
       {forArchive && (
         <p className="warn-text">
-          正在给 <code>{forArchive}</code> 加密码：站点模式填资源站名字（比如 vikacg.com），
-          文件名里带这个词的包以后都会优先试它。
+          {t("正在给")} <code>{forArchive}</code> {t("加密码：站点模式填资源站名字（比如 vikacg.com），文件名里带这个词的包以后都会优先试它。")}
         </p>
       )}
       <div className="row">
         <input
           id="vault-site-pattern"
-          placeholder="站点/来源模式（如 vikacg.com）"
+          placeholder={t("站点/来源模式（如 vikacg.com）")}
           value={sitePattern}
           onChange={(e) => setSitePattern(e.target.value)}
         />
         <input
           type="password"
           autoComplete="off"
-          placeholder="解压密码"
+          placeholder={t("解压密码")}
           value={password}
           onChange={(e) => setPassword(e.target.value)}
         />
-        <input placeholder="备注（可选，给自己认的）" value={note} onChange={(e) => setNote(e.target.value)} />
+        <input placeholder={t("备注（可选，给自己认的）")} value={note} onChange={(e) => setNote(e.target.value)} />
         <button
           disabled={busy || !sitePattern.trim() || !password || backend?.available === false}
           onClick={() =>
@@ -851,20 +860,20 @@ function PasswordVaultCard({ refreshKey, forArchive, onAdded }: any) {
               setPassword(""); // 存进去了就忘掉
               setNote("");
               setUnreadable(null);
-              setNotice(`已保存 ${entry.site_pattern} 的密码（#${entry.id}）。回到上面重新点开始解压就行，不用再填密码。`);
+              setNotice(t("已保存 {pattern} 的密码（#{id}）。回到上面重新点开始解压就行，不用再填密码。", { pattern: entry.site_pattern, id: entry.id }));
               onAdded();
               reload();
             })
           }
         >
-          保存密码
+          {t("保存密码")}
         </button>
       </div>
       <ErrorBox error={error} />
       {notice && <p className="ok">{notice}</p>}
 
       {vault && vault.entries.length === 0 && (
-        <p className="muted">库还是空的。加密包解不开时，把密码加到这里，下次就不用找了。</p>
+        <p className="muted">{t("库还是空的。加密包解不开时，把密码加到这里，下次就不用找了。")}</p>
       )}
       {vault && vault.entries.length > 0 && (
         <>
@@ -878,36 +887,36 @@ function PasswordVaultCard({ refreshKey, forArchive, onAdded }: any) {
                   setUnreadable(r.unreadable_ids);
                   setNotice(
                     r.unreadable_ids.length
-                      ? `${r.total} 条里有 ${r.unreadable_ids.length} 条读不了（已标出来）。解压时它们会被跳过，不影响其它条目；删掉重新添加最干净。`
-                      : `${r.total} 条全都读得出来。`,
+                      ? t("{total} 条里有 {count} 条读不了（已标出来）。解压时它们会被跳过，不影响其它条目；删掉重新添加最干净。", { total: r.total, count: r.unreadable_ids.length })
+                      : t("{total} 条全都读得出来。", { total: r.total }),
                   );
                 })
               }
             >
-              检查可读性
+              {t("检查可读性")}
             </button>
-            <span className="muted">打开页面不会偷偷解密整库；检查和显示都得你点。</span>
+            <span className="muted">{t("打开页面不会偷偷解密整库；检查和显示都得你点。")}</span>
           </div>
           <table>
             <thead>
-              <tr><th>站点模式</th><th>备注</th><th>来源</th><th>保存于</th><th>密码</th><th></th></tr>
+              <tr><th>{t("站点模式")}</th><th>{t("备注")}</th><th>{t("来源")}</th><th>{t("保存于")}</th><th>{t("密码")}</th><th></th></tr>
             </thead>
             <tbody>
               {vault.entries.map((entry: PasswordEntry) => (
                 <tr key={entry.id}>
                   <td className="mono">
                     {entry.site_pattern}
-                    {unreadable?.includes(entry.id) && <span className="error">（读不了）</span>}
+                    {unreadable?.includes(entry.id) && <span className="error">{t("（读不了）")}</span>}
                   </td>
                   <td>{entry.note || "—"}</td>
-                  <td>{entry.source === "user" ? "你存的" : entry.source}</td>
+                  <td>{entry.source === "user" ? t("你存的") : entry.source}</td>
                   <td className="muted">{entry.created_at}</td>
                   <td>
                     {revealed?.id === entry.id ? (
                       <span>
                         <code>{revealed.value}</code>{" "}
-                        <span className="muted">{revealed.left} 秒后自动隐藏</span>{" "}
-                        <button className="ghost" onClick={() => setRevealed(null)}>现在隐藏</button>
+                        <span className="muted">{t("{count} 秒后自动隐藏", { count: revealed.left })}</span>{" "}
+                        <button className="ghost" onClick={() => setRevealed(null)}>{t("现在隐藏")}</button>
                       </span>
                     ) : (
                       <button
@@ -920,14 +929,14 @@ function PasswordVaultCard({ refreshKey, forArchive, onAdded }: any) {
                           })
                         }
                       >
-                        显示
+                        {t("显示")}
                       </button>
                     )}
                   </td>
                   <td>
                     {confirming === entry.id ? (
                       <span>
-                        真删这条？删了找不回来。{" "}
+                        {t("真删这条？删了找不回来。")}{" "}
                         <button
                           disabled={busy}
                           onClick={() =>
@@ -941,12 +950,12 @@ function PasswordVaultCard({ refreshKey, forArchive, onAdded }: any) {
                             })
                           }
                         >
-                          确认删除
+                          {t("确认删除")}
                         </button>{" "}
-                        <button className="ghost" onClick={() => setConfirming(null)}>取消</button>
+                        <button className="ghost" onClick={() => setConfirming(null)}>{t("取消")}</button>
                       </span>
                     ) : (
-                      <button className="ghost" onClick={() => setConfirming(entry.id)}>删除…</button>
+                      <button className="ghost" onClick={() => setConfirming(entry.id)}>{t("删除…")}</button>
                     )}
                   </td>
                 </tr>
@@ -989,6 +998,7 @@ function TranslatePage({ refreshKey }: { refreshKey: number }) {
   const [version, setVersion] = useState("");
   const [parsed, setParsed] = useState<ParsedShare | null>(null);
   const [shareError, setShareError] = useState("");
+  const t = useT();
 
   useEffect(() => {
     let active = true;
@@ -1051,7 +1061,7 @@ function TranslatePage({ refreshKey }: { refreshKey: number }) {
         setInfo((prev) => prev ? { ...prev, clipboard: status } : prev);
       } catch (e) {
         if (e instanceof SidecarError && e.code === "clipboard_cloud_confirm_required") {
-          setClipConfirm(clipboardConfirmLine(e.message));
+          setClipConfirm(clipboardConfirmLine(e.message, t));
         } else {
           setClipError(e instanceof SidecarError
             ? (clipboardErrorText(e.code, e.message) ?? errorText(e))
@@ -1079,7 +1089,7 @@ function TranslatePage({ refreshKey }: { refreshKey: number }) {
           backend: backend ? (backend as TranslateBackendKind) : undefined,
         }));
       } catch (e) {
-        setTrError(e instanceof SidecarError ? translateErrorGuidance(e.code) : errorText(e));
+        setTrError(e instanceof SidecarError ? translateErrorGuidance(e.code, t) : errorText(e));
       }
     });
   }
@@ -1093,12 +1103,12 @@ function TranslatePage({ refreshKey }: { refreshKey: number }) {
       try {
         const r = await api.translateTest(kind);
         setTestNote((prev) => ({
-          ...prev, [kind]: `测试通过：译出「${r.translation}」${r.cached ? "（缓存）" : ""}`,
+          ...prev, [kind]: t("测试通过：译出「{translation}」{cached}", { translation: r.translation, cached: r.cached ? t("（缓存）") : "" }),
         }));
       } catch (e) {
         setTestNote((prev) => ({
           ...prev,
-          [kind]: `测试失败：${e instanceof SidecarError ? translateErrorGuidance(e.code) : errorText(e)}`,
+          [kind]: t("测试失败：{detail}", { detail: e instanceof SidecarError ? translateErrorGuidance(e.code, t) : errorText(e) }),
         }));
       }
     });
@@ -1114,12 +1124,12 @@ function TranslatePage({ refreshKey }: { refreshKey: number }) {
           ...(keyDraft[b.kind] ? { api_key: keyDraft[b.kind] } : {}),
         }));
         const glossary = glossaryParse(glossaryText);
-        if (!glossary) setGlossaryNote("术语表里有不是「原词=译词」的行，这次只保存了后端配置。");
+        if (!glossary) setGlossaryNote(t("术语表里有不是「原词=译词」的行，这次只保存了后端配置。"));
         const data = await api.translateSave(glossary ? { backends: items, glossary } : { backends: items });
         setInfo(data);
         setGlossaryText((prev) => prev || glossaryLines(data.glossary));
         setKeyDraft({});
-        setCfgNote("已保存。");
+        setCfgNote(t("已保存。"));
       } catch (e) { setCfgNote(""); setCfgError(errorText(e)); }
     });
   }
@@ -1127,7 +1137,7 @@ function TranslatePage({ refreshKey }: { refreshKey: number }) {
     setEngineError("");
     await run("engine", async () => {
       try { setEngine(await api.engine(game)); }
-      catch { setEngineError("无法读取游戏目录"); }
+      catch { setEngineError(t("无法读取游戏目录")); }
     });
   }
   const clip = info?.clipboard;
@@ -1135,110 +1145,116 @@ function TranslatePage({ refreshKey }: { refreshKey: number }) {
   // 未监听时不透出后端的常驻 detail（它写的是「监听中」，会自相矛盾）。
   const clipLine = clip
     ? clip.running
-      ? `监听中 · ${clipboardScopeLabel(clip.backend_scope)} · ${clip.detail}`
-      : `未在监听 · ${clipboardScopeLabel(clip.backend_scope)}`
-    : "正在读取状态…";
+      ? t("监听中 · {scope} · {detail}", { scope: clipboardScopeLabel(clip.backend_scope, t), detail: clip.detail })
+      : t("未在监听 · {scope}", { scope: clipboardScopeLabel(clip.backend_scope, t) })
+    : t("正在读取状态…");
   return (
     <>
       <section className="card">
-        <h2>原文来源</h2>
-        <p className="muted">把游戏里的日文送进内置翻译层：Luna 走它的网络服务，剪贴板走复制动作。都在本机跑。</p>
-        <h3>LunaTranslator 原文（HOOK）</h3>
-        <p role="status">{luna ? lunaStatusLine(luna) : "正在读取状态…"}</p>
-        {luna?.hook && <p className="muted">{lunaHookLabel(luna.hook.state)} · {luna.hook.detail}</p>}
+        <h2>{t("原文来源")}</h2>
+        <p className="muted">{t("把游戏里的日文送进内置翻译层：Luna 走它的网络服务，剪贴板走复制动作。都在本机跑。")}</p>
+        <h3>{t("LunaTranslator 原文（HOOK）")}</h3>
+        <p role="status">{luna ? lunaStatusLine(luna, t) : t("正在读取状态…")}</p>
+        {luna?.hook && <p className="muted">{lunaHookLabel(luna.hook.state, t)} · {luna.hook.detail}</p>}
         {luna?.last_error && <p role="alert">{luna.last_error}</p>}
         <div className="row">
-          <input aria-label="Luna 端口" inputMode="numeric" value={lunaPort}
+          <input aria-label={t("Luna 端口")} inputMode="numeric" value={lunaPort}
             onChange={(e) => setLunaPort(e.target.value)} />
-          <button disabled={busy === "luna"} onClick={() => void probeLuna()}>探测</button>
+          <button disabled={busy === "luna"} onClick={() => void probeLuna()}>{t("探测")}</button>
           <button className="primary" disabled={busy === "luna"} onClick={() => void startLuna()}>
-            {busy === "luna" ? "处理中…" : luna?.running ? "重启" : "启动"}</button>
-          {luna?.running && <button disabled={busy === "luna"} onClick={() => void stopLuna()}>停止</button>}
+            {busy === "luna" ? t("处理中…") : luna?.running ? t("重启") : t("启动")}</button>
+          {luna?.running && <button disabled={busy === "luna"} onClick={() => void stopLuna()}>{t("停止")}</button>}
         </div>
         {lunaError && <p role="alert">{lunaError}</p>}
         {lunaNote && <p className="muted">{lunaNote}</p>}
         {luna?.running && typeof luna.received === "number" &&
           (luna.dropped_empty || luna.dropped_duplicate) ? <p className="muted">
-          收到 {luna.received} 句 · 空句丢 {luna.dropped_empty ?? 0} · 重复丢 {luna.dropped_duplicate ?? 0}
+          {t("收到 {count} 句 · 空句丢 {empty} · 重复丢 {duplicate}", {
+            count: luna.received, empty: luna.dropped_empty ?? 0, duplicate: luna.dropped_duplicate ?? 0,
+          })}
         </p> : null}
 
-        <h3>剪贴板</h3>
+        <h3>{t("剪贴板")}</h3>
         <p role="status">{clipLine}</p>
         <div className="row">
           <button className="primary" disabled={busy === "clip" || !!clip?.running}
             onClick={() => void startClip(false)}>
-            {busy === "clip" ? "处理中…" : "开启监听"}</button>
-          <button disabled={busy === "clip" || !clip?.running} onClick={() => void stopClip()}>停止</button>
+            {busy === "clip" ? t("处理中…") : t("开启监听")}</button>
+          <button disabled={busy === "clip" || !clip?.running} onClick={() => void stopClip()}>{t("停止")}</button>
         </div>
         {clipError && <p role="alert">{clipError}</p>}
         {clipConfirm && <div role="alert">
           <p>{clipConfirm}</p>
           <button className="primary" disabled={busy === "clip"} onClick={() => void startClip(true)}>
-            确认，把复制内容发到云端</button>
-          <button disabled={busy === "clip"} onClick={() => setClipConfirm("")}>先不开</button>
+            {t("确认，把复制内容发到云端")}</button>
+          <button disabled={busy === "clip"} onClick={() => setClipConfirm("")}>{t("先不开")}</button>
         </div>}
 
         <h3>OCR</h3>
-        <p className="muted">{info?.ocr.detail ?? "OCR 来源未实现。"}</p>
+        <p className="muted">{info?.ocr.detail ?? t("OCR 来源未实现。")}</p>
       </section>
       <section className="card">
-        <h2>翻译测试</h2>
-        <p className="muted">手动翻一句验证后端配置。游戏内的实时译文显示在悬浮窗（右下角「译」）。</p>
-        <textarea rows={3} placeholder="输入原文，比如一句日语" value={srcText}
+        <h2>{t("翻译测试")}</h2>
+        <p className="muted">{t("手动翻一句验证后端配置。游戏内的实时译文显示在悬浮窗（右下角「译」）。")}</p>
+        <textarea rows={3} placeholder={t("输入原文，比如一句日语")} value={srcText}
           onChange={(e) => { setSrcText(e.target.value); setResult(null); }} />
         <div className="row">
-          <select aria-label="翻译后端" value={backend} onChange={(e) => setBackend(e.target.value)}>
-            <option value="">自动（按优先级降级）</option>
+          <select aria-label={t("翻译后端")} value={backend} onChange={(e) => setBackend(e.target.value)}>
+            <option value="">{t("自动（按优先级降级）")}</option>
             {enabledBackends.map((b) => (
-              <option key={b.kind} value={b.kind}>{translateBackendName(b.kind)}</option>
+              <option key={b.kind} value={b.kind}>{translateBackendName(b.kind, t)}</option>
             ))}
           </select>
           <button className="primary" disabled={!srcText.trim() || busy === "tr"}
             onClick={() => void translateNow()}>
-            {busy === "tr" ? "翻译中…" : "翻译"}</button>
+            {busy === "tr" ? t("翻译中…") : t("翻译")}</button>
         </div>
         {trError && <p role="alert">{trError}</p>}
         {result && <div>
           <p>{result.translation}</p>
           <p className="muted">
-            {translateBackendName(result.backend)}{result.cached ? " · 命中缓存" : ""} · 降级链尝试 {result.attempts.length} 次
+            {t("{backend}{cached} · 降级链尝试 {count} 次", {
+              backend: translateBackendName(result.backend, t),
+              cached: result.cached ? t(" · 命中缓存") : "",
+              count: result.attempts.length,
+            })}
           </p>
         </div>}
       </section>
       <section className="card">
-        <h2>后端配置</h2>
+        <h2>{t("后端配置")}</h2>
         <p className="muted">{info?.note}</p>
         {infoError && <p role="alert">{infoError}</p>}
         {info && <table>
-          <thead><tr><th>启用</th><th>后端</th><th>端点 / 模型</th><th>key</th><th>优先级</th><th>测试</th></tr></thead>
+          <thead><tr><th>{t("启用")}</th><th>{t("后端")}</th><th>{t("端点 / 模型")}</th><th>key</th><th>{t("优先级")}</th><th>{t("测试")}</th></tr></thead>
           <tbody>
             {info.backends.map((b) => <tr key={b.kind}>
               <td><input type="checkbox" checked={b.enabled}
-                aria-label={`启用${translateBackendName(b.kind)}`}
+                aria-label={t("启用{backend}", { backend: translateBackendName(b.kind, t) })}
                 onChange={(e) => editBackend(b.kind, { enabled: e.target.checked })} /></td>
-              <td>{translateBackendName(b.kind)}</td>
+              <td>{translateBackendName(b.kind, t)}</td>
               <td>
                 {b.kind === "ollama" || b.kind === "openai_compatible" ? <>
-                  <input aria-label={`${translateBackendName(b.kind)} 端点`} value={b.base_url}
+                  <input aria-label={t("{backend} 端点", { backend: translateBackendName(b.kind, t) })} value={b.base_url}
                     onChange={(e) => editBackend(b.kind, { base_url: e.target.value })} />
-                  <input aria-label={`${translateBackendName(b.kind)} 模型`} value={b.model}
-                    placeholder="模型名" onChange={(e) => editBackend(b.kind, { model: e.target.value })} />
-                </> : <span className="muted">无需配置</span>}
+                  <input aria-label={t("{backend} 模型", { backend: translateBackendName(b.kind, t) })} value={b.model}
+                    placeholder={t("模型名")} onChange={(e) => editBackend(b.kind, { model: e.target.value })} />
+                </> : <span className="muted">{t("无需配置")}</span>}
               </td>
               <td>
                 {b.kind === "openai_compatible" ?
-                  <input type="password" aria-label="OpenAI 兼容 API key"
+                  <input type="password" aria-label={t("OpenAI 兼容 API key")}
                     value={keyDraft[b.kind] ?? ""}
                     onChange={(e) => setKeyDraft({ ...keyDraft, [b.kind]: e.target.value })}
-                    placeholder={b.has_key ? "已存，输入即覆盖" : "粘贴 key（只写不读）"} /> :
+                    placeholder={b.has_key ? t("已存，输入即覆盖") : t("粘贴 key（只写不读）")} /> :
                   <span className="muted">—</span>}
               </td>
-              <td><input aria-label={`${translateBackendName(b.kind)} 优先级`} className="mono"
+              <td><input aria-label={t("{backend} 优先级", { backend: translateBackendName(b.kind, t) })} className="mono"
                 inputMode="numeric" value={String(b.priority)}
                 onChange={(e) => editBackend(b.kind, { priority: Number(e.target.value) || 0 })} /></td>
               <td>
                 <button disabled={busy === `test-${b.kind}`} onClick={() => void testBackend(b.kind)}>
-                  {busy === `test-${b.kind}` ? "测试中…" : "测试"}</button>
+                  {busy === `test-${b.kind}` ? t("测试中…") : t("测试")}</button>
                 {testNote[b.kind] && <p className="muted">{testNote[b.kind]}</p>}
               </td>
             </tr>)}
@@ -1246,58 +1262,64 @@ function TranslatePage({ refreshKey }: { refreshKey: number }) {
         </table>}
         <div className="row">
           <button className="primary" disabled={!info || busy === "cfg"} onClick={() => void saveBackends()}>
-            {busy === "cfg" ? "保存中…" : "保存配置"}</button>
+            {busy === "cfg" ? t("保存中…") : t("保存配置")}</button>
           {cfgNote && <span role="status" className="muted">{cfgNote}</span>}
           {glossaryNote && <span role="status" className="muted">{glossaryNote}</span>}
         </div>
         {cfgError && <p role="alert">{cfgError}</p>}
-        <label>术语表（每行「原词=译词」，翻译时优先替换）
+        <label>{t("术语表（每行「原词=译词」，翻译时优先替换）")}
           <textarea rows={3} value={glossaryText} onChange={(e) => setGlossaryText(e.target.value)} />
         </label>
       </section>
       <section className="card">
-        <h2>引擎检测</h2>
+        <h2>{t("引擎检测")}</h2>
         <div className="row">
-          <select aria-label="选择游戏" value={game} onChange={(e) => setGame(e.target.value)}>
-            <option value="">选游戏库里的游戏…</option>
+          <select aria-label={t("选择游戏")} value={game} onChange={(e) => setGame(e.target.value)}>
+            <option value="">{t("选游戏库里的游戏…")}</option>
             {games.map((g) => (
               <option key={g.path} value={g.path}>{g.name}</option>
             ))}
           </select>
           <button disabled={!game || busy === "engine"} onClick={() => void detect()}>
-            {busy === "engine" ? "检测中…" : "检测引擎"}
+            {busy === "engine" ? t("检测中…") : t("检测引擎")}
           </button>
         </div>
-        {!games.length && <p className="muted">游戏库是空的。先解压并部署一个游戏，或去游戏库页扫描。</p>}
+        {!games.length && <p className="muted">{t("游戏库是空的。先解压并部署一个游戏，或去游戏库页扫描。")}</p>}
         {engine && (
           <div>
             <p>
-              引擎：<code>{engine.engine}</code>
-              {engine.engine === "unknown" && "（暂未识别）"}
+              {t("引擎：")}<code>{engine.engine}</code>
+              {engine.engine === "unknown" && t("（暂未识别）")}
             </p>
             <p className="warn-text">{engine.detail}</p>
-            <details><summary>查看翻译配置摘要</summary>
-              <p>翻译服务：{engine.luna_config_preview.translate.backend} · 模型：{engine.luna_config_preview.translate.model}</p>
-              <p>语言：{engine.luna_config_preview.translate.source_lang} → {engine.luna_config_preview.translate.target_lang}</p>
+            <details><summary>{t("查看翻译配置摘要")}</summary>
+              <p>{t("翻译服务：{backend} · 模型：{model}", {
+                backend: engine.luna_config_preview.translate.backend,
+                model: engine.luna_config_preview.translate.model,
+              })}</p>
+              <p>{t("语言：{source} → {target}", {
+                source: engine.luna_config_preview.translate.source_lang,
+                target: engine.luna_config_preview.translate.target_lang,
+              })}</p>
             </details>
           </div>
         )}
         {engineError && <p role="alert">{engineError}</p>}
       </section>
       <section className="card">
-        <h2>解析汉化补丁</h2>
-        <p className="muted">粘贴分享文案，提取补丁链接。在线搜索暂不可用。</p>
-        <textarea rows={4} placeholder="粘贴补丁分享文案" value={text} onChange={(e) => { setText(e.target.value); setParsed(null); }} />
+        <h2>{t("解析汉化补丁")}</h2>
+        <p className="muted">{t("粘贴分享文案，提取补丁链接。在线搜索暂不可用。")}</p>
+        <textarea rows={4} placeholder={t("粘贴补丁分享文案")} value={text} onChange={(e) => { setText(e.target.value); setParsed(null); }} />
         <div className="row">
-          <input placeholder="本体版本（可选，如 v1.0）" value={version} onChange={(e) => setVersion(e.target.value)} />
+          <input placeholder={t("本体版本（可选，如 v1.0）")} value={version} onChange={(e) => setVersion(e.target.value)} />
           <button onClick={() => api.parseShare(text, version || undefined).then(setParsed).catch((e) => setShareError(errorText(e)))}>
-            解析
+            {t("解析")}
           </button>
         </div>
         {parsed && (
           <div className="mono">
-            {parsed.urls.length ? parsed.urls.map((u: string) => <div key={u}>{sourceName(u)}</div>) : <div>未找到网盘链接。</div>}
-            {parsed.pwd && <SecretField label="提取码" value={parsed.pwd} allowCopy onChange={pwd => setParsed({ ...parsed, pwd })} />}
+            {parsed.urls.length ? parsed.urls.map((u: string) => <div key={u}>{sourceName(u, t)}</div>) : <div>{t("未找到网盘链接。")}</div>}
+            {parsed.pwd && <SecretField label={t("提取码")} value={parsed.pwd} allowCopy onChange={pwd => setParsed({ ...parsed, pwd })} />}
           </div>
         )}
         {shareError && <p role="alert">{shareError}</p>}
@@ -1317,6 +1339,7 @@ function QuarantineCard({ refreshKey, onChanged }: { refreshKey: number; onChang
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const t = useT();
   useEffect(() => {
     let active = true;
     api.quarantine().then((d) => { if (active) { setList(d); setLoadError(""); } })
@@ -1330,36 +1353,36 @@ function QuarantineCard({ refreshKey, onChanged }: { refreshKey: number; onChang
   };
   const expiredOnly = list?.entries.filter((e) => e.expired) ?? [];
   return <section className="card">
-    <h2>隔离区</h2>
-    <p className="muted">清理和卸载的文件先移到这里，保留 {list?.retain_days ?? 30} 天，期间可以复原。</p>
-    <p className="muted">过了保留期才会彻底清除。删除或恢复前，都会先让你核对范围。</p>
-    {loadError ? <ErrorBox error={loadError} /> : !list ? <p className="muted">正在读取隔离区…</p> :
-      list.entries.length === 0 ? <p className="muted">隔离区是空的。</p> : <>
+    <h2>{t("隔离区")}</h2>
+    <p className="muted">{t("清理和卸载的文件先移到这里，保留 {days} 天，期间可以复原。", { days: list?.retain_days ?? 30 })}</p>
+    <p className="muted">{t("过了保留期才会彻底清除。删除或恢复前，都会先让你核对范围。")}</p>
+    {loadError ? <ErrorBox error={loadError} /> : !list ? <p className="muted">{t("正在读取隔离区…")}</p> :
+      list.entries.length === 0 ? <p className="muted">{t("隔离区是空的。")}</p> : <>
         <p className="muted">
-          共 {list.entries.length} 项 · {formatBytes(list.total_bytes)}
-          {list.expired_count > 0 && <> · 过期 {list.expired_count} 项（{formatBytes(list.expired_bytes)}）</>}
-          {list.orphan_meta.count > 0 && <> · {list.orphan_meta.count} 条只剩记录、文件本体已不在</>}
+          {t("共 {count} 项 · {size}", { count: list.entries.length, size: formatBytes(list.total_bytes) })}
+          {list.expired_count > 0 && <>{" · "}{t("过期 {count} 项（{size}）", { count: list.expired_count, size: formatBytes(list.expired_bytes) })}</>}
+          {list.orphan_meta.count > 0 && <>{" · "}{t("{count} 条只剩记录、文件本体已不在", { count: list.orphan_meta.count })}</>}
         </p>
         <table>
-          <thead><tr><th>原位置</th><th>大小</th><th>进入原因</th><th>状态</th><th></th></tr></thead>
+          <thead><tr><th>{t("原位置")}</th><th>{t("大小")}</th><th>{t("进入原因")}</th><th>{t("状态")}</th><th></th></tr></thead>
           <tbody>
             {list.entries.map((entry: QuarantineEntry) => (
               <tr key={entry.id}>
-                <td className="mono">{entry.original ?? entry.name}{entry.conflict && <span className="error">（原位置已有同名文件）</span>}</td>
+                <td className="mono">{entry.original ?? entry.name}{entry.conflict && <span className="error">{t("（原位置已有同名文件）")}</span>}</td>
                 <td>{formatBytes(entry.size)}</td>
                 <td>{entry.reason}</td>
-                <td>{entry.expired ? "已过保留期" :
-                  `保留至 ${new Date(entry.expires_at * 1000).toLocaleDateString()}`}</td>
+                <td>{entry.expired ? t("已过保留期") :
+                  t("保留至 {date}", { date: new Date(entry.expires_at * 1000).toLocaleDateString() })}</td>
                 <td>
                   {entry.restorable ? (
                     <button disabled={busy} onClick={() => run(async () => {
                       setRestorePlan(await api.quarantineRestorePlan(entry.id));
-                    })}>恢复…</button>
-                  ) : <span className="muted">{entry.restore_blocked_reason ?? "无法恢复"}</span>}{" "}
+                    })}>{t("恢复…")}</button>
+                  ) : <span className="muted">{entry.restore_blocked_reason ?? t("无法恢复")}</span>}{" "}
                   <button disabled={busy} onClick={() => run(async () => {
-                    setPurgeDetail(`将永久删除该条目（${formatBytes(entry.size)}），执行后不可恢复。`);
+                    setPurgeDetail(t("将永久删除该条目（{size}），执行后不可恢复。", { size: formatBytes(entry.size) }));
                     setPurgePlan(await api.quarantinePurgePlan([entry.path]));
-                  })}>删除…</button>
+                  })}>{t("删除…")}</button>
                 </td>
               </tr>
             ))}
@@ -1368,13 +1391,13 @@ function QuarantineCard({ refreshKey, onChanged }: { refreshKey: number; onChang
         {list.warnings.length > 0 && <ul className="muted">{list.warnings.map((w) => <li key={w}>{w}</li>)}</ul>}
         <div className="row">
           {expiredOnly.length > 0 && <button disabled={busy} onClick={() => run(async () => {
-            setPurgeDetail("仅限超过保留期的条目；执行后不可恢复。");
+            setPurgeDetail(t("仅限超过保留期的条目；执行后不可恢复。"));
             setPurgePlan(await api.quarantinePurgePlan());
-          })}>清理过期的 {expiredOnly.length} 项（真删）</button>}
+          })}>{t("清理过期的 {count} 项（真删）", { count: expiredOnly.length })}</button>}
           <button disabled={busy} onClick={() => run(async () => {
-            setPurgeDetail("将永久删除隔离区里的全部条目，执行后不可恢复。");
+            setPurgeDetail(t("将永久删除隔离区里的全部条目，执行后不可恢复。"));
             setPurgePlan(await api.quarantinePurgePlan(undefined, true));
-          })}>清空隔离区…</button>
+          })}>{t("清空隔离区…")}</button>
         </div>
       </>}
     {/* 恢复确认：展示条目与落点，冲突时先说明不允许覆盖 */}
@@ -1385,14 +1408,14 @@ function QuarantineCard({ refreshKey, onChanged }: { refreshKey: number; onChang
         items: [{ path: restorePlan.entry.original, size: restorePlan.entry.size, zone: "downloads" }],
         total_bytes: restorePlan.entry.size,
         detail: restorePlan.conflict
-          ? `原位置已有同名文件，需要先处理后才能恢复：${restorePlan.entry.original ?? restorePlan.entry.name}`
-          : `恢复到原位置：${restorePlan.entry.original ?? restorePlan.entry.name}`,
+          ? t("原位置已有同名文件，需要先处理后才能恢复：{name}", { name: restorePlan.entry.original ?? restorePlan.entry.name })
+          : t("恢复到原位置：{name}", { name: restorePlan.entry.original ?? restorePlan.entry.name }),
       }}
       onClose={() => setRestorePlan(null)}
       onConfirm={async (planId: string) => {
         const receipt = await api.quarantineRestoreConfirm(planId);
         const done = await api.quarantineRestore(planId, receipt.confirmation_token);
-        setNotice(`已恢复 ${done.restored}`);
+        setNotice(t("已恢复 {count}", { count: done.restored }));
         setRestorePlan(null);
         onChanged();
       }} />}
@@ -1411,8 +1434,8 @@ function QuarantineCard({ refreshKey, onChanged }: { refreshKey: number; onChang
       onConfirm={async (planId: string) => {
         const receipt = await api.quarantinePurgeConfirm(planId);
         const done = await api.quarantinePurge(planId, receipt.confirmation_token);
-        setNotice(`已清理 ${done.purged.length} 项（${formatBytes(done.purged_bytes)}）` +
-          (done.failed.length ? `，${done.failed.length} 项失败` : ""));
+        setNotice(t("已清理 {count} 项（{size}）", { count: done.purged.length, size: formatBytes(done.purged_bytes) }) +
+          (done.failed.length ? t("，{count} 项失败", { count: done.failed.length }) : ""));
         setPurgePlan(null);
         onChanged();
       }} />}
@@ -1423,13 +1446,16 @@ function QuarantineCard({ refreshKey, onChanged }: { refreshKey: number; onChang
 
 // 存储位置卡（issue #148 后端+位置那半）：文件存在哪、怎么挪。
 // 排版分区/中文名那半已有人认领，这里只加位置可见与更改入口。
-const ZONE_LABELS: Record<string, string> = {
-  downloads: "下载包",
-  extracted: "解压中间文件",
-  games: "游戏库",
-  backups: "备份",
-  ".quarantine": "隔离区",
-};
+function zoneLabel(zone: string, t: T = tZh): string {
+  const labels: Record<string, string> = {
+    downloads: t("下载包"),
+    extracted: t("解压中间文件"),
+    games: t("游戏库"),
+    backups: t("备份"),
+    ".quarantine": t("隔离区"),
+  };
+  return labels[zone] ?? zone;
+}
 
 function StorageLocationCard({ storage, onScan, children }: {
   storage: StorageReport;
@@ -1440,6 +1466,7 @@ function StorageLocationCard({ storage, onScan, children }: {
   const [check, setCheck] = useState<any>(null);
   const [copied, setCopied] = useState("");
   const [locError, setLocError] = useState("");
+  const t = useT();
   const runLoc = async (fn: () => Promise<void>) => {
     setLocError("");
     try {
@@ -1458,53 +1485,54 @@ function StorageLocationCard({ storage, onScan, children }: {
   };
   return (
     <section className="card">
-      <h2>存储位置与空间占用</h2>
+      <h2>{t("存储位置与空间占用")}</h2>
       {locError && <p className="error" role="alert">{locError}</p>}
       <p className="muted">
-        当前工作区：<span className="mono">{storage.workspace}</span>
-        （默认在应用目录下，可以更改到别的盘）
+        {t("当前工作区：")}<span className="mono">{storage.workspace}</span>
+        {t("（默认在应用目录下，可以更改到别的盘）")}
       </p>
       {storage.disk && (
         <p className="muted">
-          所在盘共 {formatBytes(storage.disk.total_bytes)}，还剩{" "}
-          {formatBytes(storage.disk.free_bytes)}；工作区占 {formatBytes(storage.total_bytes)}。
+          {t("所在盘共 {total}，还剩 {free}；工作区占 {used}。", {
+            total: formatBytes(storage.disk.total_bytes),
+            free: formatBytes(storage.disk.free_bytes),
+            used: formatBytes(storage.total_bytes),
+          })}
         </p>
       )}
       <div className="row">
-        <button onClick={onScan}>扫描游戏区</button>
-        <span className="muted">工作区共 {formatBytes(storage.total_bytes)}</span>
+        <button onClick={onScan}>{t("扫描游戏区")}</button>
+        <span className="muted">{t("工作区共 {size}", { size: formatBytes(storage.total_bytes) })}</span>
       </div>
-      <h3>按文件夹</h3>
-      <p className="muted small">进度条表示占工作区总大小的比例（总量 {formatBytes(storage.total_bytes)}）。</p>
+      <h3>{t("按文件夹")}</h3>
+      <p className="muted small">{t("进度条表示占工作区总大小的比例（总量 {size}）。", { size: formatBytes(storage.total_bytes) })}</p>
       <div className="zones">
         {Object.entries(storage.zones).map(([name, size]: [string, number]) => {
           const path = storage.zone_paths[name as keyof typeof storage.zone_paths] ?? "";
           const pct = storage.total_bytes > 0 ? Math.round((size / storage.total_bytes) * 100) : 0;
           return (
             <div key={name} className="zone-path-row">
-              <span>{ZONE_LABELS[name] ?? name}</span>
+              <span>{zoneLabel(name, t)}</span>
               <span className="mono zone-path">{path}</span>
               <span>{formatBytes(size)}（{pct}%）</span>
               <progress value={storage.total_bytes ? size / storage.total_bytes : 0} max={1} />
-              <button onClick={() => void copy(path)}>{copied === path ? "已复制" : "复制路径"}</button>
+              <button onClick={() => void copy(path)}>{copied === path ? t("已复制") : t("复制路径")}</button>
               <button onClick={() => void runLoc(async () => { await api.openLocation(name as any); })}>
-                打开所在位置
+                {t("打开所在位置")}
               </button>
             </div>
           );
         })}
       </div>
       {children}
-      <h3>更改位置</h3>
+      <h3>{t("更改位置")}</h3>
       <p className="muted">
-        填一个已经建好的目录（比如 D:\Games\gg-agent）。切换只是打开新位置，
-        已有文件不会自动移动；想把游戏搬过去，先自己在文件管理器里挪，
-        或继续用旧位置。先预检看那块盘够不够装。
+        {t("填一个已经建好的目录（比如 D:\\Games\\gg-agent）。切换只是打开新位置，已有文件不会自动移动；想把游戏搬过去，先自己在文件管理器里挪，或继续用旧位置。先预检看那块盘够不够装。")}
       </p>
       <div className="row">
         <input
-          aria-label="新工作区路径"
-          placeholder="新位置的绝对路径"
+          aria-label={t("新工作区路径")}
+          placeholder={t("新位置的绝对路径")}
           value={target}
           onChange={(e) => { setTarget(e.target.value); setCheck(null); }}
         />
@@ -1512,7 +1540,7 @@ function StorageLocationCard({ storage, onScan, children }: {
           disabled={!target.trim()}
           onClick={() => void runLoc(async () => setCheck(await api.checkWorkspace(target.trim())))}
         >
-          预检
+          {t("预检")}
         </button>
         <button
           disabled={!check?.exists || !check?.is_dir || check?.is_current}
@@ -1521,25 +1549,27 @@ function StorageLocationCard({ storage, onScan, children }: {
             if (r.switched) window.location.reload();
           })}
         >
-          切换到此位置
+          {t("切换到此位置")}
         </button>
       </div>
       {check && (
         <div>
           <p className={check.exists && check.is_dir ? "ok" : "error"}>
             {check.is_current
-              ? "这就是当前工作区。"
+              ? t("这就是当前工作区。")
               : !check.exists
-                ? "这个目录还不存在，先在文件管理器里建好（这里不自动创建，免得打错字建出空工作区）。"
+                ? t("这个目录还不存在，先在文件管理器里建好（这里不自动创建，免得打错字建出空工作区）。")
                 : !check.is_dir
-                  ? "这不是目录。"
-                  : "目录可用。"}
+                  ? t("这不是目录。")
+                  : t("目录可用。")}
           </p>
           {check.disk && (
             <p className="muted">
-              那块盘还剩 {formatBytes(check.disk.free_bytes)}，当前工作区占{" "}
-              {formatBytes(check.current_workspace_bytes)}，
-              {check.enough_for_current ? "装得下。" : "装不下，换个盘或先清理。"}
+              {t("那块盘还剩 {free}，当前工作区占 {used}，", {
+                free: formatBytes(check.disk.free_bytes),
+                used: formatBytes(check.current_workspace_bytes),
+              })}
+              {check.enough_for_current ? t("装得下。") : t("装不下，换个盘或先清理。")}
             </p>
           )}
           <p className="muted">{check.detail}</p>
@@ -1567,6 +1597,7 @@ function LibraryPage({ refreshKey }: any) {
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [localRefresh, setLocalRefresh] = useState(0);
+  const t = useT();
 
   useEffect(() => {
     Promise.all([api.games(), api.storage(), api.junk(), api.files("extracted")])
@@ -1596,20 +1627,20 @@ function LibraryPage({ refreshKey }: any) {
           storage={storage}
           onScan={() => run(async () => { await api.scan(); reload(); })}
         >
-          <h3>按游戏</h3>
+          <h3>{t("按游戏")}</h3>
           {games.length ? (
             <table>
-              <thead><tr><th>游戏与操作</th><th>大小</th><th>存档</th></tr></thead>
+              <thead><tr><th>{t("游戏与操作")}</th><th>{t("大小")}</th><th>{t("存档")}</th></tr></thead>
               <tbody>
                 {games.map((g) => (
                   <tr key={g.path}>
                     <td>
-                      {g.name}{!g.exists && <span className="error">（目录已不在）</span>}{" "}
+                      {g.name}{!g.exists && <span className="error">{t("（目录已不在）")}</span>}{" "}
                       <button disabled={!g.exists} onClick={() => run(async () => setPrelaunch(await api.prelaunch(g.path)))}>
-                        启动前体检
+                        {t("启动前体检")}
                       </button>{" "}
                       <button disabled={!g.exists} onClick={() => run(async () => setUninstall(await api.uninstallPlan(g.path)))}>
-                        卸载…
+                        {t("卸载…")}
                       </button>
                     </td>
                     <td>{formatBytes(g.size_bytes)}</td>
@@ -1619,7 +1650,7 @@ function LibraryPage({ refreshKey }: any) {
               </tbody>
             </table>
           ) : (
-            <p className="muted">还没登记游戏。解压时填「部署为游戏名」，或把游戏放进 games 区后扫描。</p>
+            <p className="muted">{t("还没登记游戏。解压时填「部署为游戏名」，或把游戏放进 games 区后扫描。")}</p>
           )}
         </StorageLocationCard>
       )}
@@ -1628,7 +1659,7 @@ function LibraryPage({ refreshKey }: any) {
         onConfirm={async planId => {
           const receipt = await api.uninstallConfirm(planId);
           const done = await api.uninstallExecute(planId, receipt.confirmation_token);
-          setNotice(`已把 ${done.game} 移入隔离区：${done.quarantined_to}`);
+          setNotice(t("已把 {game} 移入隔离区：{path}", { game: done.game, path: done.quarantined_to }));
           setUninstall(null);
           reload();
         }} />}
@@ -1636,35 +1667,35 @@ function LibraryPage({ refreshKey }: any) {
       <QuarantineCard refreshKey={refreshKey + localRefresh} onChanged={reload} />
 
       <section className="card">
-        <h2>部署解压产物</h2>
+        <h2>{t("部署解压产物")}</h2>
         <div className="row">
           <select value={deploySrc} onChange={(e) => setDeploySrc(e.target.value)}>
-            <option value="">选 extracted 区目录…</option>
+            <option value="">{t("选 extracted 区目录…")}</option>
             {extracted.map((d) => <option key={d} value={d}>{d}</option>)}
           </select>
-          <input placeholder="游戏名" value={deployName} onChange={(e) => setDeployName(e.target.value)} />
+          <input placeholder={t("游戏名")} value={deployName} onChange={(e) => setDeployName(e.target.value)} />
           <button
             disabled={!deploySrc || !deployName.trim()}
             onClick={() => run(async () => {
               const r = await api.deploy(deploySrc, deployName.trim());
-              setNotice(`已部署到 ${r.path}`);
+              setNotice(t("已部署到 {path}", { path: r.path }));
               reload();
             })}
           >
-            部署
+            {t("部署")}
           </button>
         </div>
         {junk.length > 0 && (
           <details>
-            <summary>垃圾候选 {junk.length} 个（只列不删）</summary>
+            <summary>{t("垃圾候选 {count} 个（只列不删）", { count: junk.length })}</summary>
             <ul className="mono">{junk.map((j) => <li key={j.path}>{j.path}（{formatBytes(j.size)}）</li>)}</ul>
           </details>
         )}
       </section>
 
       <section className="card">
-        <h2>清理中间文件</h2>
-        <p className="muted">清理面只有 downloads/extracted 区；游戏和存档碰不到。执行是进隔离区。</p>
+        <h2>{t("清理中间文件")}</h2>
+        <p className="muted">{t("清理面只有 downloads/extracted 区；游戏和存档碰不到。执行是进隔离区。")}</p>
         <button
           onClick={() => run(async () => {
             const plan = await api.cleanupPlan();
@@ -1673,12 +1704,12 @@ function LibraryPage({ refreshKey }: any) {
             setPicked(new Set(plan.items.flatMap(item => item.path && isUserArea(item.path) ? [item.path] : [])));
           })}
         >
-          生成清理计划
+          {t("生成清理计划")}
         </button>
         {cleanup && (
           <div className="plan">
             {cleanup.items.length === 0 ? (
-              <p>没有可清理的中间文件。</p>
+              <p>{t("没有可清理的中间文件。")}</p>
             ) : (
               <>
                 <ul className="pick">
@@ -1693,23 +1724,26 @@ function LibraryPage({ refreshKey }: any) {
                         <span className="mono">{path}</span>（{formatBytes(size)}）
                       </label>
                     </li>
-                  ) : <li key={index}>无法识别路径，已排除。</li>)}
+                  ) : <li key={index}>{t("无法识别路径，已排除。")}</li>)}
                 </ul>
-                <p>已选 {picked.size} 项，共 {formatBytes(cleanup.items.reduce((sum, i) =>
-                  sum + (i.path && picked.has(i.path) ? i.size : 0), 0))}。</p>
+                <p>{t("已选 {count} 项，共 {size}。", {
+                  count: picked.size,
+                  size: formatBytes(cleanup.items.reduce((sum, i) =>
+                    sum + (i.path && picked.has(i.path) ? i.size : 0), 0)),
+                })}</p>
                 <button disabled={!picked.size} onClick={() => run(async () => {
                   const plan = await api.cleanupPlan([...picked]);
                   if (plan.items.length !== picked.size || plan.items.some(i => !i.path || !picked.has(i.path))) {
-                    setError("文件范围已变化，请重新生成清理计划。");
+                    setError(t("文件范围已变化，请重新生成清理计划。"));
                     return;
                   }
                   setFinalPlan(plan);
-                })}>核对清理范围</button>
+                })}>{t("核对清理范围")}</button>
                 {finalPlan && <SafetyConfirmModal kind="cleanup" scope={finalPlan} onClose={() => setFinalPlan(null)}
                   onConfirm={async planId => {
                     const receipt = await api.cleanupConfirm(planId);
                     const done = await api.cleanupExecute(planId, receipt.confirmation_token);
-                    setNotice(`已将 ${done.quarantined.length} 个文件移入隔离区。`);
+                    setNotice(t("已将 {count} 个文件移入隔离区。", { count: done.quarantined.length }));
                     setFinalPlan(null);
                     setCleanup(null);
                     reload();
@@ -1729,35 +1763,36 @@ function SettingsPage({ status, events, runtime, stream }: {
   status: SidecarStatus | null; events: Pick<SidecarEvent, "kind" | "ts">[];
   runtime: string; stream: StreamState | "off";
 }) {
+  const t = useT();
   return (
     <>
       <details className="card">
-        <summary>开发者诊断（一般不用看）</summary>
+        <summary>{t("开发者诊断（一般不用看）")}</summary>
         {status ? (
           <>
             <p>
-              版本 <code>{status.version}</code> · 平台 <code>{status.platform}</code> · 运行方式{" "}
-              <code>{runtime || "?"}</code> · 事件流 <code>{stream}</code>
+              {t("版本")} <code>{status.version}</code> {t("· 平台")} <code>{status.platform}</code> {t("· 运行方式")}{" "}
+              <code>{runtime || "?"}</code> {t("· 事件流")} <code>{stream}</code>
             </p>
-            <p className="mono">工作区：{status.workspace}{getBase() && ` · 地址：${getBase()}`}</p>
+            <p className="mono">{t("工作区：")}{status.workspace}{getBase() && t(" · 地址：{base}", { base: getBase() })}</p>
             <ul>
               <li>
-                解压后端：
+                {t("解压后端：")}
                 {Object.entries(status.capabilities.extract_backends)
                   .map(([k, v]) => `${k}${v ? "✓" : "✗"}`)
                   .join(" · ")}
               </li>
-              <li>网盘引擎：{status.capabilities.pan_engine.configured ? "已配置" : "未配置"} — {status.capabilities.pan_engine.detail}</li>
+              <li>{t("网盘引擎：")}{status.capabilities.pan_engine.configured ? t("已配置") : t("未配置")} — {status.capabilities.pan_engine.detail}</li>
               <li>LunaTranslator：{status.capabilities.luna_translator.detail}</li>
-              <li>在线搜汉化：{status.capabilities.localization_search.detail}</li>
+              <li>{t("在线搜汉化：")}{status.capabilities.localization_search.detail}</li>
             </ul>
           </>
         ) : (
-          <p className="muted">后台未连接。</p>
+          <p className="muted">{t("后台未连接。")}</p>
         )}
       </details>
       <section className="card">
-        <h2>最近事件</h2>
+        <h2>{t("最近事件")}</h2>
         {events.length ? (
           <ul className="mono events">
             {events.slice(0, 30).map((e, i) => (
@@ -1765,7 +1800,7 @@ function SettingsPage({ status, events, runtime, stream }: {
             ))}
           </ul>
         ) : (
-          <p className="muted">还没有事件。跑一个下载或解压任务，这里会实时滚。</p>
+          <p className="muted">{t("还没有事件。跑一个下载或解压任务，这里会实时滚。")}</p>
         )}
       </section>
     </>

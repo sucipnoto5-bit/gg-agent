@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef, useState, type CSSProperties, type Dispatch, type SetStateAction } from "react";
 import { ArrowDown, ArrowUp, CircleAlert, FolderOpen, ImagePlus, LoaderCircle, Trash2 } from "lucide-react";
+import { Flag } from "../i18n/Flag";
+import { LOCALES, useI18n, useT } from "../i18n";
 import {
   listWallpapers, saveWallpaperPoster, uploadWallpaperFile,
   wallpaperMediaUrl, type WallpaperItem,
@@ -179,7 +181,8 @@ export function useWallpapers() {
             const cached = localStorage.getItem(legacyKey);
             if (cached?.startsWith("data:image/")) {
               const blob = await (await fetch(cached)).blob();
-              await uploadWallpaperFile(blob, "我的壁纸.png", "image");
+              // 旧版迁移的默认文件名，作为数据存进仓库，不随界面语言变
+              await uploadWallpaperFile(blob, "我的壁纸.png", "image"); // i18n:ignore 数据文件名
             }
             localStorage.removeItem(legacyKey);
           } catch { /* 旧 localStorage 图迁移失败就丢弃标记，不影响磁盘壁纸 */ }
@@ -260,6 +263,7 @@ export function wallStyle(p: Preferences, wall: CustomWallpaper | null): CSSProp
 // 导入出错时直接弹居中报错框（弹性缩放出现）：写明哪个文件/文件夹失败、具体原因与错误码，
 // 不再在壁纸区底部堆一行文字。Esc、点遮罩或「知道了」关闭，焦点退回触发处。
 export function WallpaperImportErrorDialog({ detail, onClose }: { detail: string; onClose: () => void }) {
+  const t = useT();
   const ref = useRef<HTMLDialogElement>(null);
   const id = useId();
   useEffect(() => {
@@ -278,11 +282,11 @@ export function WallpaperImportErrorDialog({ detail, onClose }: { detail: string
     onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
     <div className="wall-import-error-head">
       <span className="wall-import-error-icon" aria-hidden="true"><CircleAlert size={22} /></span>
-      <h2 id={`${id}-title`}>导入壁纸失败</h2>
+      <h2 id={`${id}-title`}>{t("导入壁纸失败")}</h2>
     </div>
     <p id={`${id}-detail`} className="wall-import-error-detail">{detail}</p>
     <div className="wall-import-error-actions">
-      <button className="primary" autoFocus onClick={onClose}>知道了</button>
+      <button className="primary" autoFocus onClick={onClose}>{t("知道了")}</button>
     </div>
   </dialog>;
 }
@@ -290,11 +294,12 @@ export function WallpaperImportErrorDialog({ detail, onClose }: { detail: string
 // 导入占位格：选中文件/文件夹的瞬间就占住画廊里的位置（不渲染成按钮，未完成前不可点击），
 // 中间转圈 + 阶段文字 + 进度条；上传完成/失败后移除占位，换成真正的缩略图或弹报错框。
 export function WallpaperUploadTile({ upload }: { upload: WallpaperUpload }) {
+  const t = useT();
   const percent = upload.percent;
-  const statusText = percent === null ? upload.stage : `${upload.stage} ${percent}%`;
+  const statusText = percent === null ? upload.stage : t("{stage} {percent}%", { stage: upload.stage, percent });
   return <div className="wall-thumb wall-thumb-uploading" role="group"
-    aria-label={`正在导入「${upload.name}」：${statusText}`} aria-busy="true"
-    title={`正在导入「${upload.name}」：${statusText}`}>
+    aria-label={t("正在导入「{name}」：{status}", { name: upload.name, status: statusText })} aria-busy="true"
+    title={t("正在导入「{name}」：{status}", { name: upload.name, status: statusText })}>
     <div className="wall-thumb-upload-media">
       {upload.poster && <img src={upload.poster} alt="" />}
       <span className="wall-thumb-upload-spin" aria-hidden="true">
@@ -304,7 +309,7 @@ export function WallpaperUploadTile({ upload }: { upload: WallpaperUpload }) {
     <span className="wall-thumb-upload-name">{upload.name}</span>
     <div className="wall-thumb-upload-status">
       <i className={`wall-progress-track mini${percent === null ? " is-indeterminate" : ""}`}
-        role="progressbar" aria-label={`${upload.name} 导入进度`}
+        role="progressbar" aria-label={t("{name} 导入进度", { name: upload.name })}
         aria-valuemin={0} aria-valuemax={100}
         aria-valuenow={percent ?? undefined} aria-valuetext={statusText}>
         <i className="wall-progress-fill" style={percent === null ? undefined : { width: `${percent}%` }} />
@@ -322,6 +327,8 @@ export function Appearance({ prefs, change, walls, setWalls, uploads, setUploads
   onRemoveWallpaper: (target: CustomWallpaper) => void;
   onOpenJobForWall: (wid: string) => void;
 }) {
+  const t = useT();
+  const { locale, setLocale } = useI18n();
   const [importError, setImportError] = useState<{ detail: string; seq: number } | null>(null);
   const errorSeq = useRef(0);
   const uploadSeq = useRef(0);
@@ -333,15 +340,15 @@ export function Appearance({ prefs, change, walls, setWalls, uploads, setUploads
 
   function showImportError(error: unknown, label: string) {
     errorSeq.current += 1;
-    setImportError({ detail: wallpaperImportErrorDetail(error, label), seq: errorSeq.current });
+    setImportError({ detail: wallpaperImportErrorDetail(error, label, t), seq: errorSeq.current });
   }
 
   function beginUpload(name: string, kind: CustomKind | null): string {
     uploadSeq.current += 1;
     const key = `upload-${Date.now()}-${uploadSeq.current}`;
-    const stage = kind === "video" ? "正在读取视频信息…"
-      : kind === "animated" ? "正在读取动图信息…"
-        : kind === "image" ? "正在处理图片…" : "正在准备导入…";
+    const stage = kind === "video" ? t("正在读取视频信息…")
+      : kind === "animated" ? t("正在读取动图信息…")
+        : kind === "image" ? t("正在处理图片…") : t("正在准备导入…");
     setUploads(prev => [...prev, { key, name, kind, stage, percent: null, poster: "" }]);
     return key;
   }
@@ -354,8 +361,8 @@ export function Appearance({ prefs, change, walls, setWalls, uploads, setUploads
 
   async function applyFile(file: File, label: string, uploadKey: string): Promise<void> {
     const kind = classifyWallpaperFile(file.name, file.type);
-    if (!kind) throw new Error("不支持这个文件类型。支持 PNG、JPEG、WebP、AVIF、GIF 动图和 MP4/WebM 视频。");
-    patchUpload(uploadKey, { kind, stage: kind === "video" ? "正在读取视频信息…" : kind === "animated" ? "正在读取动图信息…" : "正在处理图片…" });
+    if (!kind) throw new Error(t("不支持这个文件类型。支持 PNG、JPEG、WebP、AVIF、GIF 动图和 MP4/WebM 视频。"));
+    patchUpload(uploadKey, { kind, stage: kind === "video" ? t("正在读取视频信息…") : kind === "animated" ? t("正在读取动图信息…") : t("正在处理图片…") });
     const size = await mediaSize(file, kind);
     // 静态图缩到 1920px WebP 省空间；动图/视频直接把磁盘原文件流式复制进工作区壁纸目录，不写 IndexedDB。
     let blob: Blob = file;
@@ -364,13 +371,13 @@ export function Appearance({ prefs, change, walls, setWalls, uploads, setUploads
       try { blob = await shrinkImage(file); } catch { blob = file; }
       // 先用本地压缩结果当占位缩略图，上传完成后换成磁盘 URL
       previewUrl = URL.createObjectURL(blob);
-      patchUpload(uploadKey, { poster: previewUrl, stage: "正在准备上传…" });
+      patchUpload(uploadKey, { poster: previewUrl, stage: t("正在准备上传…") });
     } else {
-      patchUpload(uploadKey, { stage: "正在生成预览帧…" });
+      patchUpload(uploadKey, { stage: t("正在生成预览帧…") });
     }
     const poster = kind === "image" ? "" : await withTimeout(capturePoster(file, kind), 8000, "");
     if (poster) patchUpload(uploadKey, { poster });
-    patchUpload(uploadKey, { stage: "正在上传", percent: 0 });
+    patchUpload(uploadKey, { stage: t("正在上传"), percent: 0 });
     let lastPct = -1;
     let item: WallpaperItem;
     try {
@@ -378,14 +385,14 @@ export function Appearance({ prefs, change, walls, setWalls, uploads, setUploads
         const pct = wallpaperUploadPercent(loaded, total);
         if (pct === lastPct) return;
         lastPct = pct ?? -1;
-        patchUpload(uploadKey, { stage: "正在上传", percent: pct });
+        patchUpload(uploadKey, { stage: t("正在上传"), percent: pct });
       }));
     } catch (e) {
       if (previewUrl) URL.revokeObjectURL(previewUrl);
       throw e;
     }
     if (poster) {
-      patchUpload(uploadKey, { stage: "正在保存缩略图…", percent: null });
+      patchUpload(uploadKey, { stage: t("正在保存缩略图…"), percent: null });
       await saveWallpaperPoster(item.id, poster).catch(() => {});
     }
     const nextWall = toCustomWallpaper({ ...item, poster: poster || item.poster });
@@ -412,25 +419,25 @@ export function Appearance({ prefs, change, walls, setWalls, uploads, setUploads
   // 只导入用户本地已有的壁纸，不打包、不分发他人素材；素材版权归作者。
   async function chooseWeDir(files: File[]) {
     const folder = files.find(f => f.webkitRelativePath)?.webkitRelativePath.split("/")[0] ?? "";
-    let label = folder || "Wallpaper Engine 壁纸文件夹";
+    let label = folder || t("Wallpaper Engine 壁纸文件夹");
     const key = beginUpload(label, null);
     try {
       const projectFile = files.find(f => f.name.toLowerCase() === "project.json");
-      if (!projectFile) throw new Error("这个文件夹里没有 project.json，不像 Wallpaper Engine 壁纸目录。Windows 上通常在 Steam\\steamapps\\workshop\\content\\431960\\<壁纸编号> 里。");
-      const project = parseWeProject(await projectFile.text());
-      if (!project) throw new Error("project.json 读不懂，换一个壁纸文件夹试试。");
+      if (!projectFile) throw new Error(t("这个文件夹里没有 project.json，不像 Wallpaper Engine 壁纸目录。Windows 上通常在 Steam\\steamapps\\workshop\\content\\431960\\<壁纸编号> 里。"));
+      const project = parseWeProject(await projectFile.text(), t);
+      if (!project) throw new Error(t("project.json 读不懂，换一个壁纸文件夹试试。"));
       label = project.title;
-      patchUpload(key, { name: project.title, stage: "正在查找壁纸主文件…" });
+      patchUpload(key, { name: project.title, stage: t("正在查找壁纸主文件…") });
       if (project.supported) {
         const main = findWeFile(files, project.file);
-        if (!main) throw new Error(`壁纸主文件「${project.file}」不在这个文件夹里，可能没下载完整。`);
+        if (!main) throw new Error(t("壁纸主文件「{file}」不在这个文件夹里，可能没下载完整。", { file: project.file }));
         await applyFile(main, project.title, key);
         setImportError(null);
         return;
       }
       const preview = findWeFile(files, project.preview);
       if (preview && classifyWallpaperFile(preview.name, preview.type)) {
-        patchUpload(key, { stage: "正在改用预览图导入…" });
+        patchUpload(key, { stage: t("正在改用预览图导入…") });
         await applyFile(preview, project.title, key);
         setImportError(null);
         return;
@@ -444,32 +451,42 @@ export function Appearance({ prefs, change, walls, setWalls, uploads, setUploads
   }
   return <>
   <section className="card appearance">
-    <h2>外观与偏好</h2>
-    <fieldset><legend>界面主题</legend><div className="choices">
-      {([['ocean','深海夜蓝','#14243c'],['mist','雾紫炭灰','#37304a'],['light','晴空白','#eef5ff'],['sakura','薄樱粉','#f8daef']] as const).map(([id, name, swatch]) =>
+    <h2>{t("外观与偏好")}</h2>
+    <fieldset><legend>{t("语言")}</legend>
+      <div className="lang-choices">
+        {LOCALES.map(item => (
+          <button key={item.id} className="lang-choice" aria-pressed={locale === item.id}
+            onClick={() => setLocale(item.id)}>
+            <Flag code={item.flag} />{item.name}
+          </button>
+        ))}
+      </div>
+    </fieldset>
+    <fieldset><legend>{t("界面主题")}</legend><div className="choices">
+      {([['ocean', t('深海夜蓝'), '#14243c'], ['mist', t('雾紫炭灰'), '#37304a'], ['light', t('晴空白'), '#eef5ff'], ['sakura', t('薄樱粉'), '#f8daef']] as const).map(([id, name, swatch]) =>
         <button key={id} aria-pressed={prefs.theme === id} onClick={() => change({ theme: id })}>
           <i style={{ background: swatch }} />{name}
         </button>)}
     </div></fieldset>
-    <fieldset><legend>强调色</legend><div className="choices">
-      {([['sky','天青'],['lilac','雾紫'],['sakura','樱粉']] as const).map(([id,name]) =>
+    <fieldset><legend>{t("强调色")}</legend><div className="choices">
+      {([['sky', t('天青')], ['lilac', t('雾紫')], ['sakura', t('樱粉')]] as const).map(([id, name]) =>
         <button key={id} aria-pressed={prefs.accent === id} onClick={() => change({ accent: id })}>
           <i style={{ background: `rgb(var(--accent-${id}))` }} />{name}
         </button>)}
     </div></fieldset>
-    <fieldset><legend>背景</legend>
+    <fieldset><legend>{t("背景")}</legend>
       <div className="wall-gallery">
         {builtinWallpapers.map(item =>
           <button key={item.id} className="wall-thumb" aria-pressed={prefs.wallpaper === item.id}
             onClick={() => change({ wallpaper: item.id })}>
-            <img src={item.src} alt="" loading="lazy" /><span>{item.name}</span>
+            <img src={item.src} alt="" loading="lazy" /><span>{t(item.name)}</span>
           </button>)}
         {walls.map((item, idx) => {
           const job = item.id ? removals[item.id] : undefined;
           const active = isJobActive(job);
           return <button key={item.id ?? `wall-${idx}`}
             className={`wall-thumb${active ? " is-uninstalling" : ""}${job?.status === "error" ? " has-error" : ""}`}
-            title={active ? `${item.name}（正在卸载 ${progressPercent(job!)}%）` : item.name}
+            title={active ? t("{name}（正在卸载 {percent}%）", { name: item.name, percent: progressPercent(job!) }) : item.name}
             aria-busy={active}
             aria-pressed={prefs.wallpaper === "local" && selectedCustom === item}
             onClick={() => {
@@ -478,11 +495,11 @@ export function Appearance({ prefs, change, walls, setWalls, uploads, setUploads
             }}>
             {item.kind === "image" || item.poster
               ? <img src={item.kind === "image" ? item.url : item.poster} alt="" />
-              : <span className="wall-thumb-placeholder">视频</span>}
-            <span>{item.name}{item.kind === "video" ? "（视频）" : item.kind === "animated" ? "（动图）" : ""}</span>
+              : <span className="wall-thumb-placeholder">{t("视频")}</span>}
+            <span>{item.name}{item.kind === "video" ? t("（视频）") : item.kind === "animated" ? t("（动图）") : ""}</span>
             {job && (active || job.status === "error") && <span className="wall-thumb-uninstall">
               <LoaderCircle className="wall-spin" size={20} aria-hidden="true" />
-              <b>{active ? `正在卸载 ${progressPercent(job)}%` : "卸载失败"}</b>
+              <b>{active ? t("正在卸载 {percent}%", { percent: progressPercent(job) }) : t("卸载失败")}</b>
               <i className={`wall-progress-track mini${job.status === "error" ? " is-error" : ""}`}>
                 <i className="wall-progress-fill" style={{ width: `${progressPercent(job)}%` }} />
               </i>
@@ -493,8 +510,8 @@ export function Appearance({ prefs, change, walls, setWalls, uploads, setUploads
       </div>
       <div className="choices">
         <label className="file-picker"
-          title="支持 PNG、JPEG、WebP、AVIF、GIF 动图和 MP4/WebM/MOV 视频；导入后复制到工作区磁盘目录保存，几 GB 的大视频也可以">
-          <ImagePlus size={17} />添加背景图片 / 动图 / 视频
+          title={t("支持 PNG、JPEG、WebP、AVIF、GIF 动图和 MP4/WebM/MOV 视频；导入后复制到工作区磁盘目录保存，几 GB 的大视频也可以")}>
+          <ImagePlus size={17} />{t("添加背景图片 / 动图 / 视频")}
           <input type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif,video/mp4,video/webm,video/quicktime"
             onChange={event => {
               const file = event.currentTarget.files?.[0];
@@ -502,8 +519,8 @@ export function Appearance({ prefs, change, walls, setWalls, uploads, setUploads
               event.currentTarget.value = "";
             }} /></label>
         <label className="file-picker"
-          title="选择包含 project.json 的 Wallpaper Engine 本地壁纸文件夹；只导入图片/视频类，场景和网页类改用预览图">
-          <FolderOpen size={17} />导入 Wallpaper Engine 壁纸
+          title={t("选择包含 project.json 的 Wallpaper Engine 本地壁纸文件夹；只导入图片/视频类，场景和网页类改用预览图")}>
+          <FolderOpen size={17} />{t("导入 Wallpaper Engine 壁纸")}
           <input ref={dirRef} type="file" multiple onChange={event => {
             const files = [...(event.currentTarget.files ?? [])];
             if (files.length) void chooseWeDir(files);
@@ -512,36 +529,36 @@ export function Appearance({ prefs, change, walls, setWalls, uploads, setUploads
         {selectedCustom && <button className="wall-remove-btn" disabled={removingSelected}
           onClick={() => onRemoveWallpaper(selectedCustom)}>
           {removingSelected ? <LoaderCircle className="wall-spin" size={15} /> : <Trash2 size={15} />}
-          {removingSelected ? `正在卸载（${progressPercent(selectedJob!)}%）` : "删除这个壁纸"}
+          {removingSelected ? t("正在卸载（{percent}%）", { percent: progressPercent(selectedJob!) }) : t("删除这个壁纸")}
         </button>}
       </div>
     </fieldset>
     <div className="sliders">
-      <label>亮度 · {100 - prefs.dim}%<input type="range" min="10" max="100" value={100 - prefs.dim} onChange={e => change({ dim: 100 - Number(e.target.value) })} /></label>
-      <label>背景模糊 · {prefs.blur}px<input type="range" min="0" max="30" disabled={prefs.power} value={prefs.blur} onChange={e => change({ blur: Number(e.target.value) })} /></label>
-      <label>背景浓淡 · {prefs.bgOpacity}%<input type="range" min="5" max="100" value={prefs.bgOpacity} onChange={e => change({ bgOpacity: Number(e.target.value) })} /></label>
-      <label>色彩饱和 · {prefs.bgSaturation}%<input type="range" min="0" max="160" value={prefs.bgSaturation} onChange={e => change({ bgSaturation: Number(e.target.value) })} /></label>
-      <label>填充方式 <select value={prefs.bgFit} onChange={e => change({ bgFit: e.target.value as Preferences["bgFit"] })}>
-        <option value="cover">铺满裁切</option><option value="contain">完整显示</option>
+      <label>{t("亮度 · {percent}%", { percent: 100 - prefs.dim })}<input type="range" min="10" max="100" value={100 - prefs.dim} onChange={e => change({ dim: 100 - Number(e.target.value) })} /></label>
+      <label>{t("背景模糊 · {value}px", { value: prefs.blur })}<input type="range" min="0" max="30" disabled={prefs.power} value={prefs.blur} onChange={e => change({ blur: Number(e.target.value) })} /></label>
+      <label>{t("背景浓淡 · {value}%", { value: prefs.bgOpacity })}<input type="range" min="5" max="100" value={prefs.bgOpacity} onChange={e => change({ bgOpacity: Number(e.target.value) })} /></label>
+      <label>{t("色彩饱和 · {value}%", { value: prefs.bgSaturation })}<input type="range" min="0" max="160" value={prefs.bgSaturation} onChange={e => change({ bgSaturation: Number(e.target.value) })} /></label>
+      <label>{t("填充方式")} <select value={prefs.bgFit} onChange={e => change({ bgFit: e.target.value as Preferences["bgFit"] })}>
+        <option value="cover">{t("铺满裁切")}</option><option value="contain">{t("完整显示")}</option>
       </select></label>
-      <label>对齐位置 <select value={prefs.bgPosition} onChange={e => change({ bgPosition: e.target.value as Preferences["bgPosition"] })}>
-        <option value="center">居中</option><option value="top">靠上</option><option value="bottom">靠下</option>
+      <label>{t("对齐位置")} <select value={prefs.bgPosition} onChange={e => change({ bgPosition: e.target.value as Preferences["bgPosition"] })}>
+        <option value="center">{t("居中")}</option><option value="top">{t("靠上")}</option><option value="bottom">{t("靠下")}</option>
       </select></label>
     </div>
     <div className="choices switches">
-      {([['motion','启用动态效果'],['power','省电模式'],['compact','紧凑侧栏'],['privacy','隐私模式'],['wallZen','静置赏壁纸']] as const).map(([key,label]) =>
+      {([['motion', t('启用动态效果')], ['power', t('省电模式')], ['compact', t('紧凑侧栏')], ['privacy', t('隐私模式')], ['wallZen', t('静置赏壁纸')]] as const).map(([key, label]) =>
         <label key={key}><input type="checkbox" checked={prefs[key]} onChange={e => change({ [key]: e.target.checked })} />{label}</label>)}
     </div>
     {prefs.wallZen && <WallZenDelayInput valueMs={prefs.wallZenDelay} disabled={prefs.privacy}
       onChange={ms => change({ wallZenDelay: ms })} />}
-    {prefs.wallZen && <p className="muted">直接输入秒数，最小 0.1 秒（如 0.1、0.3、1.5），范围 0.1–60 秒。鼠标停在卡片、按钮之外的透明留白处不动达到设定时间后，侧栏、顶栏与卡片会平滑虚化消失，壁纸同步去模糊变清晰；动一下鼠标（或点击、按键）立即还原。</p>}
-    <label>启动页 <select value={prefs.home} onChange={e => {
+    {prefs.wallZen && <p className="muted">{t("直接输入秒数，最小 0.1 秒（如 0.1、0.3、1.5），范围 0.1–60 秒。鼠标停在卡片、按钮之外的透明留白处不动达到设定时间后，侧栏、顶栏与卡片会平滑虚化消失，壁纸同步去模糊变清晰；动一下鼠标（或点击、按键）立即还原。")}</p>}
+    <label>{t("启动页")} <select value={prefs.home} onChange={e => {
       const home = e.target.value as Page;
       change({ home, hidden: prefs.hidden.filter(item => item !== home) });
-    }}>{pages.map(page => <option key={page}>{page}</option>)}</select></label>
+    }}>{pages.map(page => <option key={page}>{t(page)}</option>)}</select></label>
     <details className="nav-custom">
-      <summary>自定义侧栏</summary>
-      <p className="muted">Agent、游戏库、设置和启动页始终显示。隐藏的页面仍可通过搜索打开。</p>
+      <summary>{t("自定义侧栏")}</summary>
+      <p className="muted">{t("Agent、游戏库、设置和启动页始终显示。隐藏的页面仍可通过搜索打开。")}</p>
       {prefs.order.map((page, i) => {
         function move(delta: number) {
           const order = [...prefs.order];
@@ -551,14 +568,14 @@ export function Appearance({ prefs, change, walls, setWalls, uploads, setUploads
         }
         return <div key={page}>
           <label><input type="checkbox" checked={!prefs.hidden.includes(page)} disabled={fixedPages.includes(page) || prefs.home === page}
-            onChange={e => change({ hidden: e.target.checked ? prefs.hidden.filter(item => item !== page) : [...prefs.hidden, page] })} />{page}</label>
-          <button className="icon" title={`上移${page}`} disabled={i === 0} onClick={() => move(-1)}><ArrowUp size={16} /></button>
-          <button className="icon" title={`下移${page}`} disabled={i === prefs.order.length - 1} onClick={() => move(1)}><ArrowDown size={16} /></button>
+            onChange={e => change({ hidden: e.target.checked ? prefs.hidden.filter(item => item !== page) : [...prefs.hidden, page] })} />{t(page)}</label>
+          <button className="icon" title={t("上移{page}", { page: t(page) })} disabled={i === 0} onClick={() => move(-1)}><ArrowUp size={16} /></button>
+          <button className="icon" title={t("下移{page}", { page: t(page) })} disabled={i === prefs.order.length - 1} onClick={() => move(1)}><ArrowDown size={16} /></button>
         </div>;
       })}
-      <button onClick={() => change({ order: [...pages], hidden: [] })}>恢复默认侧栏</button>
+      <button onClick={() => change({ order: [...pages], hidden: [] })}>{t("恢复默认侧栏")}</button>
     </details>
-    <p className="muted">设置仅保存在本机。系统减弱动态效果或省电模式优先。</p>
+    <p className="muted">{t("设置仅保存在本机。系统减弱动态效果或省电模式优先。")}</p>
   </section>
   {importError && <WallpaperImportErrorDialog key={importError.seq} detail={importError.detail}
     onClose={() => setImportError(null)} />}
@@ -568,12 +585,13 @@ export function Appearance({ prefs, change, walls, setWalls, uploads, setUploads
 export function WallZenDelayInput({ valueMs, disabled, onChange }: {
   valueMs: number; disabled?: boolean; onChange: (ms: number) => void;
 }) {
+  const t = useT();
   const [draft, setDraft] = useState<string | null>(null);
   const shown = draft ?? String(Number((valueMs / 1000).toFixed(2)));
-  return <label className="wall-zen-field">静置多久进入赏壁纸
+  return <label className="wall-zen-field">{t("静置多久进入赏壁纸")}
     <span className="wall-zen-input">
       <input type="number" min="0.1" max="60" step="0.1" inputMode="decimal" disabled={disabled}
-        aria-label="静置秒数" value={shown}
+        aria-label={t("静置秒数")} value={shown}
         onChange={e => {
           const raw = e.target.value;
           setDraft(raw);
@@ -585,7 +603,7 @@ export function WallZenDelayInput({ valueMs, disabled, onChange }: {
           onChange(ms);
           setDraft(null);
         }} />
-      秒
+      {t("秒")}
     </span>
   </label>;
 }
