@@ -138,6 +138,8 @@ class ToolRegistry:
         "deploy": ("extracted", "game_name"),
         "localize_apply": ("project", "template", "target", "translations"),
         "unity_localize_apply": ("project", "locale", "table", "translations"),
+        # fs_write 计划只绑路径+内容哈希，内容本身不进计划卡
+        "fs_write": ("path", "content_sha256"),
     }
 
     @staticmethod
@@ -166,6 +168,10 @@ class ToolRegistry:
             return (
                 f"把 {len(params['translations'])} 条译文写回 {params['project']} 的 "
                 f"Unity 字符串表 {params['table']}（{params['locale']}）"
+            )
+        if action == "fs_write":
+            return (
+                f"写工作区文件 {params['path']}（内容哈希 {str(params['content_sha256'])[:12]}…）"
             )
         return action
 

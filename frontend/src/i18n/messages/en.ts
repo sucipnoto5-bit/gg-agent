@@ -1094,4 +1094,7 @@ export const en: Messages = {
   "待确认的操作": "Action awaiting confirmation",
   "确认后才会执行；确认凭证只能用一次，计划内容改动会失效。": "It runs only after you confirm; the confirmation credential works once and any change to the plan invalidates it.",
   "确认执行": "Confirm and run",
+  "未安装": "Not installed",
+  "默认开": "On by default",
+  "默认关": "Off by default",
 };

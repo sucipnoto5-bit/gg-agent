@@ -2,11 +2,13 @@
 
 不引重依赖：fetch 用 urllib + html.parser 转纯文本，限响应大小；
 文件系统所有路径 resolve 后必须落在工作区根内，穿越一律拒绝。
-写文件是破坏性能力，描述里明标，Agent 侧仍过 ACP 确认门。
+写文件是破坏性能力：fs_write 必须先 fs_plan 出计划卡、用户确认
+拿到一次性 token 才执行（#179 同一套门），无 token 一律拒绝。
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sys
@@ -135,10 +137,21 @@ FS_TOOLS = [
     _tool("fs_list", "列工作区目录", {"path": {"type": "string"}}, []),
     _tool("fs_read", "读工作区文件（限 1MB）", {"path": {"type": "string"}}, ["path"]),
     _tool(
-        "fs_write",
-        "写工作区文件（破坏性，需用户确认）",
+        "fs_plan",
+        "为 fs_write 出计划卡（只出计划不写、不含 token）；用户确认后拿 token 再 fs_write",
         {"path": {"type": "string"}, "content": {"type": "string"}},
         ["path", "content"],
+    ),
+    _tool(
+        "fs_write",
+        "写工作区文件（破坏性）：必须带 fs_plan 的计划卡与用户确认的一次性 token",
+        {
+            "path": {"type": "string"},
+            "content": {"type": "string"},
+            "plan": {"type": "object"},
+            "confirmation_token": {"type": "string"},
+        },
+        ["path", "content", "plan", "confirmation_token"],
     ),
     _tool(
         "fs_search",
@@ -162,8 +175,32 @@ def make_handler(kind: str, root: str | Path | None = None):
                 return fs.list_dir(args.get("path") or ".")
             if name == "fs_read":
                 return fs.read_file(args["path"])
+            if name == "fs_plan":
+                from gg_agent.agent.tools import ToolRegistry, Workspace
+
+                content = args.get("content", "")
+                return ToolRegistry(Workspace(fs.root)).action_plan(
+                    "fs_write",
+                    {
+                        "path": args["path"],
+                        "content_sha256": hashlib.sha256(content.encode()).hexdigest(),
+                    },
+                )
             if name == "fs_write":
-                return fs.write_file(args["path"], args.get("content", ""))
+                from gg_agent.agent.tools import ToolRegistry, Workspace
+
+                content = args.get("content", "")
+                params = {
+                    "path": args["path"],
+                    "content_sha256": hashlib.sha256(content.encode()).hexdigest(),
+                }
+                ToolRegistry(Workspace(fs.root))._verify_gate(
+                    "fs_write",
+                    params,
+                    args.get("plan"),
+                    str(args.get("confirmation_token") or ""),
+                )
+                return fs.write_file(args["path"], content)
             if name == "fs_search":
                 return fs.search(args["query"], args.get("path") or ".")
         raise ValueError(f"unknown tool {name}")

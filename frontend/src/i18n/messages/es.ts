@@ -1094,4 +1094,7 @@ export const es: Messages = {
   "待确认的操作": "Acción pendiente de confirmación",
   "确认后才会执行；确认凭证只能用一次，计划内容改动会失效。": "Solo se ejecuta tras tu confirmación; el token de confirmación es de un solo uso y cualquier cambio del plan lo invalida.",
   "确认执行": "Confirmar y ejecutar",
+  "未安装": "No instalado",
+  "默认开": "Activado por defecto",
+  "默认关": "Desactivado por defecto",
 };

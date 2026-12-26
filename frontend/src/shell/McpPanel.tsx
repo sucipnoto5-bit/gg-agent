@@ -11,6 +11,7 @@ export type McpServer = {
   enabled: boolean;
   default_enabled: boolean;
   builtin: boolean;
+  installed?: boolean;
   license: string;
   note: string;
 };
@@ -75,6 +76,7 @@ export function McpPanel() {
           <input
             type="checkbox"
             checked={server.enabled}
+            disabled={server.installed === false}
             onChange={() => void toggle(server)}
             aria-label={t("启用 {name}", { name: server.name })}
           />
@@ -82,6 +84,8 @@ export function McpPanel() {
         </label>
         <div>{server.description}</div>
         <small>{server.builtin ? t("随安装包内置") : t("第三方")} · {server.license}
+          {server.installed === false ? ` · ${t("未安装")}` : ""}
+          {` · ${server.default_enabled ? t("默认开") : t("默认关")}`}
           {server.note ? ` · ${server.note}` : ""}</small>
       </li>)}
     </ul>
