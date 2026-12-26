@@ -163,7 +163,7 @@ describe("任务中心抽屉", () => {
     const hidden = render(<Tasks jobs={[locked, { ...base, status: "running" } as Job]} onChange={vi.fn()} privacy />);
     expect(hidden).not.toContain("取消任务");
     expect(hidden).not.toMatch(/>重试<\/button>/); // 提示语里的「重试」二字不算入口
-    expect(hidden).toContain("退出后再取消或重试");
+    expect(hidden).not.toContain("隐私模式"); // 低调伪装：不出现隐私模式提示字样，只隐藏操作入口
   });
   it("游戏详情有资料编辑入口，表单默认收起，不预填进 DOM 之外的状态", () => {
     const game = {

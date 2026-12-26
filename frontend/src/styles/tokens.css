@@ -151,7 +151,6 @@
   [data-gga] { --glass-alpha: 1; }
 }
 
-[data-gga][data-privacy="on"],
 [data-gga][data-power="save"] {
   --bg-dim: 1;
   --bg-blur: 0px;

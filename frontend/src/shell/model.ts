@@ -20,6 +20,8 @@ export type Preferences = {
   motion: boolean;
   power: boolean;
   privacy: boolean;
+  wallZen: boolean;
+  wallZenDelay: number;
   compact: boolean;
   grid: boolean;
   home: Page;
@@ -34,7 +36,8 @@ export const defaults: Preferences = {
   order: [...pages], hidden: [],
   theme: "ocean", accent: "sky", wallpaper: "art", dim: 28, blur: 6,
   bgOpacity: 68, bgSaturation: 100, bgFit: "cover", bgPosition: "center",
-  motion: true, power: false, privacy: false, compact: false, grid: true, home: "Agent",
+  motion: true, power: false, privacy: false, wallZen: true, wallZenDelay: 1600,
+  compact: false, grid: true, home: "Agent",
 };
 export const preferenceKey = "gga.appearance.v1";
 
@@ -42,7 +45,7 @@ export function readPreferences(): Preferences {
   try {
     const value = JSON.parse(localStorage.getItem(preferenceKey) ?? "{}");
     const result = { ...defaults };
-    for (const key of ["motion", "power", "privacy", "compact", "grid"] as const) {
+    for (const key of ["motion", "power", "privacy", "wallZen", "compact", "grid"] as const) {
       if (typeof value[key] === "boolean") result[key] = value[key];
     }
     if (pages.includes(value.home)) result.home = value.home;
@@ -61,6 +64,9 @@ export function readPreferences(): Preferences {
     if (["center", "top", "bottom"].includes(value.bgPosition)) result.bgPosition = value.bgPosition;
     if (Number.isFinite(value.dim)) result.dim = Math.min(90, Math.max(0, value.dim));
     if (Number.isFinite(value.blur)) result.blur = Math.min(30, Math.max(0, value.blur));
+    if (Number.isFinite(value.wallZenDelay)) {
+      result.wallZenDelay = Math.min(8000, Math.max(800, Math.round(value.wallZenDelay)));
+    }
     // 旧版把「亮度压暗 × 背景浓淡」相乘，默认 dim=56 / bgOpacity=40 只有约 17.6% 可见度。
     // 对仍是这套旧默认三件套的存储做一次迁移到新默认；用独立标记只迁一次，
     // 迁移后用户手动调回 56/40 不再被覆盖。

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  Archive, ArrowDownToLine, Bot, ChevronRight, Eye, EyeOff, HardDrive,
+  Archive, ArrowDownToLine, Bot, ChevronRight, Eye, HardDrive,
   Languages, Library, PanelLeft, Plus, Search, Settings2, ShieldCheck,
 } from "lucide-react";
 import type { Game, Job, SidecarStatus } from "../types/api";
@@ -9,6 +9,7 @@ import { Collection, GameDetails, Saves, useLibrary } from "./Collection";
 import { AddGame, CommandSearch, Panel, Tasks, WorkspacePicker } from "./Panels";
 import { AgentWorkspace, useAgentSession } from "./AgentWorkspace";
 import { pages, preferenceKey, readPreferences, visiblePages, type Drawer, type Page, type Preferences } from "./model";
+import { useWallpaperZen } from "./wallZen";
 import "./shell.css";
 
 const navigation = [Bot, Library, ArrowDownToLine, Archive, Languages, ShieldCheck, HardDrive, Settings2];
@@ -22,7 +23,7 @@ interface ShellProps {
   updateJob: (job: Job) => void;
   refresh: number;
   connection: ReactNode;
-  children: (page: Page, share: string) => ReactNode;
+  children: (page: Page, share: string, privacy: boolean) => ReactNode;
 }
 
 export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob, refresh, connection, children }: ShellProps) {
@@ -39,6 +40,7 @@ export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob,
   const content = useRef<HTMLElement>(null);
   const rail = visiblePages(prefs);
   const privacy = prefs.privacy;
+  const zen = useWallpaperZen(prefs.wallZen, prefs.wallZenDelay, privacy || prefs.wallpaper === "local" && !wall);
   const active = jobs.filter(job => job.status === "running" || job.status === "queued").length;
   function close() { setDrawer(null); setSelected(null); }
   function navigate(next: Page, fromAgent = false) {
@@ -78,6 +80,7 @@ export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob,
   return <div data-gga="" data-theme={prefs.theme} data-accent={prefs.accent}
     data-power={prefs.power ? "save" : "normal"} data-motion={prefs.motion ? "full" : "reduced"}
     data-privacy={privacy ? "on" : "off"} data-compact={prefs.compact} data-wall={prefs.wallpaper}
+    data-zen={zen ? "on" : "off"}
     className="workbench" style={wallStyle(prefs, wall)}>
     <AmbientBackground tone={privacy ? null : tone ?? selectedTone} prefs={prefs} wall={wall} />
     <>
@@ -96,27 +99,26 @@ export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob,
       </nav>
       <header className="bar">
         <strong className="wordmark">GGA</strong>
-        <span className="location"><ChevronRight size={15} />{privacy ? "隐私模式" : page}</span>
-        <button className="search-bar" aria-label="全局搜索" disabled={privacy} onClick={() => setDrawer("search")}>
+        <span className="location"><ChevronRight size={15} />{page}</span>
+        <button className="search-bar" aria-label="全局搜索" onClick={() => setDrawer("search")}>
           <Search size={17} /><span>搜索游戏或交给 Agent</span><kbd>{navigator.platform.includes("Mac") ? "⌘ K" : "Ctrl K"}</kbd>
         </button>
-        <button className="icon" title="添加游戏" aria-label="快速添加" disabled={!showTools} onClick={() => setDrawer("add")}><Plus size={20} /></button>
-        <button className="icon" title="隐私模式" aria-label="隐私模式" aria-pressed={privacy} onClick={() => change({ privacy: !privacy })}>{privacy ? <EyeOff size={18} /> : <Eye size={18} />}</button>
+        <button className="icon" title="添加游戏" aria-label="快速添加" disabled={!connected} onClick={() => setDrawer("add")}><Plus size={20} /></button>
+        <button className="icon" title="隐私模式" aria-label="隐私模式" aria-pressed={privacy} onClick={() => change({ privacy: !privacy })}><Eye size={18} /></button>
       </header>
       <main className="stage" ref={content} aria-label={page}>
         <div className={page === "Agent" ? "stage-inner agent-stage" : "stage-inner"}>
           {warning && <p role="alert">{warning}</p>}
           {page !== "游戏库" && page !== "Agent" && <h1>{page}</h1>}
-          {showTools && <AgentWorkspace session={session} visible={page === "Agent"} jobs={jobs} onJob={updateJob} navigate={next => navigate(next, true)} />}
+          {connected && <AgentWorkspace session={privacy ? { ...session, turns: [] } : session} privacy={privacy}
+            visible={page === "Agent"} jobs={jobs} onJob={updateJob} navigate={next => navigate(next, true)} />}
           {page === "设置" && <Appearance prefs={prefs} change={change} wall={wall} setWall={setWall} />}
           {!connected && connection}
-          {connected && privacy && page !== "游戏库" && <section className="card"><h2>隐私模式已开启</h2>
-            <p>游戏名称、路径和操作详情已隐藏。</p><button onClick={() => change({ privacy: false })}>退出隐私模式</button></section>}
           {connected && page === "游戏库" && <Collection {...library} privacy={privacy} grid={prefs.grid}
             setGrid={grid => change({ grid })} changePage={navigate} add={() => setDrawer("add")}
             setTone={setTone} setSelectionTone={setSelectedTone} showGame={showGame} />}
-          {showTools && page === "存档" && <Saves games={library.games} />}
-          {showTools && children(page, session.share)}
+          {connected && page === "存档" && <Saves games={privacy ? [] : library.games} />}
+          {connected && children(page, session.share, privacy)}
         </div>
       </main>
       <footer className="status-line"><span><i data-online={connected} />{connected ? "已连接" : "未连接"}</span>
@@ -128,7 +130,7 @@ export function AppShell({ status, connected, stream, jobs, jobTotal, updateJob,
         <p className="muted">清理与卸载请到存储页核对范围。通用审批尚未接入。</p>
       </Panel>}
       {drawer === "search" && !privacy && <Panel center title="搜索与命令" onClose={close}>
-        <CommandSearch games={connected ? library.games : []} navigate={navigate} showGame={showGame}
+        <CommandSearch games={connected && !privacy ? library.games : []} navigate={navigate} showGame={showGame}
           ask={showTools && !session.busy ? query => { navigate("Agent"); session.send(query); } : undefined} />
       </Panel>}
       {drawer === "add" && showTools && <Panel center title="添加游戏" onClose={close}><AddGame navigate={navigate} scan={library.scan} /></Panel>}

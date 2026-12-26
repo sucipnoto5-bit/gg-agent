@@ -69,7 +69,7 @@ function ErrorBox({ error }: { error: string }) {
   return error ? <p className="error">{error}</p> : null;
 }
 
-function JobList({ jobs, kind, onJob }: { jobs: Job[]; kind?: string; onJob: (job: Job) => void }) {
+function JobList({ jobs, kind, onJob, privacy = false }: { jobs: Job[]; kind?: string; onJob: (job: Job) => void; privacy?: boolean }) {
   const shown = kind ? jobs.filter((j) => j.kind === kind) : jobs;
   if (!shown.length) return <p className="muted">还没有任务。</p>;
   return (
@@ -77,13 +77,13 @@ function JobList({ jobs, kind, onJob }: { jobs: Job[]; kind?: string; onJob: (jo
       {shown.map((j) => (
         <li key={j.id}>
           <div>
-            <strong>{j.label}</strong> <TaskStatusBadge {...taskDisplay(j)} />
+            <strong>{privacy ? "本地任务" : j.label}</strong> <TaskStatusBadge {...taskDisplay(j)} />
           </div>
           {j.progress !== null && j.status === "running" && (
             <progress value={j.progress} max={1} />
           )}
-          <div className="muted">{taskDetail(j)}</div>
-          <TaskActions job={j} onChange={onJob} />
+          <div className="muted">{privacy ? "后台任务记录" : taskDetail(j)}</div>
+          {!privacy && <TaskActions job={j} onChange={onJob} />}
         </li>
       ))}
     </ul>
@@ -238,9 +238,9 @@ export default function App() {
   return <><AppShell connected={conn === "connected"} status={status} stream={stream} jobs={jobs}
     jobTotal={jobTotal} updateJob={updateJob}
     refresh={refreshKey} connection={connection}>
-    {(page, share) => <>
-      {page === "获取游戏" && <DownloadPage jobs={jobs} onJob={updateJob} refreshKey={refreshKey} status={status} initialText={share} />}
-      {page === "解压" && <ExtractPage jobs={jobs} onJob={updateJob} refreshKey={refreshKey} />}
+    {(page, share, privacy) => <>
+      {page === "获取游戏" && <DownloadPage jobs={jobs} onJob={updateJob} refreshKey={refreshKey} status={status} initialText={share} privacy={privacy} />}
+      {page === "解压" && <ExtractPage jobs={jobs} onJob={updateJob} refreshKey={refreshKey} privacy={privacy} />}
       {page === "翻译工坊" && <TranslatePage refreshKey={refreshKey} />}
       {page === "存储与清理" && <LibraryPage refreshKey={refreshKey} />}
       {page === "设置" && <SettingsPage status={status} events={events} runtime={runtime} stream={stream} />}
@@ -253,8 +253,8 @@ function sourceName(value: string) {
   catch { return "来源未知"; }
 }
 
-function DownloadPage({ jobs, onJob, refreshKey, status, initialText }: {
-  jobs: Job[]; onJob: (job: Job) => void; refreshKey: number; status: SidecarStatus | null; initialText: string;
+function DownloadPage({ jobs, onJob, refreshKey, status, initialText, privacy = false }: {
+  jobs: Job[]; onJob: (job: Job) => void; refreshKey: number; status: SidecarStatus | null; initialText: string; privacy?: boolean;
 }) {
   const [text, setText] = useState(initialText);
   const [sha, setSha] = useState("");
@@ -316,9 +316,9 @@ function DownloadPage({ jobs, onJob, refreshKey, status, initialText }: {
       <PanHub onJob={onJob} initialText={initialText} status={status} refreshKey={refreshKey} />
       <section className="card">
         <h2>任务</h2>
-        <JobList jobs={jobs} onJob={onJob} kind="download" />
+        <JobList jobs={jobs} onJob={onJob} kind="download" privacy={privacy} />
         {tasks.length === 0 && <p className="muted">还没有下载任务。把链接粘贴到上面，点「开始下载」就会出现在这里。</p>}
-        {tasks.length > 0 && (
+        {!privacy && tasks.length > 0 && (
           <table>
             <thead><tr><th>状态</th><th>目标</th><th>来源</th><th>详情</th></tr></thead>
             <tbody>
@@ -336,7 +336,7 @@ function DownloadPage({ jobs, onJob, refreshKey, status, initialText }: {
   );
 }
 
-function ExtractPage({ jobs, onJob, refreshKey }: any) {
+function ExtractPage({ jobs, onJob, refreshKey, privacy = false }: any) {
   const [files, setFiles] = useState<any[]>([]);
   const [archive, setArchive] = useState("");
   const [password, setPassword] = useState("");
@@ -628,7 +628,7 @@ function ExtractPage({ jobs, onJob, refreshKey }: any) {
         <ErrorBox error={verifyError} />
         {verifyJobState && <VolumeVerifyResult job={verifyJobState} />}
         <h3>逐卷校验任务</h3>
-        <JobList jobs={jobs} onJob={onJob} kind="volume-verify" />
+        <JobList jobs={jobs} onJob={onJob} kind="volume-verify" privacy={privacy} />
       </section>
       <PasswordVaultCard
         refreshKey={refreshKey}
@@ -637,7 +637,7 @@ function ExtractPage({ jobs, onJob, refreshKey }: any) {
       />
       <section className="card">
         <h2>解压任务</h2>
-        {failedForPassword && (
+        {!privacy && failedForPassword && (
           <p className="warn-text">
             有个解压任务卡在密码上（{failedForPassword.label}，可能是内层包用了另一个密码）。
             <button className="linklike" onClick={() => goAddPassword(failedForPassword.label)}>
@@ -646,7 +646,7 @@ function ExtractPage({ jobs, onJob, refreshKey }: any) {
             再重新解压。
           </p>
         )}
-        <JobList jobs={jobs} onJob={onJob} kind="extract" />
+        <JobList jobs={jobs} onJob={onJob} kind="extract" privacy={privacy} />
       </section>
     </>
   );

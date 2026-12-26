@@ -13,10 +13,21 @@
 .workbench h1 { margin: 0 0 22px; font-size: 27px; line-height: 1.3; letter-spacing: .02em; }
 .ambient, .wallpaper, .glow { position: absolute; inset: 0; pointer-events: none; }
 .ambient { z-index: -1; overflow: hidden; background: rgb(var(--canvas)); }
-.wallpaper { background: var(--art) var(--bg-position, center) / var(--bg-fit, cover) no-repeat; filter: blur(var(--bg-blur)) saturate(var(--bg-saturation, 1)); transform: scale(var(--bg-scale, 1.08)); opacity: var(--bg-opacity, .68); }
-.wallpaper-media { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: var(--bg-fit, cover); object-position: var(--bg-position, center); filter: blur(var(--bg-blur)) saturate(var(--bg-saturation, 1)); transform: scale(var(--bg-scale, 1.08)); opacity: var(--bg-opacity, .68); }
-.wall-dim { position: absolute; inset: 0; pointer-events: none; background: rgb(var(--scrim) / var(--bg-dim)); }
-.glow { inset: 0 -25% 0 auto; width: 62%; opacity: .16; mask-image: radial-gradient(ellipse at right, black, transparent 74%); transition: background-color var(--motion-nav); }
+.wallpaper { background: var(--art) var(--bg-position, center) / var(--bg-fit, cover) no-repeat; filter: blur(var(--bg-blur)) saturate(var(--bg-saturation, 1)); transform: scale(var(--bg-scale, 1.08)); opacity: var(--bg-opacity, .68); transition: filter 1s ease, opacity 1s ease; }
+.wallpaper-media { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: var(--bg-fit, cover); object-position: var(--bg-position, center); filter: blur(var(--bg-blur)) saturate(var(--bg-saturation, 1)); transform: scale(var(--bg-scale, 1.08)); opacity: var(--bg-opacity, .68); transition: filter 1s ease, opacity 1s ease; }
+.wall-dim { position: absolute; inset: 0; pointer-events: none; background: rgb(var(--scrim)); opacity: var(--bg-dim); transition: opacity 1s ease; }
+.glow { inset: 0 -25% 0 auto; width: 62%; opacity: .16; mask-image: radial-gradient(ellipse at right, black, transparent 74%); transition: background-color var(--motion-nav), opacity .8s ease; }
+/* 静置赏壁纸：鼠标停在空白透明区达到设定时长，前景先虚化再整体淡出，壁纸同步去模糊、去压暗。 */
+.rail, .bar, .status-line, .stage-inner { transition: opacity .85s ease, filter .85s ease, transform 1s ease; }
+.workbench[data-zen=on] .rail, .workbench[data-zen=on] .bar, .workbench[data-zen=on] .status-line { opacity: 0; filter: blur(14px); pointer-events: none; }
+.workbench[data-zen=on] .stage-inner { opacity: 0; filter: blur(16px); transform: scale(.985); pointer-events: none; }
+.workbench[data-zen=on] .wall-dim { opacity: calc(var(--bg-dim) * .18); }
+.workbench[data-zen=on] .wallpaper, .workbench[data-zen=on] .wallpaper-media { filter: blur(0px) saturate(var(--bg-saturation, 1)); opacity: 1; }
+.workbench[data-zen=on] .glow { opacity: 0; }
+.gga-translate-fab, .gga-translate { transition: opacity .85s ease, filter .85s ease; }
+html[data-zen=on] .gga-translate-fab, html[data-zen=on] .gga-translate { opacity: 0; filter: blur(10px); pointer-events: none; }
+[data-motion=reduced] .rail, [data-motion=reduced] .bar, [data-motion=reduced] .status-line, [data-motion=reduced] .stage-inner, [data-motion=reduced] .wallpaper, [data-motion=reduced] .wallpaper-media, [data-motion=reduced] .wall-dim { transition-duration: .2s; }
+[data-motion=reduced] .workbench[data-zen=on] .rail, [data-motion=reduced] .workbench[data-zen=on] .bar, [data-motion=reduced] .workbench[data-zen=on] .status-line, [data-motion=reduced] .workbench[data-zen=on] .stage-inner { filter: none; transform: none; }
 [data-privacy=on] .glow, [data-power=save] .glow { display: none; }
 [data-wall=flow] .wallpaper { animation: drift 26s ease-in-out infinite alternate; }
 @keyframes drift { from { transform: scale(1.3) translate3d(-8%, -4%, 0); } to { transform: scale(1.3) translate3d(8%, 5%, 0); } }

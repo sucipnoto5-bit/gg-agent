@@ -99,7 +99,7 @@ describe("背景系统", () => {
     expect(pos("center", 8)["--bg-scale"]).toBe("1.08");
     expect(pos("center", 0)["--bg-scale"]).toBe("1");
     expect(pos("center", 8, true)["--bg-scale"]).toBe("1");
-    expect((wallStyle({ ...defaults, privacy: true }, null) as Record<string, string>)["--bg-dim"]).toBe(1);
+    expect((wallStyle({ ...defaults, privacy: true }, null) as Record<string, string>)["--bg-dim"]).toBe(defaults.dim / 100);
   });
 
   it("CSS 契约：卡片不再私画第二份壁纸或只画 84% 高，浓淡与压暗不相乘", () => {
@@ -110,8 +110,9 @@ describe("背景系统", () => {
     expect(agentCss).not.toContain(".agent-start::before");
     expect(agentCss).not.toContain("height: 84%");
     expect(agentCss).toContain(".agent-body.agent-start");
-    const dimRule = shellCss.match(/\.wall-dim\s*\{[^}]+\}/)?.[0] ?? "";
-    expect(dimRule).toContain("rgb(var(--scrim) / var(--bg-dim))");
+    const dimRule = shellCss.match(/^\.wall-dim\s*\{[^}]+\}/m)?.[0] ?? "";
+    expect(dimRule).toContain("background: rgb(var(--scrim))");
+    expect(dimRule).toContain("opacity: var(--bg-dim)");
   });
 
   it("旧默认 56/40/8 只迁移一次，保留其它偏好且不覆盖用户迁移后的手调", async () => {

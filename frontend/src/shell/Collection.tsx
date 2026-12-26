@@ -66,7 +66,7 @@ export function Collection({ games, loading, error, grid, setGrid, changePage, a
       <div className="hero-copy">
         <div className="eyebrow"><span /> GG-AGENT　/　LIBRARY</div>
         <h1>游戏库</h1>
-        <p>{privacy ? "隐私模式已开启" : error ? "暂时无法读取游戏库" : loading ? "正在读取本地游戏…" : games.length ? `已收录 ${games.length} 款游戏　·　${games.length - missing} 款在本机` : "从已有游戏或压缩包开始，建立你的本地收藏。"}</p>
+        <p>{privacy ? "浏览与管理本机游戏收藏" : error ? "暂时无法读取游戏库" : loading ? "正在读取本地游戏…" : games.length ? `已收录 ${games.length} 款游戏　·　${games.length - missing} 款在本机` : "从已有游戏或压缩包开始，建立你的本地收藏。"}</p>
         <div className="hero-actions">
           <button className="primary" disabled={privacy} onClick={add}><Plus size={18} />添加游戏</button>
           <button className="frost" onClick={rescan} disabled={privacy || scanning}><ScanLine size={17} />{scanning ? "扫描中…" : "扫描游戏区"}</button>

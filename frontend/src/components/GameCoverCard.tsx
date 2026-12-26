@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { Check, LockKeyhole } from "lucide-react";
+import { Check } from "lucide-react";
 import "./GameCoverCard.css";
 
 export interface GameCoverCardProps {
@@ -69,7 +69,7 @@ export function GameCoverCard({ title, subtitle, cover, selected = false, privac
   useEffect(() => { callbacks.current = { onToneChange, onSelectedToneChange }; });
 
   let seed = 0;
-  for (const char of privacy ? "" : title) seed = (Math.imul(31, seed) + char.charCodeAt(0)) >>> 0;
+  for (const char of title) seed = (Math.imul(31, seed) + char.charCodeAt(0)) >>> 0;
   const [fallback, sky, horizon] = skies[seed % skies.length];
   const image = !privacy && cover && !(sample?.source === cover && sample.failed) ? cover : undefined;
   const color = (image && sample?.source === image && sample.color) || fallback;
@@ -90,22 +90,17 @@ export function GameCoverCard({ title, subtitle, cover, selected = false, privac
       onClick={onClick} onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
       onFocus={(event) => setFocus(event.currentTarget.matches(":focus-visible"))} onBlur={() => setFocus(false)}
     >
-      {!privacy && (
-        <span className="gga-cover-art">
-          {image ? (
-            <img key={image} src={image} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"
-              onLoad={(event) => setSample({ source: image, color: sampleTone(event.currentTarget) })}
-              onError={() => setSample({ source: image, failed: true })} />
-          ) : <Landscape seed={seed} />}
-        </span>
-      )}
-      <span className="gga-cover-private" hidden={!privacy}><LockKeyhole aria-hidden="true" size={22} />游戏</span>
-      {!privacy && (
-        <span className="gga-cover-caption">
-          <strong>{title}</strong>
-          {subtitle && <span>{subtitle}</span>}
-        </span>
-      )}
+      <span className="gga-cover-art">
+        {!privacy && image ? (
+          <img key={image} src={image} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"
+            onLoad={(event) => setSample({ source: image, color: sampleTone(event.currentTarget) })}
+            onError={() => setSample({ source: image, failed: true })} />
+        ) : <Landscape seed={seed} />}
+      </span>
+      <span className="gga-cover-caption">
+        <strong>{privacy ? "游戏" : title}</strong>
+        {!privacy && subtitle && <span>{subtitle}</span>}
+      </span>
       {selected && <span className="gga-cover-check"><Check aria-hidden="true" size={16} strokeWidth={3} /></span>}
     </button>
   );

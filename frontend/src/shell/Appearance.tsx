@@ -164,7 +164,7 @@ export function wallStyle(p: Preferences, wall: CustomWallpaper | null): CSSProp
     : `url(${still || builtinSrc(p.wallpaper)})`;
   return {
     "--art": art,
-    "--bg-dim": p.privacy ? 1 : p.dim / 100,
+    "--bg-dim": p.dim / 100,
     "--bg-blur": `${p.power ? 0 : p.blur}px`,
     "--bg-opacity": p.bgOpacity / 100,
     "--bg-saturation": p.bgSaturation / 100,
@@ -300,9 +300,15 @@ export function Appearance({ prefs, change, wall, setWall }: {
       </select></label>
     </div>
     <div className="choices switches">
-      {([['motion','启用动态效果'],['power','省电模式'],['compact','紧凑侧栏'],['privacy','隐私模式']] as const).map(([key,label]) =>
+      {([['motion','启用动态效果'],['power','省电模式'],['compact','紧凑侧栏'],['privacy','隐私模式'],['wallZen','静置赏壁纸']] as const).map(([key,label]) =>
         <label key={key}><input type="checkbox" checked={prefs[key]} onChange={e => change({ [key]: e.target.checked })} />{label}</label>)}
     </div>
+    {prefs.wallZen && <label>静置多久进入赏壁纸 <select value={prefs.wallZenDelay} disabled={prefs.privacy}
+      onChange={e => change({ wallZenDelay: Number(e.target.value) })}>
+      <option value={1200}>1.2 秒</option><option value={1600}>1.6 秒（默认）</option>
+      <option value={2500}>2.5 秒</option><option value={4000}>4 秒</option>
+    </select></label>}
+    {prefs.wallZen && <p className="muted">鼠标停在卡片、按钮之外的透明留白处不动达到设定时间后，侧栏、顶栏与卡片会平滑虚化消失，壁纸同步去模糊变清晰；动一下鼠标（或点击、按键）立即还原。</p>}
     <label>启动页 <select value={prefs.home} onChange={e => {
       const home = e.target.value as Page;
       change({ home, hidden: prefs.hidden.filter(item => item !== home) });
