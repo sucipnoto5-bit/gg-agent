@@ -16,9 +16,13 @@ Agent 窗口（AppShell / AgentWorkspace）
 - **内核发现**：`GET /api/agent/kernels` 只报 PATH 上真实存在的二进制，
   不拿 npx 现拉；没装就明说并降级本地指令。`GG_AGENT_ACP_KERNEL` 指定优先，
   `GG_AGENT_ACP_CMD` 自定义命令。
-- **工具**：`session/new` 的 `mcpServers` 自动挂上
-  `python -m gg_agent mcp <workspace>`（stdio）——内核因此能调 GGA 的
-  下载/解压/入库/体检/清理计划等工具，不需要每个内核各写一份集成。
+- **工具**：`session/new` 的 `mcpServers` 默认挂载 `gg-agent`（stdio），
+  提供下载、解压、入库、体检、清理计划、Ren'Py 翻译（`localize_preview`
+  取待译条目、`localize_apply` 校验后安装 `game/tl/gga_<target>/` 补丁）和
+  Unity Localization 字符串表（`unity_localize_preview` 分段取待译条目、
+  `unity_localize_apply` 校验占位符/标签后写回 `m_Localized`，需要可选依赖
+  `unity`/UnityPy）等工具。
+  源码环境通过 `python -m gg_agent mcp <workspace>` 启动；桌面包通过侧车的 `mcp` 子命令启动。
 - **权限**：`session/request_permission` 转前端权限卡片，用户点批准/拒绝，
   Agent 不能自批；`fs` 读写限工作区根内，不开放 terminal。
 - **安全**：cleanup 仍是「计划 + 已确认计划」，确认 token 不进 Agent 手里。
@@ -56,6 +60,16 @@ Agent 窗口（AppShell / AgentWorkspace）
   避免重复注入。「新对话」（clear）直接清空 `handoff`。
 - 完整交接规则、自动化用例索引、CodeBuddy ↔ AtomCode 界面验收步骤与 API 核验脚本见
   [docs/agent-handoff-testing.md](agent-handoff-testing.md)。
+
+## 下载页需要人工验证时
+
+「获取游戏」识别樱之歌的游戏详情页和自建下载确认页，提供「在浏览器打开下载页」。
+应用不会把这些 HTML 页面当作文件下载，也不会自动切换网盘。用户在浏览器选择线路、
+完成站点验证；拿到实际文件直链后可交给下载器，也可将浏览器下载完成的压缩包放到
+工作区的 `downloads` 目录，再从「解压」页继续。
+
+浏览器控制不作为该流程的会话工具。独立的 `mcp-fetch` 和 `mcp-fs` 子命令仍可使用，
+但不会自动挂进 ACP 会话。这里不包含自动搜索来源或验证后自动接收浏览器文件。
 
 ## DSH 的思想（借鉴什么，不搬代码）
 

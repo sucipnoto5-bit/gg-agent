@@ -621,5 +621,23 @@ export function agentUsageLine(usage: { used: number; size: number } | null | un
   const size = usage.size >= 1_000_000 ? `${(usage.size / 1_000_000).toFixed(1)}M`
     : usage.size >= 1000 ? `${(usage.size / 1000).toFixed(0)}K` : String(usage.size);
   const used = usage.used >= 1000 ? `${(usage.used / 1000).toFixed(1)}K` : String(usage.used);
-  return `上下文用量 ${used} / ${size}`;
+  return `上下文 Token ${used} / ${size}`;
+}
+
+// 一轮的工作用时（内核事件时间戳之差，或前端计时兜底）。
+export function agentDurationLine(elapsedMs: number | null | undefined): string {
+  if (elapsedMs == null || !Number.isFinite(elapsedMs) || elapsedMs < 0) return "";
+  if (elapsedMs < 60_000) {
+    const seconds = elapsedMs / 1000;
+    return `用时 ${seconds < 10 ? (Math.max(100, elapsedMs) / 1000).toFixed(1) : Math.round(seconds)} 秒`;
+  }
+  const total = Math.round(elapsedMs / 1000);
+  return `用时 ${Math.floor(total / 60)} 分 ${total % 60} 秒`;
+}
+
+export function agentMetaLine(
+  elapsedMs: number | null | undefined,
+  usage: { used: number; size: number } | null | undefined,
+): string {
+  return [agentDurationLine(elapsedMs), agentUsageLine(usage)].filter(Boolean).join(" · ");
 }

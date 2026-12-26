@@ -9,7 +9,7 @@ import type {
   AgentKernels, AgentModelOption, AgentPermission, Game, Job, PrelaunchReport,
 } from "../types/api";
 import {
-  agentPollShouldFinish, agentToolName, agentToolStatusLabel, agentTurnFailure, agentUsageLine,
+  agentMetaLine, agentPollShouldFinish, agentToolName, agentToolStatusLabel, agentTurnFailure,
   applyAgentUpdate, availableKernels, buildKernelHandoff, emptyAgentStream, kernelConnectionLabel,
   kernelSetupSteps, taskDetail, taskDisplay,
   type AgentStreamState, type KernelHandoff, type Page,
@@ -27,6 +27,7 @@ type Answer = {
   thought?: string;
   tools?: AgentStreamState["tools"];
   usage?: AgentStreamState["usage"];
+  elapsedMs?: number;
   packages?: PackageFile[];
   games?: Game[];
   plan?: InstallPlan;
@@ -147,12 +148,14 @@ export function useAgentSession() {
     setShare(source);
     setDraft("");
     setTurns(old => [...old.slice(-29), { prompt, answer: { text: "正在核对工作区…" } }]);
+    const startedAt = Date.now();
     let answer: Answer;
     try { answer = await action(); }
     catch (error) { answer = { text: workflowError(error), page: "解压" }; }
     if (generation.current !== current) return;
     pending.current = false;
     setBusy(false);
+    answer = { ...answer, elapsedMs: answer.elapsedMs ?? Date.now() - startedAt };
     setTurns(old => [...old.slice(0, -1), { prompt, answer }]);
   }
 
@@ -168,15 +171,20 @@ export function useAgentSession() {
       setCurrentModel(created.session.model_id ?? null);
     }
     const sid = sessionId.current;
+    const wallStart = Date.now();
     let stream: AgentStreamState = emptyAgentStream();
     let permissions: AgentPermission[] = [];
     let failure: string | null = null;
     let promptAcknowledged = false;
+    let startedAt: number | null = null;
+    let finishedAt: number | null = null;
     const currentText = () =>
       stream.text
         ? (failure ? `${stream.text}\n\n${failure}` : stream.text)
         : (failure ?? "Agent 正在工作…");
-    const applyEvent = (kind: string, data: Record<string, unknown>) => {
+    const applyEvent = (kind: string, data: Record<string, unknown>, ts?: number) => {
+      if (kind === "user" && typeof ts === "number") startedAt = ts;
+      if ((kind === "turn_done" || kind === "turn_failed") && typeof ts === "number") finishedAt = ts;
       if (kind === "update") {
         const update = data.update;
         if (update && typeof update === "object") {
@@ -220,7 +228,7 @@ export function useAgentSession() {
         if (evt.kind !== "agent" || evt.data.session_id !== sid) return;
         if (evt.data.seq <= lastSeq.current) return;
         lastSeq.current = evt.data.seq;
-        applyEvent(evt.data.event_kind, evt.data.data);
+        applyEvent(evt.data.event_kind, evt.data.data, evt.data.ts);
         if (evt.data.event_kind === "turn_done" || evt.data.event_kind === "turn_failed") {
           finish();
         }
@@ -231,7 +239,7 @@ export function useAgentSession() {
           if (session.models) setSessionModels(session.models);
           if (session.model_id) setCurrentModel(session.model_id);
           for (const e of session.events) {
-            if (e.seq > lastSeq.current) { lastSeq.current = e.seq; applyEvent(e.kind, e.data); }
+            if (e.seq > lastSeq.current) { lastSeq.current = e.seq; applyEvent(e.kind, e.data, e.ts); }
           }
           permissions = session.pending_permissions;
           if (!failure && session.status === "failed" && session.error) failure = session.error;
@@ -252,6 +260,9 @@ export function useAgentSession() {
       handoffRef.current = null;
       setHandoffHint("");
     }
+    const elapsedMs = startedAt != null && finishedAt != null && finishedAt >= startedAt
+      ? Math.round((finishedAt - startedAt) * 1000)
+      : Date.now() - wallStart;
     return {
       text: stream.text ? (failure ? `${stream.text}\n\n${failure}` : stream.text) : (failure ?? "Agent 已完成，但没有返回文本。"),
       thought: stream.thought || undefined,
@@ -259,6 +270,7 @@ export function useAgentSession() {
       usage: stream.usage,
       permissions,
       handoffTurns: activeHandoff && !failure ? activeHandoff.turns : undefined,
+      elapsedMs,
     };
   }
 
@@ -386,7 +398,7 @@ function Reply({ answer, current, session, jobs, onJob, navigate }: {
       </ul>}
       <p>{answer.text}</p>
       {answer.handoffTurns ? <p className="muted agent-usage" aria-label="上下文交接">已继承上一内核上下文（交接 {answer.handoffTurns} 轮对话）</p> : null}
-      {agentUsageLine(answer.usage) && <p className="muted agent-usage">{agentUsageLine(answer.usage)}</p>}
+      {agentMetaLine(answer.elapsedMs, answer.usage) && <p className="muted agent-usage">{agentMetaLine(answer.elapsedMs, answer.usage)}</p>}
       {current && (answer.packages || answer.games) && <div className="agent-options">
         {answer.packages?.map(file => <button key={file.path} onClick={() => session.choosePackage(file)}><FileArchive size={16} />{file.path}<ChevronRight size={15} /></button>)}
         {answer.games?.map(game => <button key={game.path} onClick={() => session.chooseGame(game)}><Stethoscope size={16} />{game.name}<ChevronRight size={15} /></button>)}
@@ -432,8 +444,8 @@ export function AgentWorkspace({ session, jobs, onJob, navigate, visible }: {
   useEffect(() => {
     if (!visible || showTasks || !thread.current) return;
     const messages = thread.current;
-    const last = messages.lastElementChild;
-    if (last instanceof HTMLElement) messages.scrollTop = last.offsetTop;
+    // 滚到底：长回复的末尾有用时与 Token 用量，停在回复顶部会把它们截掉
+    messages.scrollTop = messages.scrollHeight;
   }, [visible, showTasks, turns]);
   return <section className="agent-space" aria-label="Agent 工作区" hidden={!visible}>
     <div className="agent-toolbar">

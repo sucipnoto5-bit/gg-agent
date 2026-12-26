@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  agentPollShouldFinish, agentToolName, agentToolStatusLabel, agentTurnFailure, agentUsageLine,
-  applyAgentUpdate, availableKernels, buildKernelHandoff,
+  agentDurationLine, agentMetaLine, agentPollShouldFinish, agentToolName, agentToolStatusLabel,
+  agentTurnFailure, agentUsageLine, applyAgentUpdate, availableKernels, buildKernelHandoff,
   clipboardConfirmLine, clipboardErrorText, clipboardScopeLabel, combineJobs,
   connectionGuide, emptyAgentStream, glossaryLines, glossaryParse, historyNote, isUserArea,
   kernelConnectionLabel, kernelSetupSteps, launchAttemptLine, launchResultLine, launchToolName,
@@ -402,7 +402,7 @@ describe("Agent 流事件显示（思考/工具调用/用量）", () => {
     expect(agentToolStatusLabel("completed")).toBe("已完成");
     expect(agentToolStatusLabel("failed")).toBe("失败");
     expect(agentToolStatusLabel("weird")).toBe("weird");
-    expect(agentUsageLine({ used: 9659, size: 1048576 })).toBe("上下文用量 9.7K / 1.0M");
+    expect(agentUsageLine({ used: 9659, size: 1048576 })).toBe("上下文 Token 9.7K / 1.0M");
     expect(agentUsageLine(null)).toBe("");
   });
   it("失败事件透出真实错误；兜底轮询不在 prompt 下发前提前收尾", () => {
@@ -442,5 +442,19 @@ describe("Agent 流事件显示（思考/工具调用/用量）", () => {
     expect(budgeted.text).toContain("第20轮");
     expect(budgeted.text).not.toContain("第1轮背景");
     expect(budgeted.text).toContain("已省略");
+  });
+  it("用时按秒/分显示，并与 Token 用量拼成一行", () => {
+    expect(agentDurationLine(0)).toBe("用时 0.1 秒");
+    expect(agentDurationLine(800)).toBe("用时 0.8 秒");
+    expect(agentDurationLine(4230)).toBe("用时 4.2 秒");
+    expect(agentDurationLine(43_000)).toBe("用时 43 秒");
+    expect(agentDurationLine(125_000)).toBe("用时 2 分 5 秒");
+    expect(agentDurationLine(null)).toBe("");
+    expect(agentDurationLine(Number.NaN)).toBe("");
+    expect(agentMetaLine(43_000, { used: 20_300, size: 1_048_576 })).toBe(
+      "用时 43 秒 · 上下文 Token 20.3K / 1.0M",
+    );
+    expect(agentMetaLine(undefined, null)).toBe("");
+    expect(agentMetaLine(2500, null)).toBe("用时 2.5 秒");
   });
 });

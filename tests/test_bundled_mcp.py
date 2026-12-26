@@ -21,26 +21,31 @@ from gg_agent.agent.tools import ToolRegistry, Workspace
 
 
 def test_registry_defaults(tmp_path: Path):
-    servers = {s["id"]: s for s in list_servers(tmp_path)["servers"]}
-    assert servers["gg-agent"]["enabled"] is True
-    assert servers["gg-fetch"]["enabled"] is True
-    assert servers["gg-filesystem"]["enabled"] is True
-    # Playwright 第三方默认关，标注下载
-    assert servers["playwright"]["enabled"] is False
-    assert servers["playwright"]["builtin"] is False
-    assert "下载" in servers["playwright"]["note"]
+    servers = list_servers(tmp_path)["servers"]
+    assert [item["id"] for item in servers] == ["gg-agent"]
+    assert servers[0]["enabled"] is True
 
 
 def test_toggle_persists_and_acp_shape(tmp_path: Path):
-    save_toggle(tmp_path, "playwright", True)
-    save_toggle(tmp_path, "gg-fetch", False)
+    config = tmp_path / ".gg-agent" / "mcp.json"
+    config.parent.mkdir()
+    config.write_text('{"playwright":true,"gg-fetch":true,"gg-filesystem":true}', encoding="utf-8")
     acp = build_acp_mcp_servers(tmp_path)
-    names = [s["name"] for s in acp]
-    assert "playwright" in names and "gg-fetch" not in names
-    for s in acp:
-        assert set(s) == {"name", "command", "args", "env"}
+    assert [s["name"] for s in acp] == ["gg-agent"]
+    assert set(acp[0]) == {"name", "command", "args", "env"}
     with pytest.raises(ValueError):
-        save_toggle(tmp_path, "nope", True)
+        save_toggle(tmp_path, "playwright", True)
+    assert not save_toggle(tmp_path, "gg-agent", False)["servers"][0]["enabled"]
+    assert build_acp_mcp_servers(tmp_path) == []
+    save_toggle(tmp_path, "gg-agent", True)
+    assert [s["name"] for s in build_acp_mcp_servers(tmp_path)] == ["gg-agent"]
+
+
+def test_frozen_mcp_uses_sidecar_subcommand(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    (server,) = build_acp_mcp_servers(tmp_path / "workspace")
+    assert server["command"] == sys.executable
+    assert server["args"] == ["mcp", str(tmp_path / "workspace")]
 
 
 def test_fs_confined_to_workspace(tmp_path: Path):
@@ -141,6 +146,10 @@ def test_own_tools_expanded(tmp_path: Path):
         "save_backup",
         "locale_tools",
         "translate_status",
+        "localize_preview",
+        "localize_apply",
+        "unity_localize_preview",
+        "unity_localize_apply",
     } <= names
     assert reg.call("library_games") == {"games": []}
     assert reg.call("quarantine_list")["entries"] == []

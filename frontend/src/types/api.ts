@@ -854,6 +854,7 @@ export type AgentStreamData = {
   seq: number;
   event_kind: string;
   data: Record<string, unknown>;
+  ts?: number;
 };
 
 /** GET /events 的 data 帧；注释与心跳不属于事件。 */

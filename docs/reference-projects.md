@@ -57,6 +57,7 @@
 | [GameStringer](https://github.com/rouges78/GameStringer) | 参考：全自动翻译管线 | Source-Available | 参考其"引擎检测→提取→翻译→质检→写回"管线设计 |
 | [GameLingo](https://github.com/kunal-gswm/GameLingo) | 参考：本地翻译+安全写回 | MIT（1 star，未验证） | 参考其 Argos Translate 离线 NMT + SHA256 校验回滚 |
 | [Ollama](https://github.com/ollama/ollama) | 本地 LLM 推理引擎 | MIT | 翻译后端（qwen2.5/hunyuan-mt 等模型） |
+| [UnityPy](https://github.com/AssetRipper/UnityPy) | Unity 资源包解析与写回 | MIT | 可选依赖 `unity`：读写 Unity Localization 字符串表（StringTable） |
 | [MisakaTranslator](https://github.com/hanmin0822/MisakaTranslator) | 参考：Hook+OCR 双模式 | GPL-3.0（2025-02 后未更新） | 参考其 OCR 兜底方案 |
 
 **GG-Agent 自研部分**：Agent 路线决策器（引擎检测→选 A/B/C 路线）+ 翻译审校 UI + 质量排序。

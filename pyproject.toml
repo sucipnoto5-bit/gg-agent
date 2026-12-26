@@ -24,6 +24,9 @@ dependencies = []
 # 先做可选依赖：它带 9 个包、约 13MB 原生代码，要不要进安装包是 owner
 # 的决定，评估见 docs/archive-formats.md。没装时后端自动不启用。
 "7z" = ["py7zr>=1.1"]
+# Unity Localization 字符串表的读取与写回（MIT，带若干原生解压依赖）。
+# 没装时 unity_localize_* 工具给出明确报错，不影响其他功能。
+unity = ["UnityPy>=1.25.4"]
 
 [project.scripts]
 gg-agent = "gg_agent:main"

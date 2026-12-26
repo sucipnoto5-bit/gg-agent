@@ -403,27 +403,19 @@ class AcpClient:
 
 
 def mcp_servers_for(workspace_root: Path) -> list[dict]:
-    """session/new 的 mcpServers：把 gg-agent 工具暴露给内核。
+    """将启用的会话工具传给 ACP 内核。"""
+    from gg_agent.agent.mcp_registry import build_acp_mcp_servers
 
-    走本机 gg-agent CLI 的 mcp 子命令（stdio）；打包后 sys.executable
-    是侧车本体时同样成立（侧车入口带 CLI 分发，见 cli_registry）。
-    """
-    # 内核在工作区目录启动 MCP 子进程，包未安装（开发/侧车源码形态）
-    # 时 -m gg_agent 找不到模块、握手直接断。把包所在目录经
-    # PYTHONPATH 传给子进程；已安装时该目录同样无害。
-    pkg_parent = str(Path(__file__).resolve().parent.parent.parent)
-    env = [{"name": "PYTHONPATH", "value": pkg_parent}]
-    existing = os.environ.get("PYTHONPATH")
-    if existing and existing != pkg_parent:
-        env[0]["value"] = pkg_parent + os.pathsep + existing
-    return [
-        {
-            "name": "gg-agent",
-            "command": sys.executable,
-            "args": ["-m", "gg_agent", "mcp", str(workspace_root)],
-            "env": env,
-        }
-    ]
+    servers = build_acp_mcp_servers(workspace_root)
+    if not getattr(sys, "frozen", False):
+        # 开发侧车在工作区启动 MCP，源码不一定已安装到解释器。
+        pkg_parent = str(Path(__file__).resolve().parent.parent.parent)
+        existing = os.environ.get("PYTHONPATH")
+        value = os.pathsep.join(p for p in (pkg_parent, existing) if p)
+        for server in servers:
+            if server["name"] == "gg-agent":
+                server["env"].append({"name": "PYTHONPATH", "value": value})
+    return servers
 
 
 def _extract_models(created: dict) -> tuple[list[dict], str | None]:
@@ -568,7 +560,13 @@ class AgentSessionManager:
             del session.events[:-MAX_EVENTS_PER_SESSION]
         self.publish(
             "agent",
-            {"session_id": session.id, "seq": event["seq"], "event_kind": kind, "data": data},
+            {
+                "session_id": session.id,
+                "seq": event["seq"],
+                "event_kind": kind,
+                "data": data,
+                "ts": event["ts"],
+            },
         )
 
     def create(self, kernel_id: str | None = None, model_id: str | None = None) -> AgentSession:

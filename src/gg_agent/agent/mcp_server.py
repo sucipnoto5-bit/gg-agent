@@ -215,6 +215,148 @@ _TOOL_SPECS: dict[str, dict] = {
         "annotations": _annotations(ro=True, destr=False, idem=True, world=False),
         "schema": {"type": "object", "properties": {}},
     },
+    "localize_preview": {
+        "description": (
+            "读取 Ren'Py 游戏已生成的空翻译模板（game/tl/<模板语言>/），返回待译条目"
+            "（id、原文、说话人），只读。Read a generated Ren'Py translation template and "
+            "return its units to translate (read-only)."
+        ),
+        "annotations": _annotations(ro=True, destr=False, idem=True, world=False),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "project": {
+                    "type": "string",
+                    "description": (
+                        "工作区内的游戏目录（含 game/），如 games/某游戏 / "
+                        "Game directory inside the workspace"
+                    ),
+                },
+                "template": {
+                    "type": "string",
+                    "description": (
+                        "已生成的模板语言标识（game/tl/<template> 的目录名）/ Template language id"
+                    ),
+                },
+            },
+            "required": ["project", "template"],
+        },
+    },
+    "localize_apply": {
+        "description": (
+            "用译文安装 Ren'Py 语言补丁 game/tl/gga_<target>/localization.rpy：先校验占位符、"
+            "标签和条目完整性，再写入新目录；不改原脚本，已有目录拒绝覆盖。Install a validated "
+            "Ren'Py language patch from translated units (creates a new tl directory only)."
+        ),
+        "annotations": _annotations(ro=False, destr=False, idem=False, world=False),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "project": {
+                    "type": "string",
+                    "description": (
+                        "工作区内的游戏目录（含 game/）/ Game directory inside the workspace"
+                    ),
+                },
+                "template": {
+                    "type": "string",
+                    "description": (
+                        "localize_preview 用的模板语言标识 / Template language id "
+                        "used in localize_preview"
+                    ),
+                },
+                "target": {
+                    "type": "string",
+                    "description": (
+                        "目标语言标识，写入 game/tl/gga_<target>/，如 zh_hans / Target language id"
+                    ),
+                },
+                "translations": {
+                    "type": "object",
+                    "description": (
+                        "id 到译文的映射：id 来自 localize_preview，必须覆盖全部条目，"
+                        "保留占位符和标签 / Map of unit id to translated text"
+                    ),
+                    "additionalProperties": {"type": "string"},
+                },
+            },
+            "required": ["project", "template", "target", "translations"],
+        },
+    },
+    "unity_localize_preview": {
+        "description": (
+            "读 Unity Localization 字符串表（Addressables bundle）的待译条目：不给 table 只列"
+            "各表行数；给了 table 返回 offset/limit 那一段（id、原文），只读。Read a Unity "
+            "Localization string table slice to translate (read-only)."
+        ),
+        "annotations": _annotations(ro=True, destr=False, idem=True, world=False),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "project": {
+                    "type": "string",
+                    "description": (
+                        "工作区内的游戏目录（含 *_Data/StreamingAssets/aa/）/ "
+                        "Game directory inside the workspace"
+                    ),
+                },
+                "locale": {
+                    "type": "string",
+                    "description": "语言标识：en、ja、ko、zh-CN、zh-TW / Locale code",
+                },
+                "table": {
+                    "type": "string",
+                    "description": (
+                        "表名（如 UI、Keyword、Rin）；不传只返回表清单 / Table base name"
+                    ),
+                },
+                "offset": {"type": "integer", "description": "起始行，默认 0 / Start row"},
+                "limit": {
+                    "type": "integer",
+                    "description": "本段最多返回多少行（1–200，默认 80）/ Rows per slice",
+                },
+            },
+            "required": ["project", "locale"],
+        },
+    },
+    "unity_localize_apply": {
+        "description": (
+            "把译文按 id 写回 Unity Localization 字符串表的 m_Localized（只改这一张表的这一语言"
+            "的对应条目，保存后重载校验；占位符与标签必须保留）。Write translated strings back "
+            "into a Unity Localization string table (validates placeholders/tags, reload-checks)."
+        ),
+        "annotations": _annotations(ro=False, destr=False, idem=False, world=False),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "project": {
+                    "type": "string",
+                    "description": (
+                        "工作区内的游戏目录（含 *_Data/StreamingAssets/aa/）/ Game directory"
+                    ),
+                },
+                "locale": {
+                    "type": "string",
+                    "description": (
+                        "要写入的语言标识（与 preview 用的同一个）/ Locale code to write"
+                    ),
+                },
+                "table": {
+                    "type": "string",
+                    "description": "表名（如 UI）；必须是 preview 读过的表 / Table base name",
+                },
+                "translations": {
+                    "type": "object",
+                    "description": (
+                        "id 到译文的映射，id 来自 unity_localize_preview；单次最多 200 条，"
+                        "保留 {占位符} 与 <标签> / Map of entry id to translated text"
+                    ),
+                    "additionalProperties": {"type": "string"},
+                },
+            },
+            "required": ["project", "locale", "table", "translations"],
+        },
+    },
 }
 
 

@@ -48,3 +48,43 @@ Ollama 本地（离线兜底）+ DeepL/OpenAI 兼容 API（高质量可选）+ �
 端点：POST /api/translate、GET/POST /api/translate/backends、
 POST /api/translate/backends/test、剪贴板 start/stop/status，SSE translate 广播。
 前端悬浮译文窗 TranslateOverlay（Tauri 置顶待 Windows 真机）。
+
+## Ren'Py 启动前翻译（CLI）
+
+使用 Ren'Py SDK 为可信的、有源码的项目生成一套新模板，语言标识例如 `template`。
+GG-Agent 读取 `game/tl/template/` 下的 `.rpy` 翻译模板，不执行游戏、不拆封包。
+当前支持简单的对白和 `old`/`new` 字符串块；菜单、设置和选项只有在引擎已抽取成
+可翻译字符串时才会进入补丁。复杂对白块、已有译文的模板和无法识别的语句会拒绝处理。
+
+```bash
+# 预览：输出条目 ID 和原文，不调用模型、不写入游戏。
+uv run gg-agent renpy-localize /path/to/project template zh_hans
+
+# 本机运行 Ollama、已有支持结构化输出的模型时：
+uv run gg-agent renpy-localize /path/to/project template zh_hans \
+  --model your-local-model --guidance '人名保留原文，菜单用简短译法' --apply
+
+# 不需要模型：从本地 JSON 导入译文。格式为 {"条目 ID": "译文"}。
+uv run gg-agent renpy-localize /path/to/project template zh_hans \
+  --translations /path/to/translations.json --apply
+```
+
+若下载包已包含这个模板，也可显式选择在解压入库后生成补丁：
+
+```bash
+uv run gg-agent pipeline /path/to/workspace /path/to/game.zip demo \
+  --renpy-localize template zh_hans your-local-model --guidance '菜单用简短译法'
+```
+
+不加 `--renpy-localize` 就只入库。若翻译失败，结果会指出 `localization` 阶段失败，
+已入库的原版仍在；修好模型或模板后可在该目录运行 `renpy-localize`，不用重新下载。
+
+补丁只写入新建的 `game/tl/gga_zh_hans/localization.rpy`，不覆盖已有语言目录。
+引擎可用 `RENPY_LANGUAGE=gga_zh_hans` 选择该语言（游戏自己的 `config.language`
+可能有更高优先级）；若要撤销，在关闭游戏后把整个 `gga_zh_hans` 目录移到 `game/`
+之外，连同 Ren'Py 可能生成的 `.rpyc` 一起移走。当前不处理字体、图片内文字，
+也未接桌面任务队列、断点续跑或启动器自动选语言。
+
+Mac 无窗口回归：`uv run pytest tests/m3_translator/test_renpy_patch.py`。
+样例经过本地 HTTP 下载、解压入库及补丁生成，模型响应为测试替身；该回归不代替
+Ren'Py SDK 加载校验或 Windows 游戏画面验收。
