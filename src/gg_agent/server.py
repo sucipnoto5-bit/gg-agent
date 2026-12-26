@@ -12,10 +12,11 @@
 - 清理/卸载是计划 → 确认 → 执行三步：计划存在服务端，GUI 拿不到也改不了
   计划本体；确认 token 本地生成、一次性、绑定计划哈希（agent.tools 与
   m5_library.uninstall 的既有确认门，这里不复制逻辑）。
-- 隔离区恢复/过期清理（issue #59）走同一套三步形状：计划是服务端快照，
+- 隔离区恢复/清理（issue #59）走同一套三步形状：计划是服务端快照，
   确认 token 一次性、绑定计划哈希、10 分钟过期，执行只认 plan_id+token，
-  GUI 传的路径到执行步一概不认。purge 是文件真删的唯一入口，只清超过
-  30 天保留期的条目（不整块清空，待 Sato 拍板），确认时还要显式
+  GUI 传的路径到执行步一概不认。purge 是文件真删的唯一入口：默认只清超过
+  30 天保留期的条目；带 `paths` 点名可删任意条目，带 `all: true` 清空
+  整个隔离区（保留期不能通过请求改小）。确认时还要显式
   acknowledge_permanent，执行前后写 op_log；真删本体只在
   core.safety.purge_quarantine_entries，路径严格限定在已知隔离区根内。
 - 密码（解压/提取码）只在内存里过手，不进 op_log、不进错误消息、不进 SSE。
@@ -1030,8 +1031,8 @@ class SidecarApp:
                 },
                 "quarantine": {
                     "configured": True,
-                    "detail": "隔离区列表/恢复/过期清理 API 已接（计划→确认→执行，"
-                    "purge 只清超过 30 天的条目）；存储页隔离区卡片待前端切片",
+                    "detail": "隔离区列表/恢复/删除/过期清理已接到存储页（计划→确认→执行；"
+                    "过期条目可一键清理，未过期的也能手动删除或清空，真删都要二次确认）",
                 },
                 "save_backup": {
                     "configured": True,
@@ -3311,7 +3312,7 @@ class SidecarApp:
             "orphan_meta": {"count": len(scan.orphan_metas), "bytes": orphan_bytes},
             "retain_days": safety.QUARANTINE_RETAIN_DAYS,
             "warnings": scan.warnings,
-            "detail": "purge 只清超过保留期的条目，不整块清空隔离区（待 Sato 拍板）",
+            "detail": "超过保留期的条目会被清理；未过期的也可以在隔离区手动删除（真删需二次确认）",
         }
 
     def _parse_quarantine_path(self, value, *, field: str = "path") -> Path:
@@ -3403,11 +3404,17 @@ class SidecarApp:
             e for e in scan.orphan_metas if e.expired
         ]
         paths = body.get("paths")
-        if paths is not None:
+        want_all = body.get("all", False)
+        if not isinstance(want_all, bool):
+            raise _bad("invalid_args", "all 必须是布尔值")
+        if want_all and paths is not None:
+            raise _bad("invalid_args", "all 与 paths 不能同时给")
+        if want_all:
+            items = sorted(scan.entries + scan.orphan_metas, key=lambda e: str(e.location))
+        elif paths is not None:
             if not isinstance(paths, list) or not paths:
                 raise _bad("invalid_paths", "paths 要么不给（全部过期条目），要么是非空列表")
-            by_location = {e.location: e for e in expired}
-            known = {e.location for e in scan.entries + scan.orphan_metas}
+            known = {e.location: e for e in scan.entries + scan.orphan_metas}
             items = []
             seen: set[Path] = set()
             for raw in paths:
@@ -3415,14 +3422,9 @@ class SidecarApp:
                 if location in seen:
                     continue
                 seen.add(location)
-                if location not in by_location:
-                    if location in known:
-                        raise _bad(
-                            "quarantine_not_expired",
-                            f"条目未超过保留期，purge 不删：{raw}",
-                        )
+                if location not in known:
                     raise ApiError(404, "quarantine_entry_not_found", f"隔离区条目不存在：{raw}")
-                items.append(by_location[location])
+                items.append(known[location])
             items.sort(key=lambda e: str(e.location))
         else:
             items = sorted(expired, key=lambda e: str(e.location))
@@ -3434,8 +3436,8 @@ class SidecarApp:
             "total_bytes": sum(e.size + (0 if e.orphan_meta else e.meta_size) for e in items),
             "retain_days": safety.QUARANTINE_RETAIN_DAYS,
             "warnings": scan.warnings,
-            "detail": "真删只清超过保留期的条目，不整块清空隔离区（待 Sato 拍板）；"
-            "执行不可恢复，确认时需显式 acknowledge_permanent: true",
+            "detail": "真删选中的隔离区条目（手动删除不受保留期限制），执行后不可恢复；"
+            "确认时需显式 acknowledge_permanent: true",
         }
 
     def _quarantine_confirm(self, body: dict, store: dict, kind: str, what: str) -> dict:
@@ -3592,7 +3594,7 @@ class SidecarApp:
                 {"plan_id": plan["plan_id"], "items": planned},
                 op,
             )
-            result = safety.purge_quarantine_entries(items, roots)
+            result = safety.purge_quarantine_entries(items, roots, allow_unexpired=True)
             purged = [self._rel_lexical(e.location) for e in result["purged"]]
             skipped = [
                 {"path": self._rel_lexical(s["entry"].location), "reason": s["reason"]}

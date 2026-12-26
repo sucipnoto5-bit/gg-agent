@@ -219,8 +219,9 @@ export const api = {
     post<"quarantineRestoreConfirm">("/api/quarantine/restore/confirm", { plan_id, confirmed: true }),
   quarantineRestore: (plan_id: string, confirmation_token: string) =>
     post<"quarantineRestore">("/api/quarantine/restore", { plan_id, confirmation_token }),
-  quarantinePurgePlan: (paths?: string[]) =>
-    post<"quarantinePurgePlan">("/api/quarantine/purge/plan", paths ? { paths } : {}),
+  quarantinePurgePlan: (paths?: string[], all?: boolean) =>
+    post<"quarantinePurgePlan">(
+      "/api/quarantine/purge/plan", all ? { all: true } : paths ? { paths } : {}),
   quarantinePurgeConfirm: (plan_id: string) =>
     post<"quarantinePurgeConfirm">(
       "/api/quarantine/purge/confirm", { plan_id, confirmed: true, acknowledge_permanent: true }),

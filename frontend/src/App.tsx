@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   api,
   errorText,
@@ -1313,6 +1313,7 @@ function QuarantineCard({ refreshKey, onChanged }: { refreshKey: number; onChang
   const [loadError, setLoadError] = useState("");
   const [restorePlan, setRestorePlan] = useState<QuarantineRestorePlan | null>(null);
   const [purgePlan, setPurgePlan] = useState<QuarantinePurgePlan | null>(null);
+  const [purgeDetail, setPurgeDetail] = useState("");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -1354,18 +1355,27 @@ function QuarantineCard({ refreshKey, onChanged }: { refreshKey: number; onChang
                     <button disabled={busy} onClick={() => run(async () => {
                       setRestorePlan(await api.quarantineRestorePlan(entry.id));
                     })}>恢复…</button>
-                  ) : <span className="muted">{entry.restore_blocked_reason ?? "无法恢复"}</span>}
+                  ) : <span className="muted">{entry.restore_blocked_reason ?? "无法恢复"}</span>}{" "}
+                  <button disabled={busy} onClick={() => run(async () => {
+                    setPurgeDetail(`将永久删除该条目（${formatBytes(entry.size)}），执行后不可恢复。`);
+                    setPurgePlan(await api.quarantinePurgePlan([entry.path]));
+                  })}>删除…</button>
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
         {list.warnings.length > 0 && <ul className="muted">{list.warnings.map((w) => <li key={w}>{w}</li>)}</ul>}
-        {expiredOnly.length > 0 && <div className="row">
-          <button disabled={busy} onClick={() => run(async () => {
+        <div className="row">
+          {expiredOnly.length > 0 && <button disabled={busy} onClick={() => run(async () => {
+            setPurgeDetail("仅限超过保留期的条目；执行后不可恢复。");
             setPurgePlan(await api.quarantinePurgePlan());
-          })}>清理过期的 {expiredOnly.length} 项（真删）</button>
-        </div>}
+          })}>清理过期的 {expiredOnly.length} 项（真删）</button>}
+          <button disabled={busy} onClick={() => run(async () => {
+            setPurgeDetail("将永久删除隔离区里的全部条目，执行后不可恢复。");
+            setPurgePlan(await api.quarantinePurgePlan(undefined, true));
+          })}>清空隔离区…</button>
+        </div>
       </>}
     {/* 恢复确认：展示条目与落点，冲突时先说明不允许覆盖 */}
     {restorePlan && <SafetyConfirmModal
@@ -1395,7 +1405,7 @@ function QuarantineCard({ refreshKey, onChanged }: { refreshKey: number; onChang
           path: entry.original, size: entry.size, zone: "downloads",
         })),
         total_bytes: purgePlan.total_bytes,
-        detail: `仅限超过保留期（${purgePlan.retain_days} 天）的条目；执行后不可恢复。`,
+        detail: purgeDetail || purgePlan.detail,
       }}
       onClose={() => setPurgePlan(null)}
       onConfirm={async (planId: string) => {
@@ -1421,7 +1431,11 @@ const ZONE_LABELS: Record<string, string> = {
   ".quarantine": "隔离区",
 };
 
-function StorageLocationCard({ storage }: { storage: StorageReport }) {
+function StorageLocationCard({ storage, onScan, children }: {
+  storage: StorageReport;
+  onScan: () => void;
+  children?: ReactNode;
+}) {
   const [target, setTarget] = useState("");
   const [check, setCheck] = useState<any>(null);
   const [copied, setCopied] = useState("");
@@ -1444,7 +1458,7 @@ function StorageLocationCard({ storage }: { storage: StorageReport }) {
   };
   return (
     <section className="card">
-      <h2>文件存在哪</h2>
+      <h2>存储位置与空间占用</h2>
       {locError && <p className="error" role="alert">{locError}</p>}
       <p className="muted">
         当前工作区：<span className="mono">{storage.workspace}</span>
@@ -1456,19 +1470,31 @@ function StorageLocationCard({ storage }: { storage: StorageReport }) {
           {formatBytes(storage.disk.free_bytes)}；工作区占 {formatBytes(storage.total_bytes)}。
         </p>
       )}
-      <div className="zones">
-        {Object.entries(storage.zone_paths).map(([name, path]) => (
-          <div key={name} className="zone-path-row">
-            <span>{ZONE_LABELS[name] ?? name}</span>
-            <span className="mono zone-path">{path}</span>
-            <span>{formatBytes(storage.zones[name as keyof typeof storage.zones] ?? 0)}</span>
-            <button onClick={() => void copy(path)}>{copied === path ? "已复制" : "复制路径"}</button>
-            <button onClick={() => void runLoc(async () => { await api.openLocation(name as any); })}>
-              打开所在位置
-            </button>
-          </div>
-        ))}
+      <div className="row">
+        <button onClick={onScan}>扫描游戏区</button>
+        <span className="muted">工作区共 {formatBytes(storage.total_bytes)}</span>
       </div>
+      <h3>按文件夹</h3>
+      <p className="muted small">进度条表示占工作区总大小的比例（总量 {formatBytes(storage.total_bytes)}）。</p>
+      <div className="zones">
+        {Object.entries(storage.zones).map(([name, size]: [string, number]) => {
+          const path = storage.zone_paths[name as keyof typeof storage.zone_paths] ?? "";
+          const pct = storage.total_bytes > 0 ? Math.round((size / storage.total_bytes) * 100) : 0;
+          return (
+            <div key={name} className="zone-path-row">
+              <span>{ZONE_LABELS[name] ?? name}</span>
+              <span className="mono zone-path">{path}</span>
+              <span>{formatBytes(size)}（{pct}%）</span>
+              <progress value={storage.total_bytes ? size / storage.total_bytes : 0} max={1} />
+              <button onClick={() => void copy(path)}>{copied === path ? "已复制" : "复制路径"}</button>
+              <button onClick={() => void runLoc(async () => { await api.openLocation(name as any); })}>
+                打开所在位置
+              </button>
+            </div>
+          );
+        })}
+      </div>
+      {children}
       <h3>更改位置</h3>
       <p className="muted">
         填一个已经建好的目录（比如 D:\Games\gg-agent）。切换只是打开新位置，
@@ -1565,66 +1591,47 @@ function LibraryPage({ refreshKey }: any) {
 
   return (
     <>
-      {storage && <StorageLocationCard storage={storage} />}
-      <section className="card">
-        <h2>空间占用</h2>
-        <div className="row">
-          <button onClick={() => run(async () => { await api.scan(); reload(); })}>扫描游戏区</button>
-          {storage && <span className="muted">工作区共 {formatBytes(storage.total_bytes)}</span>}
-        </div>
-        {storage && (
-          <>
-            <h3>按文件夹</h3>
-            <p className="muted small">进度条表示占工作区总大小的比例（总量 {formatBytes(storage.total_bytes)}）。</p>
-            <div className="zones">
-              {Object.entries(storage.zones).map(([name, size]: [string, number]) => {
-                const pct = storage.total_bytes > 0 ? Math.round((size / storage.total_bytes) * 100) : 0;
-                return (
-                  <div key={name}>
-                    <span>{ZONE_LABELS[name] ?? name}</span>
-                    <progress value={storage.total_bytes ? size / storage.total_bytes : 0} max={1} />
-                    <span>{formatBytes(size)}（{pct}%）</span>
-                  </div>
-                );
-              })}
-            </div>
-            <h3>按游戏</h3>
-          </>
-        )}
-        {games.length ? (
-          <table>
-            <thead><tr><th>游戏与操作</th><th>大小</th><th>存档</th></tr></thead>
-            <tbody>
-              {games.map((g) => (
-                <tr key={g.path}>
-                  <td>
-                    {g.name}{!g.exists && <span className="error">（目录已不在）</span>}{" "}
-                    <button disabled={!g.exists} onClick={() => run(async () => setPrelaunch(await api.prelaunch(g.path)))}>
-                      启动前体检
-                    </button>{" "}
-                    <button disabled={!g.exists} onClick={() => run(async () => setUninstall(await api.uninstallPlan(g.path)))}>
-                      卸载…
-                    </button>
-                  </td>
-                  <td>{formatBytes(g.size_bytes)}</td>
-                  <td className="mono">{g.save_path ?? "—"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        ) : (
-          <p className="muted">还没登记游戏。解压时填「部署为游戏名」，或把游戏放进 games 区后扫描。</p>
-        )}
-        {prelaunch && <PrelaunchReportView report={prelaunch} onClose={() => setPrelaunch(null)} />}
-        {uninstall && <SafetyConfirmModal kind="uninstall" scope={uninstall} onClose={() => setUninstall(null)}
-          onConfirm={async planId => {
-            const receipt = await api.uninstallConfirm(planId);
-            const done = await api.uninstallExecute(planId, receipt.confirmation_token);
-            setNotice(`已把 ${done.game} 移入隔离区：${done.quarantined_to}`);
-            setUninstall(null);
-            reload();
-          }} />}
-      </section>
+      {storage && (
+        <StorageLocationCard
+          storage={storage}
+          onScan={() => run(async () => { await api.scan(); reload(); })}
+        >
+          <h3>按游戏</h3>
+          {games.length ? (
+            <table>
+              <thead><tr><th>游戏与操作</th><th>大小</th><th>存档</th></tr></thead>
+              <tbody>
+                {games.map((g) => (
+                  <tr key={g.path}>
+                    <td>
+                      {g.name}{!g.exists && <span className="error">（目录已不在）</span>}{" "}
+                      <button disabled={!g.exists} onClick={() => run(async () => setPrelaunch(await api.prelaunch(g.path)))}>
+                        启动前体检
+                      </button>{" "}
+                      <button disabled={!g.exists} onClick={() => run(async () => setUninstall(await api.uninstallPlan(g.path)))}>
+                        卸载…
+                      </button>
+                    </td>
+                    <td>{formatBytes(g.size_bytes)}</td>
+                    <td className="mono">{g.save_path ?? "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            <p className="muted">还没登记游戏。解压时填「部署为游戏名」，或把游戏放进 games 区后扫描。</p>
+          )}
+        </StorageLocationCard>
+      )}
+      {prelaunch && <PrelaunchReportView report={prelaunch} onClose={() => setPrelaunch(null)} />}
+      {uninstall && <SafetyConfirmModal kind="uninstall" scope={uninstall} onClose={() => setUninstall(null)}
+        onConfirm={async planId => {
+          const receipt = await api.uninstallConfirm(planId);
+          const done = await api.uninstallExecute(planId, receipt.confirmation_token);
+          setNotice(`已把 ${done.game} 移入隔离区：${done.quarantined_to}`);
+          setUninstall(null);
+          reload();
+        }} />}
 
       <QuarantineCard refreshKey={refreshKey + localRefresh} onChanged={reload} />
 

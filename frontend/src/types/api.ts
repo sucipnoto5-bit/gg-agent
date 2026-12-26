@@ -1152,7 +1152,7 @@ export interface ApiEndpoints {
   quarantineRestorePlan: Endpoint<{ path: string }, QuarantineRestorePlan>;
   quarantineRestoreConfirm: Endpoint<{ plan_id: string; confirmed: true }, QuarantinePlanToken>;
   quarantineRestore: Endpoint<QuarantineExecute, { restored: string; entry: string; operation_id: string }>;
-  quarantinePurgePlan: Endpoint<{ paths?: string[] }, QuarantinePurgePlan>;
+  quarantinePurgePlan: Endpoint<{ paths?: string[]; all?: boolean }, QuarantinePurgePlan>;
   quarantinePurgeConfirm: Endpoint<{ plan_id: string; confirmed: true; acknowledge_permanent: true }, QuarantinePlanToken>;
   quarantinePurge: Endpoint<QuarantineExecute, { purged: string[]; purged_bytes: number; skipped: { path: string; reason: string }[]; failed: { path: string; error: string }[]; operation_id: string }>;
   uninstallPlan: Endpoint<{ game: string }, UninstallPlan>;
