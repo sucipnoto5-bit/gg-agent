@@ -171,33 +171,81 @@ class ToolRegistry:
             recover=recover,
             should_cancel=should_cancel,
         )
-        self.ws.log("m2", "extract", op, "success", dest)
+        # 解不开/解出空文件不是成功：BCJ2 包在没有外部 7-Zip 时
+        # py7zr 列得出清单、解不出内容，以前这里无条件记 success，
+        # 任务层跟着报 done、files=[]。ok=False 让调用方如实失败，
+        # 诊断（人话原因+下一步）在 failures 里原样带出。
+        ok = not r.failures and bool(r.files)
+        self.ws.log("m2", "extract", op, "success" if ok else "failed", dest)
         return {
+            "ok": ok,
             "files": [str(p) for p in r.files],
             "layers": r.layers,
             "reports": r.reports,
             "details": r.details,
+            "failures": r.failures,
             "dest": str(dest),
             "operation_id": op,
         }
 
-    def deploy(self, extracted: str, game_name: str, op: str | None = None) -> dict:
-        import shutil
+    @staticmethod
+    def _has_deployable_file(src: Path) -> bool:
+        """有没有能入库的文件：隔离区/暂存是内部状态，不算游戏内容。"""
+        return any(
+            p.is_file()
+            and not p.is_symlink()
+            and not any(
+                part.casefold() == ".quarantine" or part.startswith(".staging-")
+                for part in p.relative_to(src).parts
+            )
+            for p in src.rglob("*")
+        )
 
-        op = op or uuid.uuid4().hex[:12]
+    def _check_deployable(self, extracted: str, game_name: str) -> tuple[Path, Path]:
+        """deploy/deploy_plan 共用校验：隔离区和空目录不得入库为游戏。
+
+        解压失败的残留进 extracted/.quarantine，以前 deploy 不拦，
+        隔离区整棵能被 copytree 成一个「游戏」并登记进游戏库。
+        """
         if (
             game_name in ("", ".", "..")
             or "/" in game_name
             or "\\" in game_name
             or ":" in game_name
+            or game_name.casefold() == ".quarantine"
         ):
             raise ConfirmationRequired("游戏名含路径分隔符，拒绝（路径穿越）")
         src, dest = Path(extracted), self.ws.root / "games" / game_name
+        if any(part.casefold() == ".quarantine" for part in src.parts):
+            raise ConfirmationRequired(
+                "这是隔离区目录（解压失败/清理的残留），不能部署为游戏。"
+                "先看解压失败的原因，修好后重新解压再部署"
+            )
         if not src.is_dir():
             raise FileNotFoundError(f"解压产物不存在: {src}")
+        if not self._has_deployable_file(src):
+            raise ConfirmationRequired(
+                "这个目录里没有可部署的游戏文件（空目录，或只有隔离区残留），"
+                "不能入库为游戏。先确认解压真的成功了"
+            )
         if dest.exists():
             raise ConfirmationRequired("游戏区已有同名目录，覆盖需用户确认")
-        shutil.copytree(src, dest)
+        return src, dest
+
+    def deploy(self, extracted: str, game_name: str, op: str | None = None) -> dict:
+        import shutil
+
+        op = op or uuid.uuid4().hex[:12]
+        src, dest = self._check_deployable(extracted, game_name)
+        # 游戏目录里嵌的隔离区（嵌套解压的中间包残留）不跟着入库；
+        # Windows 文件名不分大小写，ignore 也按 casefold 判
+        shutil.copytree(
+            src,
+            dest,
+            ignore=lambda _dir, names: [
+                n for n in names if n.casefold() == ".quarantine" or n.startswith(".staging-")
+            ],
+        )
         with db.connect(self.ws.db_path) as conn:
             size = sum(p.stat().st_size for p in dest.rglob("*") if p.is_file())
             conn.execute(
@@ -214,9 +262,7 @@ class ToolRegistry:
     # GUI/CLI 能经 issue_confirmation 签发，外部 Agent 自取自用不了）。
     def _store_plan(self, plan: dict) -> None:
         now = time.time()
-        for key in [
-            k for k, v in self._plans.items() if now - v["created_at"] > PLAN_TTL_SECONDS
-        ]:
+        for key in [k for k, v in self._plans.items() if now - v["created_at"] > PLAN_TTL_SECONDS]:
             self._plans.pop(key, None)
         self._plans[plan["plan_id"]] = {"plan": plan, "created_at": now}
 
@@ -282,20 +328,9 @@ class ToolRegistry:
         return self.extract(params["archive"])
 
     def deploy_plan(self, extracted: str, game_name: str) -> dict:
-        # 计划阶段就做与 deploy 相同的校验：路径穿越和覆盖冲突在这里
-        # 报出来，别等用户确认完才炸。
-        if (
-            game_name in ("", ".", "..")
-            or "/" in game_name
-            or "\\" in game_name
-            or ":" in game_name
-        ):
-            raise ConfirmationRequired("游戏名含路径分隔符，拒绝（路径穿越）")
-        src, dest = Path(extracted), self.ws.root / "games" / game_name
-        if not src.is_dir():
-            raise FileNotFoundError(f"解压产物不存在: {src}")
-        if dest.exists():
-            raise ConfirmationRequired("游戏区已有同名目录，覆盖需用户确认")
+        # 计划阶段就做与 deploy 相同的校验：路径穿越、隔离区/空目录
+        # 和覆盖冲突在这里报出来，别等用户确认完才炸。
+        src, dest = self._check_deployable(extracted, game_name)
         params = {"extracted": str(src), "game_name": game_name}
         return self._make_plan(
             "deploy",
@@ -557,5 +592,8 @@ def run_pipeline(ws: Workspace, source: str, game_name: str) -> dict:
             return {"ok": False, "stage": "download", **r}
         archive = r["path"]
     ex = reg.extract(archive, op)
+    if not ex["ok"]:
+        # 解不开/空文件不部署：以前照常 deploy，隔离区/空目录能入库
+        return {"ok": False, "stage": "extract", "operation_id": op, "extract": ex}
     dep = reg.deploy(ex["dest"], game_name, op)
     return {"ok": True, "operation_id": op, "extract": ex, "deploy": dep}

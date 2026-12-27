@@ -115,6 +115,7 @@ API_ERROR_CODES = [
     "plan_not_found",
     "provider_not_qr",
     "quarantine_entry_not_found",
+    "quarantine_not_deployable",
     "repair_plan_stale",
     "restore_conflict",
     "restore_failed",

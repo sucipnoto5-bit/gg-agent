@@ -1979,6 +1979,14 @@ class SidecarApp:
 
     def deploy(self, body: dict) -> dict:
         src = self.zone_path(body.get("extracted"), ("extracted",), field="extracted", kind="dir")
+        if any(part.casefold() == ".quarantine" for part in src.parts):
+            # 解压失败残留在 extracted/.quarantine；它不是游戏产物，
+            # 以前能被整棵部署进游戏区并登记（BCJ2 假成功实测）。
+            raise _bad(
+                "quarantine_not_deployable",
+                "这是隔离区目录（解压失败/清理的残留），不能部署为游戏。"
+                "先看解压失败的原因，修好后重新解压再部署",
+            )
         name = body.get("game_name")
         if not isinstance(name, str) or not name.strip():
             raise _bad("invalid_game_name", "game_name 不能为空")
@@ -2508,11 +2516,51 @@ class SidecarApp:
                 "layers": result["layers"],
                 "reports": result["reports"],
                 "details": result.get("details", []),
+                "failures": result.get("failures", []),
                 "operation_id": result["operation_id"],
                 "password_source": password_source,
                 "deployed": None,
                 "quarantined_previous_dest": quarantined_previous,
             }
+            if not result.get("ok", bool(result["files"])):
+                # 解不开/空文件如实失败，绝不报 done：BCJ2 包没外部
+                # 7-Zip 时清单列得出、内容解不出，以前 job=done、
+                # files=[]，带 deploy_as 还误报 dest 不存在。诊断
+                # （人话原因+下一步）进 error，GUI 直接能显示；
+                # 已解出的部分文件留在 dest，不部署、不真删。
+                failures = result.get("failures") or []
+                first = failures[0] if failures else {}
+                diagnosis = first.get("diagnosis") or {}
+                if failures:
+                    code = diagnosis.get("code") or "extract_failed"
+                    message = first.get("degraded") or "解压失败"
+                else:
+                    code = "extract_empty"
+                    message = (
+                        "包解开了，但里面没有文件，没什么可入库的。"
+                        "确认下的是完整游戏包，或换个源重新下载"
+                    )
+                    diagnosis = {
+                        "code": code,
+                        "message": "包里没有文件",
+                        "suggestion": "确认下的是完整游戏包，或换个源重新下载",
+                        "detail": "",
+                        "recoverable": False,
+                    }
+                raise ApiError(
+                    422,
+                    code,
+                    message,
+                    {
+                        "diagnosis": diagnosis,
+                        "failures": failures,
+                        "reports": result["reports"],
+                        "details": result.get("details", []),
+                        "files": out["files"],
+                        "dest": out["dest"],
+                        "layers": result["layers"],
+                    },
+                )
             if deploy_as:
                 check_cancel(should_cancel)  # 部署前最后一道：部署后不回滚
                 self._update_job(job, message=f"部署到游戏区：{deploy_as}")

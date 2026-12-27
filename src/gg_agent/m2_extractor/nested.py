@@ -23,6 +23,10 @@ class NestedResult:
     layers: int = 0
     reports: list[str] = field(default_factory=list)
     details: list[dict] = field(default_factory=list)  # 逐包诊断/救援/改名，侧车透传
+    # 逐包失败（结构化）：reports 是给人看的句子，调用方判成败要看这里。
+    # 以前失败只进 reports，任务层照常报 done、files=[]（BCJ2 无外部
+    # 7-Zip 时实测），假成功就是这么来的。
+    failures: list[dict] = field(default_factory=list)
 
 
 def extract_nested(
@@ -51,11 +55,19 @@ def extract_nested(
     def one(path: Path, out: Path, depth: int) -> None:
         check_cancel(should_cancel)
         if depth > max_depth:
+            msg = f"嵌套太深（超过 {max_depth} 层），这一层没解：{path.name}"
             result.reports.append(f"深度超限停止: {path.name}")
+            result.failures.append(
+                {"archive": path.name, "depth": depth, "degraded": msg, "diagnosis": None}
+            )
             return
         vol = check_volumes(path)
         if vol and not vol.complete:
+            msg = f"分卷不完整：{vol.base} 缺第 {vol.missing} 卷，补齐了再解"
             result.reports.append(f"分卷缺卷 {vol.base}: 缺 {vol.missing}，不硬解压")
+            result.failures.append(
+                {"archive": path.name, "depth": depth, "degraded": msg, "diagnosis": None}
+            )
             return
         pwd = password_for(path) if password_for else None
         if on_progress:
@@ -87,6 +99,14 @@ def extract_nested(
             result.reports.append(f"{path.name}: {w['message']}。{w['suggestion']}")
         if r.degraded:
             result.reports.append(f"{path.name}: {r.degraded}")
+            result.failures.append(
+                {
+                    "archive": path.name,
+                    "depth": depth,
+                    "degraded": r.degraded,
+                    "diagnosis": r.diagnosis,
+                }
+            )
             return
         result.layers = max(result.layers, depth)
         if on_progress:
