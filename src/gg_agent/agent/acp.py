@@ -32,6 +32,8 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from gg_agent.agent.skills import build_skills_prefix
+
 PROTOCOL_VERSION = 1
 PERMISSION_TIMEOUT_SECONDS = 600.0
 # 单个模型触发限流/配额 429 时，最多额外尝试的候选模型数（防止遍历几十个模型刷请求）
@@ -588,6 +590,7 @@ class AgentSession:
     client: AcpClient | None = None
     pending: dict[str, _PendingPermission] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
+    prompts_sent: int = 0
 
     def public(self, after_seq: int = 0) -> dict:
         with self.lock:
@@ -855,6 +858,13 @@ class AgentSessionManager:
             {"text": text, **({"handoff_chars": len(handoff_clean)} if handoff_clean else {})},
         )
         wire_text = build_handoff_prompt(text, handoff_clean) if handoff_clean else text
+        # 技能剧本（P1-1）：会话首条 prompt 前注入已启用技能的前缀。
+        # 只编排不赋权：技能文本不改任何工具的权限模型。
+        if session.prompts_sent == 0:
+            skills_prefix = build_skills_prefix(self.workspace_root)
+            if skills_prefix:
+                wire_text = f"{skills_prefix}\n\n{wire_text}"
+        session.prompts_sent += 1
 
         def prompt_once() -> dict:
             return session.client.request(

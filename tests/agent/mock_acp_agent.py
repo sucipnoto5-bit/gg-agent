@@ -91,17 +91,31 @@ def handle_prompt(rid, params):
     session_id = params.get("sessionId")
     text = "".join(p.get("text", "") for p in params.get("prompt", []) if p.get("type") == "text")
     _cancelled.clear()
-    if "全模型限流" in text:
+    # 剥掉技能剧本前缀块（P1-1）：前缀里会出现「慢」「权限」等触发词，
+    # 不剥会让 mock 误触发。块以「【技能剧本」开头、尾哨兵行结束。
+    sentinel = "—— 技能剧本结束 ——"
+    start = text.find("【技能剧本")
+    if start >= 0:
+        end = text.find(sentinel, start)
+        if end >= 0:
+            text = text[end + len(sentinel) :].lstrip()
+    # 触发判定按「行级子串」：技能前缀块已在上方剥离，不会误触发。
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+
+    def hit(word: str) -> bool:
+        return any(word in ln for ln in lines)
+
+    if hit("全模型限流"):
         _quota_error(rid)
         return
-    if "限流切换" in text and _current_model != "mock-flash":
+    if hit("限流切换") and _current_model != "mock-flash":
         _quota_error(rid)
         return
-    if "只查模型" in text:
+    if hit("只查模型"):
         chunk(session_id, f"当前模型：{_current_model}")
         send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
         return
-    if "慢" in text:
+    if hit("慢"):
         chunk(session_id, "开始慢任务…")
         _cancelled.wait(30)
         send(
@@ -112,7 +126,7 @@ def handle_prompt(rid, params):
             }
         )
         return
-    if "权限" in text:
+    if hit("权限"):
         slot = request(
             "session/request_permission",
             {
@@ -126,10 +140,10 @@ def handle_prompt(rid, params):
         )
         outcome = (slot.get("result") or {}).get("outcome") or {}
         chunk(session_id, f"权限结果：{json.dumps(outcome, ensure_ascii=False)}")
-    elif "越界读" in text:
+    elif hit("越界读"):
         slot = request("fs/read_text_file", {"sessionId": session_id, "path": "/etc/passwd"})
         chunk(session_id, f"越界读结果：{'被拒' if 'error' in slot else '居然读到了'}")
-    elif "写文件" in text:
+    elif hit("写文件"):
         slot = request(
             "fs/write_text_file",
             {
@@ -139,7 +153,7 @@ def handle_prompt(rid, params):
             },
         )
         chunk(session_id, f"写文件结果：{'失败' if 'error' in slot else '成功'}")
-    elif "MCP" in text:
+    elif hit("MCP"):
         chunk(session_id, f"mcpServers={json.dumps(_mcp_servers, ensure_ascii=False)}")
     else:
         chunk(session_id, "收到：")
