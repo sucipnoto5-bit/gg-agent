@@ -163,8 +163,7 @@ def run_hook_check(stage: Stage, port: int, window: float) -> dict:
         stage.detail = f"未连上 Luna 网络服务（端口 {port}）；{verdict.get('detail', '')}"
     else:
         stage.detail = (
-            f"窗口结束仍在等待（{verdict.get('detail', '')}）；"
-            "请在 Luna 里手动确认 HOOK 选进程"
+            f"窗口结束仍在等待（{verdict.get('detail', '')}）；请在 Luna 里手动确认 HOOK 选进程"
         )
     return verdict
 
@@ -175,14 +174,17 @@ def main() -> int:
     parser.add_argument("--archive", required=True, help="待验收压缩包路径（真实样本显式传入）")
     parser.add_argument("--game-name", default=None, help="入库游戏名（缺省取解压出的目录名）")
     parser.add_argument(
-        "--skip-launch", action="store_true",
+        "--skip-launch",
+        action="store_true",
         help="只跑到入库，不启动游戏与 HOOK 判定",
     )
     parser.add_argument("--report", default=None, help="结构化 JSON 报告输出路径")
     parser.add_argument("--timeout", type=int, default=15, help="启动后进程存活观察秒数（默认 15）")
     parser.add_argument("--hook-port", type=int, default=DEFAULT_PORT, help="Luna 网络服务端口")
     parser.add_argument(
-        "--hook-window", type=float, default=15.0,
+        "--hook-window",
+        type=float,
+        default=15.0,
         help="HOOK 判定窗口秒数（默认 15）",
     )
     args = parser.parse_args()
