@@ -67,17 +67,19 @@ Tauri 桌面壳不走这条路：token 由 Rust 侧车启动时生成，前端�
 | `GET`/`POST /api/library/launch/profile` | 每游戏启动记忆：区域/时区/工具/profile GUID/参数/管理员。GET 带 `?game=`，POST 部分更新、未知字段 422 |
 | `POST /api/library/launch/feedback` | 回报启动结果 `{game, tool, outcome, error_text?}`：失败分类成人话（profile 解析/缺运行库/时区无效/杀软隔离/位数/权限）并给出排除该工具的下一环计划 |
 | `POST /api/extract/plan` | 只读检查：格式/后端/清单/加密/缺卷/安全拦截原因。`container` 说包藏在哪儿（图种/MP4/PDF 等尾部拼包/自解压），`diagnosis` 给失败分类和下一步，`volume_repair` 给分卷改名修复计划，`name_changes` 和条目的 `mapped_name` 说 Windows 名字映射会改什么，`password_hint_sources` 只报密码候选的来源不报值；可带 `share_text` |
-| `POST /api/extract/jobs` | 异步解压（可带密码、可 `deploy_as` 解完直接部署），202 + 任务。损坏包默认 422 带诊断，明确 `recover: true` 才逐文件救援，结果 `details` 里有救回/残缺/丢失清单 |
+| `POST /api/extract/jobs` | 异步解压（可带密码、可 `deploy_as` 解完直接部署），202 + 任务。损坏包默认 422 带诊断，明确 `recover: true` 才逐文件救援，结果 `details` 里有救回/残缺/丢失清单。带 `pwd_library: true` 才会用社区密码库（见下面「社区密码库」），不带就不联网 |
 | `POST /api/extract/volumes/verify` | 逐卷哈希校验（异步任务）：粘贴校验列表点名坏卷/缺卷/多余卷 |
 | `POST /api/extract/volumes/repair` | 执行确认过的分卷改名计划：把计划的 `renames` 原样带回来，服务端重算对不上就 409，绝不覆盖已有文件 |
-| `GET /api/passwords` | 密码库元数据（id/站点模式/来源/备注/创建时间）+ 凭证后端与内置字典实情。**不解密**，连明文长度都没有 |
+| `GET /api/passwords` | 密码库元数据（id/站点模式/来源/备注/创建时间）+ 凭证后端与内置字典实情 + 社区密码库指向哪个端点。**不解密**，连明文长度都没有 |
 | `POST /api/passwords` | 加一条（`site_pattern`/`password`/`note?`），201。凭证后端不可用时 503，不降级明文 |
 | `POST /api/passwords/<id>/reveal` | 唯一的明文出口，响应 `Cache-Control: no-store`，审计只记 id |
 | `POST /api/passwords/<id>/delete` | 真删这条；Linux 上先清系统钥匙串里的真值，清不掉如实回 `keyring_cleared: false` |
 | `POST /api/passwords/check` | 逐条试解密，只报哪几条读不了。显式的，因为解密可能弹钥匙串解锁 |
 | `GET /api/jobs` · `GET /api/jobs/<id>` | 任务表落 SQLite 持久化（重启后还在）：`status`/`kind`/`since`/`until` 筛选 + `limit`（默认 100、上限 500）/`offset` 分页，回 `{jobs,total,limit,offset}`；侧车重启时上个进程未跑完的 queued/running 标 `failed`/`interrupted` 可重试 |
 | `POST /api/jobs/<id>/cancel` | 协作式取消：queued 立即 `cancelled`（200），running 置取消事件等检查点停下（202，`cancel_requested=true`）；已 cancelled 幂等 200，done/failed 409。检查点覆盖下载逐块、解压逐成员/子进程 kill/层边界；py7zr 单包内、部署拷贝中途停不下，晚到的取消按 done+说明处理，不假装即时 |
-| `POST /api/jobs/<id>/retry` | 只重试 failed/cancelled，用原参数新建任务带 `retry_of`。密码/提取码不落库：extract 可在 body 带 `password`，网盘任务要把分享文案重新贴在 `text` 里；同步校验不过直接回那个错误，不造注定失败的任务行 |
+| `POST /api/jobs/<id>/retry` | 只重试 failed/cancelled，用原参数新建任务带 `retry_of`。密码/提取码不落库：extract 可在 body 带 `password`，网盘任务要把分享文案重新贴在 `text` 里；同步校验不过直接回那个错误，不造注定失败的任务行。社区密码库的开关（`pwd_library` / `share_typed_password`）同样不落库，重试时重新带 |
+| `POST /api/jobs/<id>/share-password` | 把这次解压用的密码分享到社区密码库，只收任务 id。密码取自解压成功时留在侧车内存里的 30 分钟短期凭据；没有凭据 409 `no_offer`，已分享 409 `already_shared`，没配端点 503 `not_configured`，服务端没收下 502 `share_failed` |
+| `POST /api/jobs/<id>/remember-password` | 把这次解压用的密码存进本机密码库，站点模式先填压缩包名。已存过 409 `already_remembered`；没有凭证后端 503，不降级明文 |
 | `POST /api/downloads/detect` | 文案里识别直链和网盘链接+提取码 |
 | `POST /api/downloads` · `GET /api/downloads` | 直链下载任务（续传/校验/进度）、任务列表 |
 | `POST /api/downloads/qr/start` · `GET /api/downloads/qr/poll?provider=&qr_id=` | 网盘扫码登录（没配 pan-engine 回 501）：出码回 `{id,image,hint}`，`image` 是 PNG dataURL、可能为空；拿 `id` 轮询，`state` 是 `waiting/scanned/confirmed/expired/rejected`，只有 `confirmed` 算登录生效（带回 `account`，不含令牌） |
@@ -153,13 +155,44 @@ Tauri 桌面壳不走这条路：token 由 Rust 侧车启动时生成，前端�
 - **内置字典首批内容已落地。** 侧车启动时读 `assets/pwd_dict/builtin.json`
   （`GG_AGENT_BUILTIN_PWD_DICT` 可指别处），首批社区通用密码已随 2026-12-22
   拍板进仓库，内容与来源逐项标注在 `assets/pwd_dict/README.md`；文件不在就是
-  空字典，文件坏了按空字典跑并在状态里报错，不拖垮解压。本地字典文件
-  （`*.txt` 字典攻击）与可选共享密码库指纹查询（只发文件 MD5，
-  `endpoints.json` 不配置即零网络请求）也已接，顺序是密码本 → 本地字典 →
-  共享库，细则同见该 README。⚠️ wheel 本身不含仓库 `assets/`，将来打包真要
-  带字典时，得把文件放进包内 assets 或由启动方设那个环境变量，别指望它自己跟过去。
+  空字典，文件坏了按空字典跑并在状态里报错，不拖垮解压。找文件的顺序是
+  源码仓库 → 打包产物（`_internal/assets/`，`release.yml` 用 `--add-data` 放进去的）
+  → 包内 assets。以前漏了打包产物这一处，发布版里字典明明打进去了却按空字典跑
+  （`/api/passwords` 自报 0 条）。wheel 本身不含仓库 `assets/`，这一点没变。
+  本机没有凭证后端时（macOS、没装 `secret-tool` 的 Linux）用户库读不了，但内置
+  字典不依赖钥匙串，照样试，命中记为 `builtin`。本地字典文件（`*.txt` 字典攻击）、
+  社区密码库（见下）与可选的共享密码库指纹查询（只发文件 MD5，
+  `endpoints.json` 不配置即零网络请求）也都接了，顺序是密码本 → 本地字典 →
+  社区密码库 → 共享库，上一级命中就不碰下一级。细则同见该 README。
 - **没凭证后端就存不了。** Linux 没装 `secret-tool` 时加密码回 503 并说明原因，
   密码只能每次填在解压表单里。我们不会退而求其次存明文。
+
+### 社区密码库
+
+匿名的小服务（`services/pwd-library`，Cloudflare Worker + D1），存「压缩包指纹 →
+密码」，靠用户解压成功后分享攒起来。设计取舍见 `docs/adr/0004-community-pwd-library.md`。
+侧车这边只做三件事，全部要界面带 `pwd_library: true` 才发生，别的调用方（Agent/MCP、
+CLI）不带这个标记就不联网：
+
+- **查。** 前面几级都没中时，发哈希前 4 位取回一个桶，在本地按完整哈希筛，当候选
+  去试。命中记为 `password_source: "community"`。
+- **传。** 解压成功后，按开关自动分享。密码是从分享文案、包注释、包内/包旁说明里
+  抽出来的算「公开口令」，开关一开就自动传；用户手输的要另带
+  `share_typed_password: true`。密码来自密码本、内置字典、本地字典、社区库的不传。
+  结果里回 `password_share`（`kind` / `shared` / `auto` / `offer` / `reason`），
+  里面没有密码。
+- **回报。** 社区库给的候选，命中报能用、之前试过的报不能用；全部试错也报（解压
+  随后失败也照报），不然坏条目下架不了。后台线程里发，不拖任务。
+
+任务结果、任务记录、op_log、错误消息里都没有密码。两个按钮走两个端点
+（`share-password` / `remember-password`），只收任务 id，密码取自解压成功时留在侧车
+内存里的 30 分钟短期凭据，侧车一重启就没了。
+
+端点从哪来：环境变量 `GG_AGENT_PWD_LIBRARY_URL`，其次
+`assets/pwd_dict/community.json`（`{"endpoint": "https://…"}`），都没有就是不联网。
+只认 https，本机回环的 http 只给自建和测试用。`GET /api/status` 的
+`capabilities.pwd_library` 和 `GET /api/passwords` 都回端点和它的来源，界面照实显示。
+算键要把整个压缩包读一遍（大包几秒），结果按路径/大小/修改时间缓存，重试不重算。
 
 Windows DPAPI 的真存取、GNOME Keyring 的解锁提示和 `clear` 退出码都还没在真机
 上跑过；Linux 这边用假 `secret-tool` 验了完整协议链路（见下面的测试）。
