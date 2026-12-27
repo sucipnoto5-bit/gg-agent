@@ -75,6 +75,31 @@ Agent 窗口（AppShell / AgentWorkspace）
 - 完整交接规则、自动化用例索引、CodeBuddy ↔ AtomCode 界面验收步骤与 API 核验脚本见
   [docs/agent-handoff-testing.md](agent-handoff-testing.md)。
 
+## 技能剧本（`skills/`，#198 / P1-1）
+
+`skills/` 目录是随任务下发给内核的标准化剧本包（MIT，自研），按业务域给 Agent
+固定工具链路，避免对 19 个 MCP 工具自由发挥。当前四个技能：
+
+| 技能 | 覆盖范围 |
+|---|---|
+| `computer-control` | 受控操作电脑：每步先说明再执行，破坏性动作等用户确认 |
+| `download-extract-library` | 下载 → 解压 → 入库 → 启动前体检 |
+| `translate` | 侦察 → 取原文 → 译 → 装回 → 复核（Ren'Py / Unity Localization） |
+| `troubleshoot` | 启动失败/报错排查：先收集证据再动手 |
+
+每份 `SKILL.md` 固定结构：`name`、`description`（触发条件）、`prerequisites`、
+`workflow`（有序步骤 + 工具名与参数示例）、`safety_rules`、`failure_modes`、`acceptance`。
+
+- **启用条件**：工作区同级 `.gg-agent/skills.json` 的 `{"enabled": ["<技能名>", …]}`；
+  缺省全开。设置页「技能剧本」区（`McpPanel.tsx`）提供开关，状态记忆在
+  `localStorage`（key `gga.skills.enabled`），不把技能内容写进游戏目录。
+- **注入方式**：ACP `session/new` 后、首条 `session/prompt` 前，把已启用技能文本
+  作为上下文前缀拼进线上文本（复用 `build_handoff_prompt` 的包装方式，不新增侧车
+  HTTP 端点）。
+- **边界（必须）**：**技能只编排，不赋权**。SKILL.md 只是提示词材料，不改变任何
+  工具的权限模型；破坏性工具一律 `*_plan` + 本地确认产生一次性 `confirmation_token`
+  两段门，技能不得绕过 `core.safety`。
+
 ## 下载页需要人工验证时
 
 「获取游戏」识别樱之歌的游戏详情页和自建下载确认页，提供「在浏览器打开下载页」。

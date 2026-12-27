@@ -14,11 +14,38 @@ export type McpServer = {
   note: string;
 };
 
+/** 技能剧本（skills/ 目录）：只编排工具调用顺序，不赋权（P1-1）。 */
+type SkillDef = { id: string; name: string; description: string };
+const SKILLS: SkillDef[] = [
+  { id: "computer-control", name: "computer-control", description: "受控操作电脑的剧本：每一步先说明再执行，破坏性动作等你确认" },
+  { id: "download-extract-library", name: "download-extract-library", description: "下载→解压→入库→启动前体检剧本" },
+  { id: "translate", name: "translate", description: "侦察→取原文→译→装回→复核的游戏翻译剧本" },
+  { id: "troubleshoot", name: "troubleshoot", description: "启动失败/报错的排查剧本：先收集证据再动手" },
+];
+
+const SKILLS_STORAGE_KEY = "gga.skills.enabled";
+
+function readEnabledSkills(): string[] {
+  try {
+    const raw = window.localStorage.getItem(SKILLS_STORAGE_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : null;
+    if (Array.isArray(parsed)) return parsed.filter((x): x is string => typeof x === "string");
+  } catch { /* 无痕模式等读不到就用默认全开 */ }
+  return SKILLS.map(s => s.id);
+}
+
+function writeEnabledSkills(ids: string[]) {
+  try {
+    window.localStorage.setItem(SKILLS_STORAGE_KEY, JSON.stringify(ids));
+  } catch { /* 存不进去就只用本次会话内状态 */ }
+}
+
 /** 内置 MCP 开关（#101）：安装即带，用户可逐个关；第三方标注下载与许可证。 */
 export function McpPanel() {
   const t = useT();
   const [servers, setServers] = useState<McpServer[] | null>(null);
   const [error, setError] = useState("");
+  const [enabledSkills, setEnabledSkills] = useState<string[]>(() => readEnabledSkills());
   useEffect(() => {
     let active = true;
     request<{ servers: McpServer[] }>("GET", "/api/agent/mcp-servers")
@@ -37,26 +64,52 @@ export function McpPanel() {
       setError(e instanceof Error ? e.message : t("切换失败"));
     }
   }
+  function toggleSkill(skill: SkillDef) {
+    const next = enabledSkills.includes(skill.id)
+      ? enabledSkills.filter(id => id !== skill.id)
+      : [...enabledSkills, skill.id];
+    setEnabledSkills(next);
+    writeEnabledSkills(next);
+  }
   if (error) return <p role="alert">{error}</p>;
   if (!servers) return <p>{t("正在读取内置 MCP…")}</p>;
   // #140：MCP/ACP 属实验功能，默认折叠，状态记忆在 localStorage。
-  return <ExperimentalSection storageKey="mcp-servers" title={t("内置 MCP / ACP")}>
-    <p>{t("Agent 会话启动时挂载已启用项。破坏性操作仍需你确认。")}</p>
-    <ul>
-      {servers.map(server => <li key={server.id}>
-        <label>
-          <input
-            type="checkbox"
-            checked={server.enabled}
-            onChange={() => void toggle(server)}
-            aria-label={t("启用 {name}", { name: server.name })}
-          />
-          <strong>{server.name}</strong>
-        </label>
-        <div>{server.description}</div>
-        <small>{server.builtin ? t("随安装包内置") : t("第三方")} · {server.license}
-          {server.note ? ` · ${server.note}` : ""}</small>
-      </li>)}
-    </ul>
-  </ExperimentalSection>;
+  return <>
+    <ExperimentalSection storageKey="mcp-servers" title={t("内置 MCP / ACP")}>
+      <p>{t("Agent 会话启动时挂载已启用项。破坏性操作仍需你确认。")}</p>
+      <ul>
+        {servers.map(server => <li key={server.id}>
+          <label>
+            <input
+              type="checkbox"
+              checked={server.enabled}
+              onChange={() => void toggle(server)}
+              aria-label={t("启用 {name}", { name: server.name })}
+            />
+            <strong>{server.name}</strong>
+          </label>
+          <div>{server.description}</div>
+          <small>{server.builtin ? t("随安装包内置") : t("第三方")} · {server.license}
+            {server.note ? ` · ${server.note}` : ""}</small>
+        </li>)}
+      </ul>
+    </ExperimentalSection>
+    <ExperimentalSection storageKey="skills" title={t("技能剧本")}>
+      <p>{t("已启用技能会作为剧本注入 Agent 会话首条消息：规定工具调用顺序与确认时机。技能只编排不赋权，破坏性操作仍走计划卡 + 本地确认。后端开关文件为工作区 .gg-agent/skills.json。")}</p>
+      <ul>
+        {SKILLS.map(skill => <li key={skill.id}>
+          <label>
+            <input
+              type="checkbox"
+              checked={enabledSkills.includes(skill.id)}
+              onChange={() => toggleSkill(skill)}
+              aria-label={t("启用 {name}", { name: skill.name })}
+            />
+            <strong>{skill.name}</strong>
+          </label>
+          <div>{skill.description}</div>
+        </li>)}
+      </ul>
+    </ExperimentalSection>
+  </>;
 }
