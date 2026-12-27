@@ -119,11 +119,14 @@ export function useAgentSession() {
 
   useEffect(() => {
     let active = true;
+    // 依赖留空：t 引用若随渲染变化，会让请求完成时 active 已变 false，
+    // setKernels 永不执行、页面永远停在「正在检测 Agent 内核…」。
     api.agentKernels().then(k => { if (active) setKernels(k); }).catch(() => {
       if (active) setKernels({ kernels: [], available: false, fallback: t("侧车未连接，当前使用本地指令。") });
     });
     return () => { active = false; };
-  }, [t]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   function clear() {
     generation.current++;
