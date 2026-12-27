@@ -25,6 +25,7 @@ export interface SidecarStatus {
     pan_engine: Capability;
     luna_translator: Capability;
     localization_search: Capability;
+    pwd_library: PwdLibraryStatus;
   };
   user_notice: string;
 }
@@ -273,6 +274,20 @@ export type VolumeVerifyReport = {
 
 export type VolumeVerifyJob = Job<VolumeVerifyReport> & { kind: "volume-verify" };
 
+/** 解压成功后关于「这次用的密码分不分享」的回执（里面没有密码）。 */
+export type PasswordShare = {
+  /** typed：用户手输的；public：分享文案、压缩包注释、说明文件里公开写的。 */
+  kind: "typed" | "public";
+  /** 已经分享到社区密码库。 */
+  shared: boolean;
+  /** 是自动分享的，不是用户点的。 */
+  auto: boolean;
+  /** 还能手动分享 / 存进本机密码库（侧车留着短期凭据，过期就没了）。 */
+  offer: boolean;
+  /** 没分享的原因；分享成功时为 null。 */
+  reason: string | null;
+};
+
 export type ExtractResult = {
   archive: string | null;
   dest: string | null;
@@ -281,6 +296,8 @@ export type ExtractResult = {
   reports: string[];
   operation_id: string;
   deployed: DeployResult | null;
+  // 解压时没用密码，或密码来自本机密码库、内置字典、社区库时不带：那些另有来路，说不清能不能公开。
+  password_share?: PasswordShare | null;
 };
 
 export interface PatchAnnotation {
@@ -591,10 +608,13 @@ export interface PasswordEntry {
   note: string;
   created_at: string;
 }
+/** 社区密码库指向哪里。开关本身在界面上（不落侧车），这里只报端点和它的来路。 */
+export type PwdLibraryStatus = { endpoint: string | null; source: "env" | "config" | "none"; detail: string };
 export interface VaultState {
   entries: PasswordEntry[];
   backend: { name: string | null; available: boolean; detail: string };
   builtin: { patterns: number; entries: number; path: string; error: string | null; detail: string };
+  pwd_library: PwdLibraryStatus;
 }
 
 export type Severity = "ok" | "info" | "warning" | "error";
@@ -902,6 +922,8 @@ export type SidecarEvent = { ts: number } & (
 
 type Endpoint<Request, Response> = { request: Request; response: Response };
 type ArchiveInput = { archive: string; password?: string };
+/** 解压/重试请求随带的社区密码库开关。不带的调用方（Agent、CLI）一律不联网。 */
+export type PwdLibraryFlags = { pwd_library?: boolean; share_typed_password?: boolean };
 type DownloadInput = ({ text: string } | { url: string }) & { expected_sha256?: string };
 type ShareInput = {
   text?: string;
@@ -1103,7 +1125,7 @@ export interface ApiEndpoints {
   launchProfileSave: Endpoint<LaunchPlanRequest, LaunchProfileResponse>;
   launchFeedback: Endpoint<LaunchFeedbackRequest, LaunchFeedbackResponse>;
   extractPlan: Endpoint<ArchiveInput, ExtractPlan>;
-  extractJob: Endpoint<ArchiveInput & { deploy_as?: string }, { job: ExtractJob }>;
+  extractJob: Endpoint<ArchiveInput & { deploy_as?: string } & PwdLibraryFlags, { job: ExtractJob }>;
   repairVolumes: Endpoint<
     { archive: string; renames: { from: string; to: string }[] },
     {
@@ -1119,9 +1141,10 @@ export interface ApiEndpoints {
   jobs: Endpoint<JobsQuery | void, JobsPage>;
   job: Endpoint<{ id: string }, { job: Job }>;
   // 取消与重试的 id 只走路径。重试按原参数新建任务：password 用于补
-  // 解压密码，text/url 用于重新贴网盘文案；不给就只带原参数。
+  // 解压密码，text/url 用于重新贴网盘文案；不给就只带原参数。社区密码库的
+  // 开关不落库，重试时由界面重新带上，没带就不联网。
   cancelJob: Endpoint<void, { job: Job }>;
-  retryJob: Endpoint<{ password?: string; text?: string; url?: string }, { job: Job }>;
+  retryJob: Endpoint<{ password?: string; text?: string; url?: string } & PwdLibraryFlags, { job: Job }>;
   detect: Endpoint<{ text: string }, DetectedLinks>;
   download: Endpoint<DownloadInput, { job: DownloadJob }>;
   downloads: Endpoint<void, DownloadInfo & { tasks: DownloadTask[] }>;
@@ -1195,6 +1218,10 @@ export interface ApiEndpoints {
   revealPassword: Endpoint<{ id: number }, { id: number; password: string }>;
   deletePassword: Endpoint<{ id: number }, { deleted: number; keyring_cleared: boolean; detail: string }>;
   checkPasswords: Endpoint<void, { total: number; readable: number; unreadable_ids: number[] }>;
+  // 社区密码库：把这次解压用的密码分享出去 / 存进本机密码库。密码取自侧车在
+  // 解压成功后留的短期凭据，界面只发指令、拿不到明文；id 只走路径。
+  shareJobPassword: Endpoint<void, { shared: true; entry_id: number }>;
+  rememberJobPassword: Endpoint<void, { entry_id: number; site_pattern: string }>;
   agentKernels: Endpoint<void, AgentKernels>;
   agentKernelInstall: Endpoint<{ id: string }, { kernel: string; started: boolean; running?: string }>;
   agentKernelLogin: Endpoint<
