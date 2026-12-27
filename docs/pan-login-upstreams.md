@@ -21,7 +21,7 @@
 ## 推荐跟进的上游（有人实时更新收录）
 
 网盘协议随时被平台改，靠自己盯不住。跟进下面持续更新的项目，
-学失败形态与协议变化，**不抄代码进 MIT 仓库**（许可证见下）：
+学失败形态与协议变化，**不抄代码进本仓库**（许可证见下）：
 
 1. **link-downloader / pan-engine**（首选，已在用）
    - https://github.com/MoyerZhang-Claude/link-downloader

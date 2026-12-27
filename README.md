@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/sucipnoto5-bit/gg-agent/actions/workflows/ci.yml"><img src="https://github.com/sucipnoto5-bit/gg-agent/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue" alt="PolyForm Noncommercial 1.0.0"></a>
   <img src="https://img.shields.io/badge/version-v0.1.0-orange" alt="version v0.1.0">
   <img src="https://img.shields.io/badge/Python-3.12%2B-3776ab" alt="Python 3.12+">
   <img src="https://img.shields.io/badge/Node.js-frontend%20dev-339933" alt="Node.js for frontend development">
@@ -173,7 +173,7 @@ flowchart LR
 不会。它是本地管理工具，不内置、不托管任何游戏或汉化资源，在线搜索目前甚至没有数据源。你贴什么链接、下什么文件，由你决定，也请确保自己对这些资源拥有合法权利。
 
 **要钱吗？要注册账号吗？**
-不要。MIT 开源，跑在你自己机器上，没有我们的服务器。网盘和 Ollama 用的是你自己的账号与本地模型。
+不要。源码开放（PolyForm Noncommercial：个人和非商业用途随便用、随便改，禁止拿去商用），跑在你自己机器上，没有我们的服务器。网盘和 Ollama 用的是你自己的账号与本地模型。
 
 **支持哪些网盘？**
 直链下载开箱可用。经你自己配置的 pan-engine：夸克全链路真机实测通过，百度扫码+转存+下载启动已验证（免费档限速），123 入队正常，Mega 识别通过。迅雷、UC、115 经你自装的 OpenList 实例接入，驱动登录在 OpenList 侧，各网盘真账号待逐个实测。
@@ -201,7 +201,7 @@ LunaTranslator 是很好的实时翻译工具，GG-Agent 不替代它，而是�
 
 ## 许可证
 
-[MIT](LICENSE)。第三方工具各自遵循自己的许可证，GPL/AGPL 组件一律外部进程调用，不链接、不打包。
+[PolyForm Noncommercial 1.0.0](LICENSE)。个人与非商业用途可自由使用、修改、分发；商业用途需另行取得授权。第三方工具各自遵循自己的许可证，GPL/AGPL 组件一律外部进程调用，不链接、不打包。协议以 LICENSE 里的英文原文为准，README 和其他地方的中文说明仅供参考。
 
 ---
 
