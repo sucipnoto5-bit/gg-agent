@@ -64,7 +64,7 @@ export async function initSidecar(): Promise<"tauri" | "browser"> {
 }
 
 export async function request<T>(
-  method: "GET" | "POST" | "PATCH", path: string, body?: unknown,
+  method: "GET" | "POST" | "PATCH", path: string, body?: unknown, signal?: AbortSignal,
 ): Promise<T> {
   let resp: Response;
   try {
@@ -75,6 +75,7 @@ export async function request<T>(
         "X-GG-Token": getToken(),
       },
       ...(method !== "GET" ? { body: JSON.stringify(body ?? {}) } : {}),
+      ...(signal ? { signal } : {}),
     });
   } catch (e) {
     throw new SidecarUnreachable(e instanceof Error ? e.message : String(e));
@@ -90,8 +91,8 @@ export async function request<T>(
   return data as T;
 }
 
-function post<K extends keyof ApiEndpoints>(path: string, body: ApiRequest<K>) {
-  return request<ApiResponse<K>>("POST", path, body);
+function post<K extends keyof ApiEndpoints>(path: string, body: ApiRequest<K>, signal?: AbortSignal) {
+  return request<ApiResponse<K>>("POST", path, body, signal);
 }
 
 // ── 外部导入壁纸仓库（磁盘存储 + Range 播放，支持 >1GB 视频）──────────────
@@ -368,7 +369,7 @@ export const api = {
       `/api/pan/drive/list?provider=${encodeURIComponent(provider)}&path=${encodeURIComponent(path)}&refresh=${refresh ? "1" : "0"}`),
   panDriveDownload: (provider: string, entries: PanEntry[]) =>
     post<"panDriveDownload">("/api/pan/drive/download", { provider, entries }),
-  panTg: (body: { action: string; [key: string]: unknown }) => post<"panTg">("/api/pan/tg", body),
+  panTg: (body: { action: string; [key: string]: unknown }, signal?: AbortSignal) => post<"panTg">("/api/pan/tg", body, signal),
   cleanupPlan: (paths?: string[]) => post<"cleanupPlan">("/api/cleanup/plan", { paths }),
   cleanupConfirm: (plan_id: string) =>
     post<"cleanupConfirm">("/api/cleanup/confirm", { plan_id, confirmed: true }),

@@ -1352,13 +1352,20 @@ function TelegramModal({ onClose }: { onClose: () => void }) {
   const call = async (body: { action: string; [key: string]: unknown }) => {
     setBusy(true);
     setErr("");
+    // 90 秒硬超时：引擎连不上 Telegram（常见于代理未覆盖）时不再无限转圈
+    const ac = new AbortController();
+    const timer = window.setTimeout(() => ac.abort(), 90000);
     try {
-      const r = await api.panTg(body);
+      const r = await api.panTg(body, ac.signal);
       return r;
     } catch (e) {
-      setErr(errorText(e));
+      const aborted = e instanceof DOMException && e.name === "AbortError";
+      setErr(aborted
+        ? t("获取二维码超时：连不上 Telegram 服务器。检查顶部「网络代理设置」后点「获取登录二维码」重试。")
+        : errorText(e));
       return null;
     } finally {
+      window.clearTimeout(timer);
       setBusy(false);
     }
   };
