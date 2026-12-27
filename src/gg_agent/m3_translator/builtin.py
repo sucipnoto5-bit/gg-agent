@@ -33,6 +33,8 @@ from dataclasses import dataclass, field
 
 BACKEND_KINDS = ("openai_compatible", "ollama", "microsoft_free", "google_free")
 UNOFFICIAL_KINDS = ("microsoft_free", "google_free")
+# 支持用户术语表与上下文注入的后端（免费端点吃不到这两个能力）
+GLOSSARY_CAPABLE_KINDS = ("ollama", "openai_compatible")
 
 
 class TranslateError(RuntimeError):
@@ -50,6 +52,14 @@ class BackendConfig:
     api_key: str = ""  # 只在内存；落库走 core.crypto 密文
     priority: int = 100
 
+    @property
+    def supports_glossary(self) -> bool:
+        return self.kind in GLOSSARY_CAPABLE_KINDS
+
+    @property
+    def supports_context(self) -> bool:
+        return self.kind in GLOSSARY_CAPABLE_KINDS
+
     def public_dict(self) -> dict:
         return {
             "kind": self.kind,
@@ -59,6 +69,8 @@ class BackendConfig:
             "priority": self.priority,
             "has_key": bool(self.api_key),
             "unofficial": self.kind in UNOFFICIAL_KINDS,
+            "supports_glossary": self.supports_glossary,
+            "supports_context": self.supports_context,
         }
 
 
@@ -294,6 +306,16 @@ class TranslatorService:
                 "没有启用的翻译后端。先在翻译设置里启用 Ollama 本地模型或填自己的 API。",
             )
         attempts = []
+
+        def ignored_for(cfg):
+            """该后端吃不到的能力：glossary/context 静默失效时显式告知调用方。"""
+            ignored = []
+            if self.glossary and not cfg.supports_glossary:
+                ignored.append("glossary")
+            if use_context and not cfg.supports_context:
+                ignored.append("context")
+            return ignored
+
         # 锁只护上下文快照与缓存读回；后端网络请求必须在锁外，
         # 否则并行翻译会退化成串行（#128 回归用例的两路重叠会被卡死）。
         with self._lock:
@@ -302,7 +324,14 @@ class TranslatorService:
                 key = cache_key(text, source_lang, target_lang, cfg.kind, self.glossary)
                 hit = self.cache.get(key)
                 if hit:
-                    attempts.append({"backend": cfg.kind, "ok": True, "cached": True})
+                    attempts.append(
+                        {
+                            "backend": cfg.kind,
+                            "ok": True,
+                            "cached": True,
+                            "ignored": ignored_for(cfg),
+                        }
+                    )
                     self.context.append((text, hit))
                     return TranslateResult(text, hit, cfg.kind, cached=True, attempts=attempts)
         for cfg in chain:
@@ -310,7 +339,14 @@ class TranslatorService:
             with self._lock:
                 hit = self.cache.get(key)
                 if hit:
-                    attempts.append({"backend": cfg.kind, "ok": True, "cached": True})
+                    attempts.append(
+                        {
+                            "backend": cfg.kind,
+                            "ok": True,
+                            "cached": True,
+                            "ignored": ignored_for(cfg),
+                        }
+                    )
                     self.context.append((text, hit))
                     return TranslateResult(text, hit, cfg.kind, cached=True, attempts=attempts)
             try:
@@ -319,13 +355,21 @@ class TranslatorService:
                 )
             except TranslateError as e:
                 attempts.append(
-                    {"backend": cfg.kind, "ok": False, "code": e.code, "detail": str(e)}
+                    {
+                        "backend": cfg.kind,
+                        "ok": False,
+                        "code": e.code,
+                        "detail": str(e),
+                        "ignored": ignored_for(cfg),
+                    }
                 )
                 continue
             with self._lock:
                 self.cache[key] = out
                 self.context.append((text, out))
-            attempts.append({"backend": cfg.kind, "ok": True, "cached": False})
+            attempts.append(
+                {"backend": cfg.kind, "ok": True, "cached": False, "ignored": ignored_for(cfg)}
+            )
             return TranslateResult(text, out, cfg.kind, attempts=attempts)
         raise TranslateError(
             "all_backends_failed",

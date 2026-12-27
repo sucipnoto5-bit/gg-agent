@@ -64,6 +64,8 @@ def test_translate_endpoints(tmp_path):
         saved = {b["kind"]: b for b in data["backends"]}["openai_compatible"]
         assert saved["has_key"] is True and "api_key" not in saved
         assert "sk-secret-123" not in json.dumps(data)
+        # P0-2：openai_compatible 支持术语表/上下文（能力字段透传）
+        assert saved["supports_glossary"] is True and saved["supports_context"] is True
         # key 落库是密文
         import sqlite3
 
@@ -81,11 +83,35 @@ def test_translate_endpoints(tmp_path):
             port, token, "POST", "/api/translate", {"text": "こんにちは、世界", "source_lang": "ja"}
         )
         assert out2["cached"] is True and len(mock.requests) == 1
+        # P0-2：支持术语表/上下文的后端 ignored 为空数组（字段透传证明）
+        assert out2["attempts"][0]["ignored"] == []
         code, st = call(port, token, "GET", "/api/translate/clipboard/status")
         assert code == 200 and "available" in st
     finally:
         server.shutdown()
         mock.close()
+
+
+def test_free_backend_capability_flags_over_api(tmp_path):
+    """P0-2：免费端点在 /api/translate/backends 显式声明能力为 False。
+
+    ignored 的单元级行为（glossary/context 静默失效）已在
+    test_builtin_translate.py 覆盖；此处验证能力字段经 API 透传。
+    """
+    server, token = make_server(0, workspace=Workspace(tmp_path), crypto=FakeCrypto())
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        code, data = call(port, token, "GET", "/api/translate/backends")
+        assert code == 200
+        kinds = {b["kind"]: b for b in data["backends"]}
+        for free in ("microsoft_free", "google_free"):
+            assert kinds[free]["supports_glossary"] is False
+            assert kinds[free]["supports_context"] is False
+            assert kinds[free]["unofficial"] is True
+        assert kinds["openai_compatible"]["supports_glossary"] is True
+    finally:
+        server.shutdown()
 
 
 def test_parallel_translate_requests_merge_context_without_loss(tmp_path):

@@ -542,7 +542,13 @@ class ToolRegistry:
         """按 id 把译文写回 Unity Localization 字符串表的 m_Localized，保存后重载校验。"""
         from gg_agent.m3_translator.unity_localization import apply
 
-        return apply(self._localize_project(project), locale, table, translations)
+        return apply(
+            self._localize_project(project),
+            locale,
+            table,
+            translations,
+            backup_dir=str(self.ws.root / "backups" / "unity_localization"),
+        )
 
 
 def run_pipeline(ws: Workspace, source: str, game_name: str) -> dict:

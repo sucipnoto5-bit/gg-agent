@@ -8,10 +8,11 @@
 from __future__ import annotations
 
 import hashlib
-import os
 import re
 import unicodedata
 from pathlib import Path
+
+from gg_agent.core.safety import guarded_write, rollback
 
 # 游戏随包的语言标识 → bundle 文件名里的语言名
 LOCALE_SUFFIX = {
@@ -139,6 +140,7 @@ def apply(
     locale: str,
     table: str,
     translations: dict[str, str],
+    backup_dir: str | Path,
 ) -> dict:
     """把译文按 id 写回该语言表：只改 m_Localized，保存后重载校验。"""
     if not isinstance(translations, dict) or not translations:
@@ -164,17 +166,21 @@ def apply(
         rows[key]["m_Localized"] = text
     obj.save_typetree(data)
     payload = env.file.save(packer="lz4")
+    # 写前哈希：任何修改之前算，写后才会变化，可作变更审计与回滚比对
     before = hashlib.sha256(bundle.read_bytes()).hexdigest()
-    tmp = bundle.with_name(bundle.name + ".gga.tmp")
-    tmp.write_bytes(payload)
-    os.replace(tmp, bundle)
-    # 重载校验：表还在、条数没变、写入的 id 译文一致
+    # 四步护栏（core.safety）：备份 → 原子写 → SHA256 校验 → 失败回滚
+    bak = guarded_write(bundle, payload, backup_dir, expected_sha256=None)
+    # 重载校验：表还在、条数没变、写入的 id 译文一致；失败回滚原 bundle
     check = _tables(UnityPy.load(str(bundle)))
     if full not in check or len(check[full][1]["m_TableData"]) != len(data["m_TableData"]):
-        raise UnityLocalizationError("写回后重载校验失败：表不见了或条数变了")
+        if bak:
+            rollback(bak)
+        raise UnityLocalizationError("写回后重载校验失败：表不见了或条数变了（已回滚）")
     after = {str(row["m_Id"]): row for row in check[full][1]["m_TableData"]}
     if any(after[key].get("m_Localized") != translations[key] for key in translations):
-        raise UnityLocalizationError("写回后重载校验失败：译文不一致")
+        if bak:
+            rollback(bak)
+        raise UnityLocalizationError("写回后重载校验失败：译文不一致（已回滚）")
     return {
         "locale": locale,
         "table": table,
@@ -182,4 +188,5 @@ def apply(
         "bundle": str(bundle),
         "sha256_before": before,
         "sha256_after": hashlib.sha256(bundle.read_bytes()).hexdigest(),
+        "backup_path": str(bak.backup_path) if bak else None,
     }
