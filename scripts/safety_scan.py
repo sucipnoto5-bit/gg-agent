@@ -291,6 +291,10 @@ def scan_forbidden_files(root: Path) -> list[str]:
             rel = pf.relative_to(root).as_posix()
             if "workspace" in pf.parts and rel.startswith("workspace/"):
                 continue
+            # ws-selftest（#40 验收工作区）与 WebView2 缓存是运行时数据，
+            # .gitignore 已豁免，扫描器同样跳过避免误报阻断。
+            if rel.startswith("ws-selftest/") or rel.startswith("gg-agent.exe.WebView2/"):
+                continue
             found.append(pf.relative_to(root).as_posix())
     return found
 
