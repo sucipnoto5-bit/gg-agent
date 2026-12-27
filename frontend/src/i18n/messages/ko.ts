@@ -1059,6 +1059,7 @@ export const ko: Messages = {
   "Telegram 登录二维码": "Telegram 로그인 QR 코드",
   "Telegram 登录失败，请重试": "Telegram 로그인에 실패했습니다. 다시 시도하십시오",
   "Telegram 登录与频道文件": "Telegram 로그인 및 채널 파일",
+  "获取二维码超时：连不上 Telegram 服务器。检查顶部「网络代理设置」后点「获取登录二维码」重试。": "QR 코드 시간 초과: Telegram 서버에 연결할 수 없습니다. 네트워크 프록시 설정을 확인하고 다시 시도하세요.",
   "Unity {backend}{bits}": "Unity {backend}{bits}",
   "VNDB 查询被限流，{wait}再试{detail}。": "VNDB 조회가 제한되었습니다. {wait}다시 시도하십시오{detail}.",
   "VNDB 返回了已匹配状态，但没有条目信息。": "VNDB가 매칭 상태를 돌려줬지만 항목 정보가 없습니다.",

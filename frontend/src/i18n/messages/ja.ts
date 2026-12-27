@@ -1059,6 +1059,7 @@ export const ja: Messages = {
   "Telegram 登录二维码": "Telegram ログイン QR コード",
   "Telegram 登录失败，请重试": "Telegram ログインに失敗しました。再試行してください",
   "Telegram 登录与频道文件": "Telegram ログインとチャンネルファイル",
+  "获取二维码超时：连不上 Telegram 服务器。检查顶部「网络代理设置」后点「获取登录二维码」重试。": "QR コードの取得がタイムアウトしました。Telegram に接続できません。ネットワークプロキシ設定を確認して再試行してください。",
   "Unity {backend}{bits}": "Unity {backend}{bits}",
   "VNDB 查询被限流，{wait}再试{detail}。": "VNDB の照会がレート制限されています。{wait}再試行してください{detail}。",
   "VNDB 返回了已匹配状态，但没有条目信息。": "VNDB は一致状態を返しましたが、エントリ情報がありません。",

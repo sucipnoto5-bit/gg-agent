@@ -39,6 +39,21 @@ export class SidecarUnreachable extends Error {
 // 传进内存；浏览器开发模式由 Vite 代理在服务端注入，浏览器里根本没有。
 let base = (import.meta.env?.VITE_GG_API as string | undefined) ?? "";
 let memoryToken: string | null = null;
+let resolveReady: (() => void) | null = null;
+const sidecarReadyPromise = new Promise<void>(resolve => { resolveReady = resolve; });
+function markSidecarReady(): void {
+  const done = resolveReady;
+  resolveReady = null;
+  done?.();
+}
+// 纯浏览器（含单元测试）没有桌面壳，不需要等注入；只有 Tauri 才等 initSidecar。
+if (!(globalThis as Record<string, unknown>).__TAURI_INTERNALS__) markSidecarReady();
+
+/** 等待桌面壳把侧车地址/token 注入完成；纯浏览器模式也会在 initSidecar 后立刻就绪。
+ *  Tauri 下 tauri.localhost 对 /api/* 会回 SPA 的 index.html，抢跑会拿到 HTML 而非 JSON。 */
+export function sidecarReady(): Promise<void> {
+  return sidecarReadyPromise;
+}
 
 export function getToken(): string {
   return memoryToken ?? "";
@@ -54,18 +69,23 @@ export function getBase(): string {
 
 /** Tauri 里向 Rust 要侧车地址+token；纯浏览器里什么都不做，走 Vite 代理。 */
 export async function initSidecar(): Promise<"tauri" | "browser"> {
-  const w = globalThis as Record<string, unknown>;
-  if (!w.__TAURI_INTERNALS__) return "browser";
-  const { invoke } = await import("@tauri-apps/api/core");
-  const info = await invoke<SidecarInfo>("sidecar_info");
-  base = info.base_url;
-  memoryToken = info.token; // 不落 localStorage：每次启动都是新 token
-  return "tauri";
+  try {
+    const w = globalThis as Record<string, unknown>;
+    if (!w.__TAURI_INTERNALS__) return "browser";
+    const { invoke } = await import("@tauri-apps/api/core");
+    const info = await invoke<SidecarInfo>("sidecar_info");
+    base = info.base_url;
+    memoryToken = info.token; // 不落 localStorage：每次启动都是新 token
+    return "tauri";
+  } finally {
+    markSidecarReady();
+  }
 }
 
 export async function request<T>(
   method: "GET" | "POST" | "PATCH", path: string, body?: unknown, signal?: AbortSignal,
 ): Promise<T> {
+  await sidecarReady();
   let resp: Response;
   try {
     resp = await fetch(base + path, {
@@ -80,10 +100,13 @@ export async function request<T>(
   } catch (e) {
     throw new SidecarUnreachable(e instanceof Error ? e.message : String(e));
   }
-  const data = (await resp.json().catch(() => null)) as
-    | { error?: ApiErrorBody }
-    | T
-    | null;
+  let data: { error?: ApiErrorBody } | T | null;
+  try {
+    data = (await resp.json()) as { error?: ApiErrorBody } | T | null;
+  } catch {
+    // 非 JSON 响应（典型是 Tauri 把 /api/* 回退成 index.html）必须报错，不能静默返回 null。
+    throw new SidecarError(resp.status, { code: "invalid_response", message: `HTTP ${resp.status} (non-JSON response)` });
+  }
   if (!resp.ok) {
     const err = (data as { error?: ApiErrorBody } | null)?.error;
     throw new SidecarError(resp.status, err ?? { code: "http_error", message: `HTTP ${resp.status}` });
@@ -145,7 +168,7 @@ export function uploadWallpaperFile(
   onProgress?: (loaded: number, total: number) => void,
 ): Promise<{ item: WallpaperItem }> {
   const params = new URLSearchParams({ name, kind, width: String(width), height: String(height) });
-  return new Promise((resolve, reject) => {
+  return sidecarReady().then(() => new Promise<{ item: WallpaperItem }>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `${base}/api/wallpapers/upload?${params.toString()}`);
     xhr.setRequestHeader("Content-Type", blob.type || "application/octet-stream");
@@ -168,7 +191,7 @@ export function uploadWallpaperFile(
     xhr.onabort = () => reject(new Error(t("上传已取消")));
     try { xhr.send(blob); }
     catch (e) { reject(new SidecarUnreachable(e instanceof Error ? e.message : String(e))); }
-  });
+  }));
 }
 
 export function saveWallpaperPoster(id: string, poster: string): Promise<{ item: WallpaperItem }> {
@@ -188,7 +211,7 @@ export function uploadWallpaperSiteFile(
   onProgress?: (loaded: number, total: number) => void,
 ): Promise<{ file: { path: string; size: number; files: number; bytes: number } }> {
   const q = new URLSearchParams({ key, path: relPath });
-  return new Promise((resolve, reject) => {
+  return sidecarReady().then(() => new Promise<{ file: { path: string; size: number; files: number; bytes: number } }>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `${base}/api/wallpapers/site/${encodeURIComponent(id)}/file?${q.toString()}`);
     xhr.setRequestHeader("Content-Type", blob.type || "application/octet-stream");
@@ -211,7 +234,7 @@ export function uploadWallpaperSiteFile(
     xhr.onabort = () => reject(new Error(t("上传已取消")));
     try { xhr.send(blob); }
     catch (e) { reject(new SidecarUnreachable(e instanceof Error ? e.message : String(e))); }
-  });
+  }));
 }
 
 export function commitWallpaperSite(
@@ -506,6 +529,7 @@ export function subscribeEvents(
 ): () => void {
   const ctrl = new AbortController();
   (async () => {
+    await sidecarReady();
     let resp: Response;
     try {
       resp = await fetch(base + "/events", {

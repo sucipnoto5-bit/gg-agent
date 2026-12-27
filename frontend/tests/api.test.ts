@@ -356,6 +356,16 @@ describe("request", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("nope", { status: 500 })));
     await expect(request("GET", "/api/status")).rejects.toBeInstanceOf(SidecarError);
   });
+
+  it("200 但返回 SPA HTML 时报错，不把 null 当成功响应（Tauri 抢跑防护）", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () =>
+      new Response("<!doctype html><html><body>GGA</body></html>", {
+        status: 200, headers: { "Content-Type": "text/html" },
+      })));
+    await expect(request("GET", "/api/agent/kernels")).rejects.toMatchObject({
+      status: 200, code: "invalid_response",
+    });
+  });
 });
 
 describe("formatBytes", () => {
