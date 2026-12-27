@@ -1059,6 +1059,7 @@ export const en: Messages = {
   "Telegram 登录二维码": "Telegram sign-in QR code",
   "Telegram 登录失败，请重试": "Telegram sign-in failed. Please retry.",
   "Telegram 登录与频道文件": "Telegram sign-in and channel files",
+  "获取二维码超时：连不上 Telegram 服务器。检查顶部「网络代理设置」后点「获取登录二维码」重试。": "QR code timed out: cannot reach Telegram. Check the network proxy settings and retry.",
   "Unity {backend}{bits}": "Unity {backend}{bits}",
   "VNDB 查询被限流，{wait}再试{detail}。": "VNDB is rate-limiting queries. {wait}then try again{detail}.",
   "VNDB 返回了已匹配状态，但没有条目信息。": "VNDB returned a matched status but no entry info.",

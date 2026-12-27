@@ -3,7 +3,7 @@ import {
   Activity, ArrowUp, Check, ChevronRight, FileArchive, History, Library,
   MessageSquarePlus, Sparkles, Stethoscope, Wrench, X,
 } from "lucide-react";
-import { api, subscribeEvents } from "../api";
+import { api, sidecarReady, subscribeEvents } from "../api";
 import { PrelaunchReportView, TaskStatusBadge } from "../components";
 import { tZh, useT, type T } from "../i18n";
 import type {
@@ -121,9 +121,15 @@ export function useAgentSession() {
     let active = true;
     // 依赖留空：t 引用若随渲染变化，会让请求完成时 active 已变 false，
     // setKernels 永不执行、页面永远停在「正在检测 Agent 内核…」。
-    api.agentKernels().then(k => { if (active) setKernels(k); }).catch(() => {
+    // 同时必须先等 initSidecar 注入地址：Tauri 下抢跑会拿到 tauri.localhost 的 SPA HTML。
+    const fallback = () => {
       if (active) setKernels({ kernels: [], available: false, fallback: t("侧车未连接，当前使用本地指令。") });
-    });
+    };
+    sidecarReady().then(() => api.agentKernels()).then(k => {
+      if (!active) return;
+      if (k && Array.isArray(k.kernels)) setKernels(k);
+      else fallback();
+    }).catch(fallback);
     return () => { active = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

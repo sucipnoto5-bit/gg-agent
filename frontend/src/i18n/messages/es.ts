@@ -1059,6 +1059,7 @@ export const es: Messages = {
   "Telegram 登录二维码": "Código QR de inicio de sesión de Telegram",
   "Telegram 登录失败，请重试": "El inicio de sesión de Telegram falló. Inténtalo de nuevo.",
   "Telegram 登录与频道文件": "Inicio de sesión de Telegram y archivos de canales",
+  "获取二维码超时：连不上 Telegram 服务器。检查顶部「网络代理设置」后点「获取登录二维码」重试。": "Tiempo de espera del código QR: no se puede conectar a Telegram. Revise la configuración del proxy y reintente.",
   "Unity {backend}{bits}": "Unity {backend}{bits}",
   "VNDB 查询被限流，{wait}再试{detail}。": "VNDB está limitando las consultas. {wait}vuelve a intentarlo{detail}.",
   "VNDB 返回了已匹配状态，但没有条目信息。": "VNDB devolvió un estado de emparejado, pero sin información de la entrada.",
