@@ -1172,4 +1172,5 @@ export const es: Messages = {
   "密码已存进本机密码库（#{id}），站点模式是 {pattern}；以后同名的包会先试它。": "Contraseña guardada en la caja de contraseñas local (#{id}) con modo sitio {pattern}; los paquetes con el mismo nombre la probarán primero.",
   "这是你手输的密码，没有自动分享；要自动分享手输的密码，得在密码库里打开「我手输的密码也自动分享」。": "Es una contraseña que escribiste tú, así que no se compartió automáticamente; para compartir también las que escribas tú, activa \"Compartir también las contraseñas que escribo yo\" en la caja de contraseñas.",
   "社区密码库还没有配置端点，分享不了；配置好以后再试。": "La biblioteca comunitaria de contraseñas todavía no tiene endpoint configurado, así que no se puede compartir; inténtalo de nuevo cuando lo configures.",
+  "获取二维码超时：连不上 Telegram 服务器。检查顶部「网络代理设置」后点「获取登录二维码」重试。": "Tiempo de espera agotado al obtener el código QR: no se puede conectar con los servidores de Telegram. Revisa el \"Proxy de red\" de la parte superior y pulsa \"Obtener código QR de inicio de sesión\" para reintentar.",
 };
