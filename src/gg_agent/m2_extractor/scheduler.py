@@ -64,6 +64,9 @@ class Entry:
     is_link: bool = False
     is_dir: bool = False
     encrypted: bool = False
+    # WinZip AES 加密的条目。encrypted 只说「要密码」；aes 说明是哪一种加密——
+    # 标准库只会传统的 ZipCrypto，遇到 AES 密码再对也解不开（issue #220）。
+    aes: bool = False
 
 
 @dataclass
@@ -106,6 +109,17 @@ def _zip_test_pwd(z, password):
                 fh.read(1)
             return True
     return z.testzip() is None
+
+
+# WinZip AES 在 ZIP 清单中使用方法号 99。只读清单，不打开条目内容。
+_ZIP_AES_METHOD = 99
+
+
+def _content_backend(backend, entries: list[Entry], cands) -> str | None:
+    """能列清单不等于能解内容。计划和执行共用同一份后端选择。"""
+    if backend.name == "zip-stdlib" and any(e.aes for e in entries):
+        return next((b.name for b in cands if b.name == "7zip"), None)
+    return backend.name
 
 
 class TarBackend:
@@ -172,6 +186,7 @@ class ZipBackend:
                     is_link=(i.external_attr >> 16) & 0o170000 == 0o120000,
                     is_dir=i.is_dir(),
                     encrypted=bool(i.flag_bits & 1),
+                    aes=i.compress_type == _ZIP_AES_METHOD,
                 )
                 for i in z.infolist()
             ]
@@ -1002,6 +1017,7 @@ class Scheduler:
                     )
                 except SafetyError as e:
                     safety_error = str(e)
+                backend = _content_backend(cand, entries, cands)
                 names = plan_names([e.name for e in entries], str(dest or ""))
                 encrypted = any(e.encrypted for e in entries)
                 total = sum(e.size for e in entries if not e.is_dir)
@@ -1012,11 +1028,14 @@ class Scheduler:
                         safety_error,
                         "这个包我不会解。穿越路径或超预算的条目不是误报能解释的，换个源",
                     )
+                elif backend is None:
+                    d = diag.aes_without_backend()
+                    base["degraded"] = d.text
                 elif dest:
                     d = diag.space_check(dest, total)
                 return {
                     **base,
-                    "backend": cand.name,
+                    "backend": backend,
                     "entries": [
                         {"name": e.name, "mapped_name": names.apply(e.name), "size": e.size,
                          "is_dir": e.is_dir, "is_link": e.is_link, "encrypted": e.encrypted}
@@ -1024,7 +1043,7 @@ class Scheduler:
                     ],
                     "total_bytes": total,
                     "encrypted": encrypted,
-                    "needs_password": encrypted and not password,
+                    "needs_password": backend is not None and encrypted and not password,
                     "safety_error": safety_error,
                     "name_changes": names.changes,
                     "diagnosis": d.as_dict() if d else None,
@@ -1127,24 +1146,36 @@ class Scheduler:
             d = diag.diagnose(f"{fmt} 无可用后端", fmt=fmt)
             return ExtractResult(archive, fmt, "none", degraded=d.text, diagnosis=d.as_dict())
         limit = budget or self.max_total_bytes
-        staging = dest.parent / f".staging-{uuid.uuid4().hex[:8]}"
-        staging.mkdir(parents=True)
+        staging: Path | None = None
+
+        def staging_dir() -> Path:
+            # 清单已能判定缺后端时，不创建目标父目录或暂存目录。
+            nonlocal staging
+            if staging is None:
+                path = dest.parent / f".staging-{uuid.uuid4().hex[:8]}"
+                path.mkdir(parents=True)
+                staging = path
+            return staging
+
         errors: list[str] = []
         source = _Source(archive, det)
         try:
             for backend in cands:
                 check_cancel(should_cancel)
-                # 每个后端一块干净的隔离目录：上一个解到一半崩了
-                # （APK 重叠、BCJ2），残留不能混进下一个的产物核对
-                attempt = staging / backend.name
-                attempt.mkdir()
                 try:
                     entries = backend.list(source.path(backend), password, det)
                     validate_archive_entries(
                         [(e.name, e.size, e.is_link) for e in entries if not e.is_dir],
                         max_total_bytes=limit,
                     )
-                    if d := diag.space_check(dest, sum(e.size for e in entries if not e.is_dir)):
+                    selected = _content_backend(backend, entries, cands)
+                    if selected is None:
+                        d = diag.aes_without_backend()
+                    elif selected != backend.name:
+                        continue  # 标准库只能列清单，交给可用的 7-Zip
+                    else:
+                        d = diag.space_check(dest, sum(e.size for e in entries if not e.is_dir))
+                    if d:
                         return ExtractResult(
                             archive,
                             fmt,
@@ -1153,6 +1184,9 @@ class Scheduler:
                             container=det.container,
                             diagnosis=d.as_dict(),
                         )
+                    # 每个后端独立暂存，前一次的残留不能混进下一次产物。
+                    attempt = staging_dir() / backend.name
+                    attempt.mkdir()
                     # 名字预算按实际写盘的 attempt 算：staging 比 dest
                     # 长一截（.staging-xxxxxxxx/<backend>），只按 dest
                     # 削名会在 Windows 上写进隔离区时超 MAX_PATH（#45
@@ -1206,7 +1240,7 @@ class Scheduler:
             d = diag.diagnose(errors, fmt=fmt, volume=vol, password_supplied=bool(password))
             if recover and d.recoverable:
                 got = self._recover(
-                    archive, det, source, staging, dest, password, limit, d, should_cancel
+                    archive, det, source, staging_dir(), dest, password, limit, d, should_cancel
                 )
                 if got is not None:
                     return got
@@ -1220,7 +1254,7 @@ class Scheduler:
             )
         finally:
             source.close()
-            if staging.exists():
+            if staging is not None and staging.exists():
                 # 产物已全部移走只剩空壳时清掉空目录（无数据，issue #53）；
                 # 有残留文件仍移入隔离区而非真删（红线1）
                 from gg_agent.core.safety import recycle, remove_empty_tree
