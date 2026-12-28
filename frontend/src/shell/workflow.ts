@@ -58,6 +58,7 @@ export function blockedPlan(plan: ExtractPlan, t: T = tZh) {
   if (plan.safety_error) return t("压缩包未通过安全检查，请在解压页查看原因。");
   if (plan.volumes?.missing.length) return t("还缺分卷 {names}，补齐后再试。", { names: plan.volumes.missing.join(t("、")) });
   if (plan.dest_exists) return t("解压目录已有内容。请在存储页核对，不能覆盖。");
+  if (plan.diagnosis?.code === "backend_missing" && plan.degraded) return plan.degraded;
   if (plan.needs_password || plan.encrypted || plan.password_rejected) return t("这个包需要密码。请在解压页使用密码库或密码框，不要把密码发进对话。");
   if (plan.diagnosis?.code === "disk_full") return t("磁盘空间不足，请先检查可用空间。");
   if (plan.degraded || !plan.backend || !plan.entries.length) return t("暂时无法安全解开这个包，请在解压页查看预检结果。");
