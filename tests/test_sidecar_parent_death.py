@@ -83,6 +83,15 @@ def _pid_alive(pid: int) -> bool:
         os.kill(pid, 0)
     except (ProcessLookupError, PermissionError):
         return False
+    if sys.platform == "darwin":
+        # macOS 没有 /proc。未回收的进程仍响应 kill(pid, 0)，ps 状态可能是 ZN。
+        result = subprocess.run(
+            ["/bin/ps", "-p", str(pid), "-o", "state="],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        return not result.stdout.strip().startswith("Z")
     # 僵尸也算死了：父进程被强杀后侧车被 init 接管，退出后可能短暂成僵尸
     try:
         state, _ = parent_watch._linux_proc(pid)
