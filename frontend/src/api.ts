@@ -39,20 +39,32 @@ export class SidecarUnreachable extends Error {
 // 传进内存；浏览器开发模式由 Vite 代理在服务端注入，浏览器里根本没有。
 let base = (import.meta.env?.VITE_GG_API as string | undefined) ?? "";
 let memoryToken: string | null = null;
-let resolveReady: (() => void) | null = null;
-const sidecarReadyPromise = new Promise<void>(resolve => { resolveReady = resolve; });
+let readyWaiters: Set<() => void> | null = new Set();
 function markSidecarReady(): void {
-  const done = resolveReady;
-  resolveReady = null;
-  done?.();
+  readyWaiters?.forEach(done => done());
+  readyWaiters = null;
 }
 // 纯浏览器（含单元测试）没有桌面壳，不需要等注入；只有 Tauri 才等 initSidecar。
 if (!(globalThis as Record<string, unknown>).__TAURI_INTERNALS__) markSidecarReady();
 
 /** 等待桌面壳把侧车地址/token 注入完成；纯浏览器模式也会在 initSidecar 后立刻就绪。
  *  Tauri 下 tauri.localhost 对 /api/* 会回 SPA 的 index.html，抢跑会拿到 HTML 而非 JSON。 */
-export function sidecarReady(): Promise<void> {
-  return sidecarReadyPromise;
+export function sidecarReady(signal?: AbortSignal): Promise<void> {
+  if (!readyWaiters) return Promise.resolve();
+  // 桌面壳可能一直未就绪。取消时移除等待者，避免重试积压或就绪后补发旧请求。
+  return new Promise((resolve, reject) => {
+    const done = () => {
+      signal?.removeEventListener("abort", cancel);
+      resolve();
+    };
+    const cancel = () => {
+      readyWaiters?.delete(done);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    if (signal?.aborted) return cancel();
+    readyWaiters?.add(done);
+    signal?.addEventListener("abort", cancel, { once: true });
+  });
 }
 
 export function getToken(): string {
@@ -82,10 +94,17 @@ export async function initSidecar(): Promise<"tauri" | "browser"> {
   }
 }
 
+// 取消既不是侧车离线，也不是 JSON 损坏。部分 WebView 在取消时只抛 TypeError。
+function checkAbort(signal?: AbortSignal, error?: unknown): void {
+  if (typeof error === "object" && error !== null && "name" in error && error.name === "AbortError") throw error;
+  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+}
+
 export async function request<T>(
   method: "GET" | "POST" | "PATCH", path: string, body?: unknown, signal?: AbortSignal,
 ): Promise<T> {
-  await sidecarReady();
+  await sidecarReady(signal);
+  checkAbort(signal);
   let resp: Response;
   try {
     resp = await fetch(base + path, {
@@ -98,15 +117,19 @@ export async function request<T>(
       ...(signal ? { signal } : {}),
     });
   } catch (e) {
+    checkAbort(signal, e);
     throw new SidecarUnreachable(e instanceof Error ? e.message : String(e));
   }
+  checkAbort(signal);
   let data: { error?: ApiErrorBody } | T | null;
   try {
     data = (await resp.json()) as { error?: ApiErrorBody } | T | null;
-  } catch {
+  } catch (e) {
+    checkAbort(signal, e);
     // 非 JSON 响应（典型是 Tauri 把 /api/* 回退成 index.html）必须报错，不能静默返回 null。
     throw new SidecarError(resp.status, { code: "invalid_response", message: `HTTP ${resp.status} (non-JSON response)` });
   }
+  checkAbort(signal);
   if (!resp.ok) {
     const err = (data as { error?: ApiErrorBody } | null)?.error;
     throw new SidecarError(resp.status, err ?? { code: "http_error", message: `HTTP ${resp.status}` });
@@ -466,7 +489,7 @@ export const api = {
     request<ApiResponse<"deletePassword">>("POST", `/api/passwords/${id}/delete`),
   checkPasswords: () => request<ApiResponse<"checkPasswords">>("POST", "/api/passwords/check"),
   // ACP Agent 内核（issue #56）：无内核时 kernels.available=false，前端降级本地指令。
-  agentKernels: () => request<ApiResponse<"agentKernels">>("GET", "/api/agent/kernels"),
+  agentKernels: (signal?: AbortSignal) => request<ApiResponse<"agentKernels">>("GET", "/api/agent/kernels", undefined, signal),
   agentKernelInstall: (id: string) =>
     post<"agentKernelInstall">("/api/agent/kernels/install", { id }),
   agentKernelLogin: (id: string) =>

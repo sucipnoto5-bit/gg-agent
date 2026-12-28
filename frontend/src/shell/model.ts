@@ -2,6 +2,7 @@ import type {
   AgentKernel, AgentKernels, ClipboardStatus, Job, LaunchAttempt, LaunchAttemptResult, LaunchToolId,
   LunaHookAssessment, LunaWsStatus, PatchAnnotation, PatchCompatibility, UnityXunityPlan, VndbMatch, VndbRelease,
 } from "../types/api";
+import { SidecarUnreachable } from "../api";
 import type { TaskState } from "../components";
 import { tZh, type T } from "../i18n";
 
@@ -580,6 +581,162 @@ export function agentTurnFailure(kind: string, data: Record<string, unknown>, t:
 // 否则刚建完会话的 idle 会被 1.5s 轮询误判成「本轮已完成」。
 export function agentPollShouldFinish(status: string, promptAcknowledged: boolean): boolean {
   return promptAcknowledged && status !== "running" && status !== "starting";
+}
+
+// 内核链路的失败要和本地流水线的失败分开说（issue #212）。以前建会话、发
+// prompt 的异常也被兜底 catch 一把抓，画成带「前往解压」按钮的本地失败卡，
+// 看不出是内核没登录。这里给它单独一种错误，兜底认出来就如实说连的是谁、为什么失败。
+export class KernelFailure extends Error {
+  cause: unknown;
+  constructor(cause: unknown) {
+    // 这里不翻译：原因在显示时由 kernelFailureText 按当前语言生成
+    super(cause instanceof Error ? cause.message : String(cause ?? ""));
+    this.cause = cause;
+  }
+}
+
+// 认证类的内核报错长这样（各内核的措辞不统一，所以按关键词认，认不出就只报原因）。
+const KERNEL_LOGIN_HINTS = [
+  "authentication", "unauthorized", "not logged", "login", "log in", "sign in", "credential",
+  "api key", "apikey", "401", "403",
+  "登录", // i18n:ignore 认内核报错用的关键词，不是界面文案
+  "认证", // i18n:ignore 认内核报错用的关键词，不是界面文案
+  "凭据", // i18n:ignore 认内核报错用的关键词，不是界面文案
+];
+
+/** 内核给的原始原因；没给就说没给。太长的截断，别把整段内核日志糊到对话里。 */
+export function kernelFailureReason(error: unknown, t: T = tZh): string {
+  const raw = (error instanceof Error ? error.message : String(error ?? "")).trim();
+  const text = raw || t("内核没有给出具体原因。");
+  return text.length > 300 ? `${text.slice(0, 300)}…` : text;
+}
+
+export function kernelFailureNeedsLogin(reason: string): boolean {
+  const low = reason.toLowerCase();
+  return KERNEL_LOGIN_HINTS.some(hint => low.includes(hint));
+}
+
+/** 连的是哪个内核：选中的那个；没选就是侧车会用的第一个可用的。 */
+export function kernelTitleFor(
+  kernels: AgentKernels | null, chosen: string | null | undefined, t: T = tZh,
+): string {
+  const all = kernels?.kernels ?? [];
+  const picked = all.find(k => k.id === chosen) ?? all.find(k => k.available) ?? all[0];
+  return picked?.title ?? t("Agent 内核");
+}
+
+export function kernelFailureText(
+  error: unknown, kernels: AgentKernels | null, chosen: string | null | undefined, t: T = tZh,
+): string {
+  const reason = kernelFailureReason(error, t);
+  const head = t("连接 {kernel} 失败：{reason}", { kernel: kernelTitleFor(kernels, chosen, t), reason });
+  if (!kernelFailureNeedsLogin(reason)) return head;
+  return `${head}\n\n${t("这是登录问题。先在终端登录这个内核（装法见内核下拉里的提示），登录后点「新对话」再试。")}`;
+}
+
+export function kernelProbeTimeoutMs(raw?: string): number {
+  const ms = Number(raw);
+  return raw?.trim() && Number.isFinite(ms) ? Math.max(5_000, Math.min(15_000, Math.round(ms))) : 10_000;
+}
+
+export const KERNEL_PROBE_TIMEOUT_MS = kernelProbeTimeoutMs(import.meta.env?.VITE_GG_KERNEL_PROBE_TIMEOUT_MS);
+export type KernelProbeState = {
+  kernels: AgentKernels | null;
+  error: "timeout" | "offline" | "failed" | null;
+  checking: boolean;
+};
+
+/** 首次、回前台、定时、重试和安装后刷新共用一个请求。失败只更新提示，不清空上次的清单。 */
+export function createKernelProbe(
+  load: (signal: AbortSignal) => Promise<AgentKernels>,
+  update: (state: KernelProbeState) => void,
+) {
+  let state: KernelProbeState = { kernels: null, error: null, checking: false };
+  let pending: Promise<AgentKernels | null> | null = null;
+  let cancel: (() => void) | null = null;
+  let stopped = false;
+
+  async function read(signal: AbortSignal): Promise<AgentKernels | "offline" | "failed"> {
+    try {
+      const data = await load(signal);
+      if (!Array.isArray(data?.kernels) || !data.kernels.every(k => k && typeof k.available === "boolean")
+        || data.available !== data.kernels.some(k => k.available)) return "failed";
+      return data;
+    } catch (error) {
+      return error instanceof SidecarUnreachable ? "offline" : "failed";
+    }
+  }
+
+  function refresh(): Promise<AgentKernels | null> {
+    if (stopped) return Promise.resolve(null);
+    if (pending) return pending;
+    const controller = new AbortController();
+    const deadline = Date.now() + KERNEL_PROBE_TIMEOUT_MS;
+    // 先起计时器，再等侧车就绪、fetch 和响应体。底层即便不理 abort，也要按时释放重试入口。
+    let timer: ReturnType<typeof setTimeout>;
+    const timeout = new Promise<"timeout">(resolve => {
+      cancel = () => {
+        clearTimeout(timer);
+        resolve("timeout");
+        controller.abort();
+      };
+      timer = setTimeout(cancel, KERNEL_PROBE_TIMEOUT_MS);
+    });
+    pending = Promise.race([timeout, read(controller.signal)]).then(result => {
+      clearTimeout(timer);
+      pending = null;
+      cancel = null;
+      if (stopped) return null;
+      // 后台窗口可能延迟执行计时器，过期的成功响应也不能写回。
+      if (controller.signal.aborted || Date.now() >= deadline) result = "timeout";
+      if (typeof result === "string") {
+        state = { ...state, error: result, checking: false };
+      } else {
+        const kernels = sameKernels(state.kernels, result) ? state.kernels : result;
+        state = { kernels, error: null, checking: false };
+      }
+      update(state);
+      return typeof result === "string" ? null : result;
+    });
+    update({ ...state, checking: true });
+    return pending;
+  }
+
+  return { refresh, stop() { stopped = true; cancel?.(); } };
+}
+
+// 内核列表自动重拉（issue #212）：在终端里装好或登录一个内核，回到窗口就该
+// 看得到，不用刷新页面。定时和窗口回到前台各触发一次；窗口不可见时不拉。
+export const KERNEL_REFRESH_MS = 60_000;
+
+export type ListenTarget = {
+  addEventListener(type: string, listener: () => void): void;
+  removeEventListener(type: string, listener: () => void): void;
+};
+
+/** 注册定时和回前台的重拉，返回停止函数（组件卸载时调）。 */
+export function startKernelRefresh(
+  refresh: () => void,
+  target: ListenTarget,
+  isVisible: () => boolean,
+  everyMs: number = KERNEL_REFRESH_MS,
+): () => void {
+  const wake = () => {
+    if (isVisible()) refresh();
+  };
+  target.addEventListener("focus", wake);
+  target.addEventListener("visibilitychange", wake);
+  const timer = setInterval(wake, everyMs);
+  return () => {
+    clearInterval(timer);
+    target.removeEventListener("focus", wake);
+    target.removeEventListener("visibilitychange", wake);
+  };
+}
+
+/** 两次检测结果一样就沿用旧对象，内核下拉不必每分钟白重绘一次。 */
+export function sameKernels(a: AgentKernels | null, b: AgentKernels | null): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
 }
 
 // 切换内核时的上下文交接摘要：只取干净的「用户指令 + 助手最终回复 + 工具动作轨迹」，
