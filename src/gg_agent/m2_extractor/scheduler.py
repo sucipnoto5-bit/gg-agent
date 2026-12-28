@@ -257,6 +257,71 @@ def _run_cancellable(argv, *, timeout, stdin_data, should_cancel, **popen_kw):
                 raise subprocess.TimeoutExpired(argv, timeout) from None
 
 
+# 外部后端的可执行文件发现。以前在构造函数里 shutil.which 一次就定死：
+# 侧车起来之后才装 7-Zip 的用户，重启应用前永远 backend_missing（issue #219）。
+# 现在改成惰性解析：显式传入的路径优先；否则每次用到时查 PATH + 平台默认
+# 安装目录（官方安装器不改 PATH），找到了缓存到文件消失为止，找不到的
+# 60 秒内不重扫，免得每个文件都白扫一遍 PATH。
+
+_DISCOVERY_RETRY_SECONDS = 60.0
+_discovered: dict[str, str | None] = {}
+_next_scan_at: dict[str, float] = {}
+
+# 默认目录展开后必须是绝对路径，缺少环境变量时不能回退到当前目录。
+_SEVENZIP_DEFAULT_DIRS = (
+    r"%ProgramFiles%\7-Zip",
+    r"%ProgramFiles(x86)%\7-Zip",
+    r"%LocalAppData%\Programs\7-Zip",
+    "/usr/local/bin",
+    "/opt/homebrew/bin",
+)
+_UNRAR_DEFAULT_DIRS = (
+    r"%ProgramFiles%\WinRAR",
+    r"%ProgramFiles(x86)%\WinRAR",
+    "/usr/local/bin",
+    "/opt/homebrew/bin",
+)
+
+
+def discover_exe(
+    key: str, names: tuple[str, ...], default_dirs: tuple[str, ...] = ()
+) -> str | None:
+    """按 names 在 PATH 和 default_dirs 里找可执行文件，带缓存。
+
+    正缓存只在文件还在时有效（卸载了立刻重找）；负缓存 60 秒，让
+    「装完不用重启」成为事实的同时，不在没有 7-Zip 的机器上每个包
+    扫一遍 PATH。
+    """
+    cached = _discovered.get(key)
+    if cached is not None and os.path.isfile(cached) and os.access(cached, os.X_OK):
+        return cached
+    now = time.monotonic()
+    # 只缓存 PATH 未命中；官方安装器不一定改 PATH，默认目录每次都要看。
+    scan_path = cached is not None or now >= _next_scan_at.get(key, 0.0)
+    found: str | None = None
+    if scan_path:
+        for name in names:
+            found = shutil.which(name)
+            if found:
+                break
+    if not found:
+        for d in default_dirs:
+            directory = Path(os.path.expandvars(d))
+            if not directory.is_absolute():
+                continue
+            for name in names:
+                cand = directory / name
+                if cand.is_file() and os.access(cand, os.X_OK):
+                    found = str(cand)
+                    break
+            if found:
+                break
+    _discovered[key] = found
+    if found is None and scan_path:
+        _next_scan_at[key] = now + _DISCOVERY_RETRY_SECONDS
+    return found
+
+
 class SevenZipBackend:
     """7-Zip 外部进程，格式覆盖最全的那一个。
 
@@ -272,8 +337,18 @@ class SevenZipBackend:
         "iso", "nsis", "cab",
     }  # fmt: skip
 
+    _LOOKUP_NAMES = ("7z", "7zz", "7z.exe")
+    _DISCOVER_KEY = "7zip"
+
     def __init__(self, exe: str | None = None):
-        self.exe = exe or shutil.which("7z") or shutil.which("7zz") or shutil.which("7z.exe")
+        self._exe = exe
+
+    @property
+    def exe(self) -> str | None:
+        """显式传入的路径优先；否则惰性发现（PATH + 默认安装目录）。"""
+        return self._exe or discover_exe(
+            self._DISCOVER_KEY, self._LOOKUP_NAMES, _SEVENZIP_DEFAULT_DIRS
+        )
 
     @property
     def available(self):
@@ -433,8 +508,18 @@ class UnrarBackend:
     needs_file = True
     formats = {"rar", "rar5"}
 
+    _LOOKUP_NAMES = ("unrar", "UnRAR.exe")
+    _DISCOVER_KEY = "unrar"
+
     def __init__(self, exe: str | None = None):
-        self.exe = exe or shutil.which("unrar") or shutil.which("UnRAR.exe")
+        self._exe = exe
+
+    @property
+    def exe(self) -> str | None:
+        """显式传入的路径优先；否则惰性发现（PATH + 默认安装目录）。"""
+        return self._exe or discover_exe(
+            self._DISCOVER_KEY, self._LOOKUP_NAMES, _UNRAR_DEFAULT_DIRS
+        )
 
     @property
     def available(self):
@@ -442,13 +527,19 @@ class UnrarBackend:
 
     def version(self):
         """banner 首行自报版本（.rev 硬门/软门判定用，见 disc.py）。
-        取不到回 None，按未知处理——未知不许碰 .rev。"""
-        if not hasattr(self, "_version"):
+        取不到回 None，按未知处理——未知不许碰 .rev。发现到新的
+        exe 时重探一次（以前只在首次调用时探，惰性发现后 exe 可能
+        晚一些才出现）。"""
+        exe = self.exe
+        # 每个 exe 只探一次（跑不动也缓存住，别在 .rev 路径上反复起进程）；
+        # 惰性发现晚一点才找到 exe 时，换 exe 会重新探。
+        if getattr(self, "_probed_exe", object()) != exe:
+            self._probed_exe = exe
             self._version = None
-            if self.exe:
+            if exe:
                 try:
                     r = subprocess.run(
-                        [self.exe],
+                        [exe],
                         capture_output=True,
                         timeout=10,
                         check=False,
