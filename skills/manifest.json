@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "skills": [
+    {"name": "translate", "path": "translate/SKILL.md"},
+    {"name": "download-extract-library", "path": "download-extract-library/SKILL.md"},
+    {"name": "computer-control", "path": "computer-control/SKILL.md"},
+    {"name": "troubleshoot", "path": "troubleshoot/SKILL.md"}
+  ]
+}
