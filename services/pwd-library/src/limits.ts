@@ -10,7 +10,21 @@ export interface MinuteLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
+/**
+ * 每分钟那道的结论。「超了」和「没配绑定」对外都是 429，但只有「超了」知道
+ * 该等多久（一个窗口）；没配绑定是服务端自己的事，等多久都没用。
+ */
+export type MinuteVerdict = "ok" | "limited" | "unconfigured";
+
+export async function minuteVerdict(
+  limiter: MinuteLimiter | undefined,
+  key: string,
+): Promise<MinuteVerdict> {
+  if (limiter === undefined) return "unconfigured";
+  return (await limiter.limit({ key })).success ? "ok" : "limited";
+}
+
 /** 限流绑定没配就不干活：宁可这个接口报 429，也不要没有限速地收匿名数据。 */
 export async function underMinuteLimit(limiter: MinuteLimiter | undefined, key: string): Promise<boolean> {
-  return limiter !== undefined && (await limiter.limit({ key })).success;
+  return (await minuteVerdict(limiter, key)) === "ok";
 }

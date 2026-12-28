@@ -21,6 +21,7 @@ import {
   ipOf,
   migrate,
   reset,
+  retrySeconds,
   runCron,
   start,
   type Reply,
@@ -194,7 +195,9 @@ describe("上传", () => {
     for (let i = 0; i < 20; i++) {
       expect((await put(hashOf(100 + i), `p${i}`)).status).toBe(201);
     }
-    expect(await put(h, "one-too-many")).toEqual({ status: 429, body: { error: "rate_limited" } });
+    expect((await put(h, "one-too-many")).status).toBe(429);
+    // 按小时的那道：让等到下一个整点，最多一小时
+    expect(retrySeconds(await put(h, "one-too-many"), 3600)).toBeGreaterThan(0);
     expect((await put(h, "other-source", ipOf(8))).status).toBe(201);
   });
 
@@ -216,7 +219,11 @@ describe("上传", () => {
     await (await db(main)).prepare("INSERT INTO meta(k, v) VALUES('uploads', ?)")
       .bind(dayNow() * DAY_SCALE + 2000)
       .run();
-    expect(await put(hashOf(1), "pw")).toEqual({ status: 429, body: { error: "daily_limit" } });
+    const refused = await put(hashOf(1), "pw");
+    expect(refused.status).toBe(429);
+    expect(refused.body).toEqual({ error: "daily_limit" });
+    // 按天的那道：让等到下一个 UTC 零点，最多一天
+    expect(retrySeconds(refused, 86400)).toBeGreaterThan(0);
     expect(await count(main, "rl")).toBe(0);
     expect(await count(main, "entries")).toBe(0);
   });
@@ -252,16 +259,20 @@ describe("上传的准入：没配好就不收", () => {
   });
 
   it("限流绑定缺失：429，不会退化成没有限速", async () => {
+    // 这种 429 不带 Retry-After：是服务端自己没配好，客户端等多久都没用
     const noUpload = await fresh({ without: ["UPLOAD_LIMIT"] });
-    expect((await put(hashOf(1), "pw", ipOf(7), noUpload)).status).toBe(429);
+    const refused = await put(hashOf(1), "pw", ipOf(7), noUpload);
+    expect([refused.status, refused.retryAfter]).toEqual([429, undefined]);
     expect(await count(noUpload, "entries")).toBe(0);
 
     const noLookup = await fresh({ without: ["LOOKUP_LIMIT"] });
-    expect((await getBucket("0000", ipOf(7), noLookup)).status).toBe(429);
+    const lookupRefused = await getBucket("0000", ipOf(7), noLookup);
+    expect([lookupRefused.status, lookupRefused.retryAfter]).toEqual([429, undefined]);
 
     const noReport = await fresh({ without: ["REPORT_LIMIT"] });
     const id = (await put(hashOf(1), "pw", ipOf(7), noReport)).body.id;
-    expect((await say(id, true, ipOf(7), noReport)).status).toBe(429);
+    const reportRefused = await say(id, true, ipOf(7), noReport);
+    expect([reportRefused.status, reportRefused.retryAfter]).toEqual([429, undefined]);
   });
 
   // 每分钟限流（上传 6 次 / 查询 120 次 / 回报 30 次）由 Cloudflare 的限流绑定执行。
@@ -343,7 +354,9 @@ describe("回报", () => {
   it("同一来源每小时最多 120 次回报", async () => {
     const id = (await put(hashOf(1), "pw")).body.id as number;
     for (let i = 0; i < 120; i++) expect((await say(id, true)).status).toBe(200);
-    expect(await say(id, true)).toEqual({ status: 429, body: { error: "rate_limited" } });
+    const refused = await say(id, true);
+    expect([refused.status, refused.body]).toEqual([429, { error: "rate_limited" }]);
+    expect(retrySeconds(refused, 3600)).toBeGreaterThan(0);
     expect((await say(id, true, ipOf(8))).status).toBe(200);
   });
 
@@ -369,7 +382,9 @@ describe("回报", () => {
       .bind(dayNow() * DAY_SCALE + 4000)
       .run();
     const before = await count(main, "rl");
-    expect(await say(id, true, ipOf(90))).toEqual({ status: 429, body: { error: "rate_limited" } });
+    const refused = await say(id, true, ipOf(90));
+    expect([refused.status, refused.body]).toEqual([429, { error: "rate_limited" }]);
+    expect(retrySeconds(refused, 86400)).toBeGreaterThan(0);
     expect(await count(main, "rl")).toBe(before);
     expect(await count(main, "reports")).toBe(0);
   });

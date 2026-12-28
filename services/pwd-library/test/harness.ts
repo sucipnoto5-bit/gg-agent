@@ -104,7 +104,8 @@ export async function migrate(mf: Miniflare): Promise<void> {
   }
 }
 
-export type Reply = { status: number; body: any };
+/** 一次请求的回答。retryAfter 是 Retry-After 头的原文（秒），只有服务端带了才出现。 */
+export type Reply = { status: number; body: any; retryAfter?: string };
 
 type CallOptions = {
   body?: unknown;
@@ -130,7 +131,19 @@ export async function call(mf: Miniflare, method: string, path: string, options:
     init.body = raw;
   }
   const response = await mf.dispatchFetch(ORIGIN + path, init);
-  return { status: response.status, body: await response.json() };
+  const reply: Reply = { status: response.status, body: await response.json() };
+  const retryAfter = response.headers.get("Retry-After");
+  if (retryAfter !== null) reply.retryAfter = retryAfter;
+  return reply;
+}
+
+/** 被限速的回答里 Retry-After 的秒数：必须是一个正整数，且不超过 max。 */
+export function retrySeconds(reply: Reply, max: number): number {
+  const seconds = Number(reply.retryAfter);
+  if (!Number.isInteger(seconds) || seconds < 1 || seconds > max) {
+    throw new Error(`Retry-After 应为 1–${max} 的整数秒，实际是 ${JSON.stringify(reply.retryAfter)}`);
+  }
+  return seconds;
 }
 
 /** 触发一次定时任务（相当于到点了跑 cron）。 */

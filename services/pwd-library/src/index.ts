@@ -22,7 +22,7 @@
  *   过了那个时段就再也对不上人）。
  */
 
-import { underMinuteLimit } from "./limits";
+import { minuteVerdict, type MinuteVerdict } from "./limits";
 
 export interface Env {
   DB: D1Database;
@@ -99,11 +99,23 @@ const JSON_HEADERS = {
   "X-Content-Type-Options": "nosniff",
 };
 
-function json(status: number, body: unknown): Response {
-  return new Response(JSON.stringify(body), { status, headers: JSON_HEADERS });
+function json(status: number, body: unknown, extra?: Record<string, string>): Response {
+  return new Response(JSON.stringify(body), { status, headers: { ...JSON_HEADERS, ...extra } });
 }
 
-const fail = (status: number, code: string): Response => json(status, { error: code });
+/**
+ * 429 带 Retry-After（秒）：客户端据此告诉用户要等多久，也据此分清「被限速」
+ * 和「没有记录」。限流绑定没配那种 429 不带——那是服务端自己的事，等多久都没用。
+ */
+const fail = (status: number, code: string, retryAfter?: number): Response =>
+  json(status, { error: code }, retryAfter === undefined ? undefined : { "Retry-After": String(retryAfter) });
+
+/** 距离下一个 period 秒的整点还差几秒。按小时、按天的限速以整点为界，过了就能再来。 */
+const secondsUntil = (now: number, period: number): number => period - (now % period);
+
+/** 每分钟那道的 429：超了就让等一个窗口（绑定只认 60 秒一档）。 */
+const minuteLimited = (verdict: Exclude<MinuteVerdict, "ok">): Response =>
+  fail(429, "rate_limited", verdict === "limited" ? 60 : undefined);
 
 function isObject(value: unknown): value is Json {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -240,16 +252,26 @@ async function recordHit(env: Env, entryId: number, who: string, day: number, no
   return changed.meta.changes > 0;
 }
 
-/** 回报侧的限速：先看只读的全站量，再记每小时。超了返回 null，调用方什么都不写。 */
-async function admitReport(env: Env, ip: string, now: number, day: number): Promise<string | null> {
-  if (!env.RL_SECRET) return null;
-  if (!(await underMinuteLimit(env.REPORT_LIMIT, ip))) return null;
-  if ((await dailyCount(env.DB, "reports", day)) >= REPORTS_PER_DAY) return null;
-  const who = await pseudonym(env.RL_SECRET, ip, `r${day}`);
-  if (!(await withinHourly(env.DB, "rp", Math.floor(now / HOUR), who, REPORTS_PER_IP_HOUR))) {
-    return null;
+/** 回报侧的限速：先看只读的全站量，再记每小时。超了不给假名、只给该等的秒数，调用方什么都不写。 */
+async function admitReport(
+  env: Env,
+  ip: string,
+  now: number,
+  day: number,
+): Promise<{ who: string | null; retryAfter: number | null }> {
+  const refused = { who: null, retryAfter: null };
+  const minute = await minuteVerdict(env.REPORT_LIMIT, ip);
+  if (minute !== "ok") return { who: null, retryAfter: minute === "limited" ? 60 : null };
+  if ((await dailyCount(env.DB, "reports", day)) >= REPORTS_PER_DAY) {
+    return { who: null, retryAfter: secondsUntil(now, DAY) };
   }
-  return who;
+  const secret = env.RL_SECRET;
+  if (secret === undefined) return refused;
+  const who = await pseudonym(secret, ip, `r${day}`);
+  if (!(await withinHourly(env.DB, "rp", Math.floor(now / HOUR), who, REPORTS_PER_IP_HOUR))) {
+    return { who: null, retryAfter: secondsUntil(now, HOUR) };
+  }
+  return { who, retryAfter: null };
 }
 
 async function upload(
@@ -266,15 +288,18 @@ async function upload(
     return fail(400, "invalid");
   }
   if (!env.RL_SECRET) return fail(503, "not_configured");
-  if (!(await underMinuteLimit(env.UPLOAD_LIMIT, ip))) return fail(429, "rate_limited");
+  const minute = await minuteVerdict(env.UPLOAD_LIMIT, ip);
+  if (minute !== "ok") return minuteLimited(minute);
   const now = Math.floor(Date.now() / 1000);
   const day = Math.floor(now / DAY);
   // 先做只读的全站检查：已经超限的请求不该再消耗写入额度
-  if ((await dailyCount(env.DB, "uploads", day)) >= UPLOADS_PER_DAY) return fail(429, "daily_limit");
+  if ((await dailyCount(env.DB, "uploads", day)) >= UPLOADS_PER_DAY) {
+    return fail(429, "daily_limit", secondsUntil(now, DAY));
+  }
   const hour = Math.floor(now / HOUR);
   const uploader = await pseudonym(env.RL_SECRET, ip, `u${hour}`);
   if (!(await withinHourly(env.DB, "up", hour, uploader, UPLOADS_PER_IP_HOUR))) {
-    return fail(429, "rate_limited");
+    return fail(429, "rate_limited", secondsUntil(now, HOUR));
   }
   const daily = await bumpDaily(env.DB, "uploads", day);
   if (daily.first) await purge(env.DB, now);
@@ -284,7 +309,7 @@ async function upload(
     .bind(h, pw)
     .first<number>("id");
   if (existing !== null) {
-    const who = await admitReport(env, ip, now, day);
+    const { who } = await admitReport(env, ip, now, day);
     const counted = who !== null && (await recordHit(env, existing, who, day, now));
     if (counted) {
       await bumpDaily(env.DB, "reports", day);
@@ -327,7 +352,8 @@ async function lookup(
   prefix: string,
 ): Promise<Response> {
   if (!PREFIX_RE.test(prefix)) return fail(400, "invalid");
-  if (!(await underMinuteLimit(env.LOOKUP_LIMIT, ip))) return fail(429, "rate_limited");
+  const minute = await minuteVerdict(env.LOOKUP_LIMIT, ip);
+  if (minute !== "ok") return minuteLimited(minute);
   const cache = edgeCache();
   const cached = cache ? await cache.match(request).catch(() => undefined) : undefined;
   if (cached) return json(200, await cached.json());
@@ -385,8 +411,9 @@ async function report(
   if (!entry) return fail(404, "not_found");
   const now = Math.floor(Date.now() / 1000);
   const day = Math.floor(now / DAY);
-  const who = await admitReport(env, ip, now, day);
-  if (who === null) return fail(429, "rate_limited");
+  const admitted = await admitReport(env, ip, now, day);
+  if (admitted.who === null) return fail(429, "rate_limited", admitted.retryAfter ?? undefined);
+  const who = admitted.who;
   const inserted = await env.DB.prepare(
     "INSERT INTO reports(day, entry_id, who) VALUES(?, ?, ?) ON CONFLICT DO NOTHING",
   )
