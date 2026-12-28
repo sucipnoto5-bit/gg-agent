@@ -172,6 +172,16 @@ def diagnose(
     return Diagnosis("extract_failed", "解压失败，原因不明", "把 detail 里的后端原文贴出来看", text)
 
 
+def aes_without_backend() -> Diagnosis:
+    """仅根据 ZIP 清单判断后端能力，不推断文件是否完整。"""
+    return Diagnosis(
+        "backend_missing",
+        "这个 ZIP 使用 WinZip AES 加密，当前没有可用的 7-Zip 后端",
+        "请安装官方 7-Zip。支持自动检测的版本无需重启，稍后重新计划即可（最多等 60 秒）。",
+        "ZIP 清单包含 WinZip AES 条目（方法号 99）",
+    )
+
+
 def missing_volumes(volume) -> Diagnosis:
     return Diagnosis(
         "volumes_missing",
