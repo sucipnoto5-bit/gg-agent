@@ -350,6 +350,37 @@ describe("request", () => {
     expect(headers["X-GG-Token"]).toBe("test-token-value");
   });
 
+  it("读取内核清单只发 GET，取消信号传到 fetch；已取消的请求不发送", async () => {
+    const controller = new AbortController();
+    const fetchMock = vi.fn(async () => Response.json({ kernels: [], available: false, fallback: null }));
+    vi.stubGlobal("fetch", fetchMock);
+    await api.agentKernels(controller.signal);
+    expect(fetchMock).toHaveBeenCalledWith("/api/agent/kernels", expect.objectContaining({
+      method: "GET", signal: controller.signal,
+    }));
+    controller.abort();
+    await expect(api.agentKernels(controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("fetch 和读取 JSON 时的 AbortError 都原样抛出，不误报离线或响应损坏", async () => {
+    const aborted = new DOMException("Cancelled", "AbortError");
+    const bodyAborted = Object.assign(new Error("Cancelled"), { name: "AbortError" });
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValueOnce(aborted)
+      .mockResolvedValueOnce({ json: async () => { throw bodyAborted; } }));
+    await expect(api.agentKernels()).rejects.toBe(aborted);
+    await expect(api.agentKernels()).rejects.toBe(bodyAborted);
+  });
+
+  it("取消后即使 WebView 抛出 TypeError，也不归为侧车离线", async () => {
+    const controller = new AbortController();
+    vi.stubGlobal("fetch", async () => {
+      controller.abort();
+      throw new TypeError("Load failed");
+    });
+    await expect(api.agentKernels(controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+  });
+
   it("连不上和后端报错分开", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("fetch failed"); }));
     await expect(request("GET", "/api/status")).rejects.toBeInstanceOf(SidecarUnreachable);
