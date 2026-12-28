@@ -214,9 +214,7 @@ class ToolRegistry:
     # GUI/CLI 能经 issue_confirmation 签发，外部 Agent 自取自用不了）。
     def _store_plan(self, plan: dict) -> None:
         now = time.time()
-        for key in [
-            k for k, v in self._plans.items() if now - v["created_at"] > PLAN_TTL_SECONDS
-        ]:
+        for key in [k for k, v in self._plans.items() if now - v["created_at"] > PLAN_TTL_SECONDS]:
             self._plans.pop(key, None)
         self._plans[plan["plan_id"]] = {"plan": plan, "created_at": now}
 

@@ -207,10 +207,14 @@ def test_source_has_no_write_file_calls() -> None:
                 mode = node.args[1]
                 assert isinstance(mode, ast.Constant) and mode.value in {"rb", "r"}
             if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
-                assert (
-                    func.value.id != "Path"
-                    or func.attr in {"is_file", "is_dir", "stat", "iterdir", "suffix", "name"}
-                )
+                assert func.value.id != "Path" or func.attr in {
+                    "is_file",
+                    "is_dir",
+                    "stat",
+                    "iterdir",
+                    "suffix",
+                    "name",
+                }
 
 
 def test_nonexistent_path_location(tmp_path: Path) -> None:
