@@ -23,15 +23,33 @@ def scan_dir(path: Path) -> bool:
         return False
 
 
+def normalize_path(path: str | Path) -> Path:
+    """长路径规范化层。Windows 超 240 字符加 \\\\?\\ 前缀，Linux 原样绝对化。"""
+    p = Path(path)
+    if sys.platform == "win32":
+        s = str(p)
+        if len(s) > 240 and not s.startswith("\\\\?\\"):
+            return Path("\\\\?\\" + s)
+        return p
+    return p if p.is_absolute() else Path.cwd() / p
+
+
+def display_path(path: str | Path) -> str:
+    """去掉 normalize_path 加的 \\\\?\\ 前缀，用于入库与展示。"""
+    s = str(path)
+    return s[4:] if s.startswith("\\\\?\\") else s
+
+
 def python_dir_size(root: Path, *, exclude_dot: bool = False) -> int:
     if not scan_dir(root):
         return 0
-    pending = [root]
+    # 深层子目录会超过 Windows 260 限制：入队前统一过规范化层。
+    pending = [normalize_path(root)]
     total = 0
     while pending:
         try:
             entries = os.scandir(pending.pop())
-        except (FileNotFoundError, NotADirectoryError, PermissionError):
+        except (FileNotFoundError, NotADirectoryError, PermissionError, OSError):
             continue
         with entries:
             for entry in entries:
@@ -44,7 +62,7 @@ def python_dir_size(root: Path, *, exclude_dot: bool = False) -> int:
                 if stat.S_ISREG(info.st_mode):
                     total += info.st_size
                 elif _plain_dir(info):
-                    pending.append(Path(entry.path))
+                    pending.append(normalize_path(entry.path))
     return total
 
 
@@ -70,6 +88,7 @@ def _load_native():
 
 
 def dir_size(root: Path, *, exclude_dot: bool = False) -> int:
+    root = normalize_path(root)
     if os.environ.get("GG_AGENT_RUST_SCAN") == "1":
         fn = _load_native()
         if fn is not None:

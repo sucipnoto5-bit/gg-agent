@@ -121,9 +121,7 @@ def test_long_unicode_path(tmp_path, backend):
         except OSError:
             pytest.skip("Windows 长路径未启用，无法创建 >260 的测试目录")
         # 未启用 LongPathsEnabled 时普通 scandir 也遍历不到 >260 路径（#226），
-        # dir_size 只能回 0——这是环境限制，跳过而非实现缺陷。
-        if dirsize.dir_size(root) == 0:
-            pytest.skip("Windows 长路径未启用，普通遍历无法访问 >260 的路径")
+        # dir_size 内部走 normalize_path（\\?\ 前缀）后应能真正统计——真断言。
         assert dirsize.dir_size(tmp_path) == 123
         assert dirsize.dir_size(root) == 123
         assert dirsize.dir_size(library.normalize_path(root)) == 123

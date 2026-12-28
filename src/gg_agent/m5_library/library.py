@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 from gg_agent.m5_library.dirsize import dir_size as _dir_size
-from gg_agent.m5_library.dirsize import scan_dir
+from gg_agent.m5_library.dirsize import display_path, normalize_path, scan_dir
 
 JUNK_PATTERNS = [
     re.compile(r"(?i)(vpn|网址|发布页|最新地址|收藏|防走失|官网)"),
@@ -39,20 +39,6 @@ SAVE_DIR_NAMES = {
 }
 
 
-def normalize_path(path: str | Path) -> Path:
-    """长路径规范化层。Windows 超 240 字符加 \\\\?\\ 前缀，Linux 原样绝对化。
-
-    Windows 前缀逻辑有单元测试覆盖字符串形状，真机行为待验。
-    """
-    p = Path(path)
-    if sys.platform == "win32":
-        s = str(p)
-        if len(s) > 240 and not s.startswith("\\\\?\\"):
-            return Path("\\\\?\\" + s)
-        return p
-    return p if p.is_absolute() else Path.cwd() / p
-
-
 def _is_executable(p: Path) -> bool:
     return p.suffix.lower() == ".exe" or (
         sys.platform != "win32" and p.is_file() and os.access(p, os.X_OK) and not p.suffix
@@ -65,7 +51,7 @@ def _has_dot_part(rel: Path) -> bool:
 
 def scan_library(conn: sqlite3.Connection, games_dir: str | Path) -> list[dict]:
     """扫描游戏区自动登记，返回登记结果。重复扫描更新大小不重复建行。"""
-    root = Path(games_dir)
+    root = normalize_path(games_dir)
     out = []
     if not scan_dir(root):
         return out
@@ -84,27 +70,34 @@ def scan_library(conn: sqlite3.Connection, games_dir: str | Path) -> list[dict]:
             "INSERT INTO installed_games(name,path,size_mb,save_path) VALUES (?,?,?,?) "
             "ON CONFLICT(path) DO UPDATE SET size_mb=excluded.size_mb, "
             "save_path=COALESCE(excluded.save_path, installed_games.save_path)",
-            (d.name, str(d), size / 1e6, str(saves[0]) if saves else None),
+            (
+                d.name,
+                display_path(d),
+                size / 1e6,
+                display_path(saves[0]) if saves else None,
+            ),
         )
         # 多位置登记（迁移 007）：目录内全部存档目录进 save_locations，
         # 不再只留第一个。只增不删——手选/探测登记的位置重扫不能清掉，
         # 消失的位置由 exists 标记呈现，不静默丢记录。
-        row = conn.execute("SELECT id FROM installed_games WHERE path=?", (str(d),)).fetchone()
+        row = conn.execute(
+            "SELECT id FROM installed_games WHERE path=?", (display_path(d),)
+        ).fetchone()
         if row is not None:
             for save_dir in saves:
                 conn.execute(
                     "INSERT OR IGNORE INTO save_locations(game_id,path,kind,source) "
                     "VALUES (?,?,?,?)",
-                    (row[0], str(save_dir), "in_game", "scan"),
+                    (row[0], display_path(save_dir), "in_game", "scan"),
                 )
         out.append(
             {
                 "name": d.name,
-                "path": str(d),
+                "path": display_path(d),
                 "size_bytes": size,
-                "executables": [str(e) for e in exes],
-                "save_path": str(saves[0]) if saves else None,
-                "save_paths": [str(s) for s in saves],
+                "executables": [display_path(e) for e in exes],
+                "save_path": display_path(saves[0]) if saves else None,
+                "save_paths": [display_path(s) for s in saves],
             }
         )
     conn.commit()
