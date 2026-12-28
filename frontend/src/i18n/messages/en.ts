@@ -1164,6 +1164,7 @@ export const en: Messages = {
   "打开后，资源站写在分享文案、压缩包注释里的公开密码会在解压成功后自动分享；自己手输的密码要另外打开「我手输的密码也自动分享」才会分享。": "Once on, public passwords that resource sites write in share text or archive comments are shared automatically after a successful extraction; passwords you typed yourself are only shared if you also turn on \"Also auto-share passwords I type myself\".",
   "打开并分享": "Turn on and share",
   "这次解压用的密码可以分享到社区密码库，或存进本机密码库。": "The password used for this extraction can be shared to the community password library or saved to the local password vault.",
+  "社区密码库没打开，这个密码不会发出去；可以先存进本机密码库。": "The community password library is off, so this password will not be sent anywhere; you can still save it to the local password vault.",
   "分享密码": "Share password",
   "存进本机密码库": "Save in the local password vault",
   "分享中…": "Sharing…",
@@ -1172,5 +1173,4 @@ export const en: Messages = {
   "密码已存进本机密码库（#{id}），站点模式是 {pattern}；以后同名的包会先试它。": "Password saved to the local password vault (#{id}) with site mode {pattern}; archives with the same name will try it first.",
   "这是你手输的密码，没有自动分享；要自动分享手输的密码，得在密码库里打开「我手输的密码也自动分享」。": "This is a password you typed yourself, so it was not shared automatically; to auto-share typed passwords, turn on \"Also auto-share passwords I type myself\" in the password vault.",
   "社区密码库还没有配置端点，分享不了；配置好以后再试。": "The community password library has no endpoint configured yet, so it cannot be shared; try again once one is configured.",
-  "获取二维码超时：连不上 Telegram 服务器。检查顶部「网络代理设置」后点「获取登录二维码」重试。": "Timed out getting the QR code: cannot reach the Telegram servers. Check \"Network proxy\" at the top, then click \"Get sign-in QR code\" to try again.",
 };

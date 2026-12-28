@@ -49,7 +49,7 @@ function extract(id: string, password_share: PasswordShare | null, patch: Partia
 }
 const noop = () => undefined;
 const view = (state: Partial<PasswordShareState>, ask = false) => renderToStaticMarkup(
-  <PasswordShareView state={{ share: share(), busy: "", remembered: false, notice: "", error: "", ...state }}
+  <PasswordShareView state={{ share: share(), busy: "", remembered: false, libraryOn: true, notice: "", error: "", ...state }}
     ask={ask} handlers={{ share: noop, remember: noop, openAndShare: noop, notNow: noop }} />,
 );
 
@@ -197,6 +197,20 @@ describe("解压结果卡片", () => {
       .toContain("社区密码库还没有配置端点，分享不了；配置好以后再试。");
   });
 
+  it("社区密码库关着：不画「分享密码」，只留存本机那一个按钮，说明改成不会发出去", () => {
+    const off = view({ libraryOn: false });
+    expect(off).not.toContain(">分享密码</button>");
+    expect(off).toContain(">存进本机密码库</button>");
+    expect(off.match(/<button/g)).toHaveLength(1);
+    expect(off).toContain("社区密码库没打开，这个密码不会发出去；可以先存进本机密码库。");
+    expect(off).not.toContain("可以分享到社区密码库");
+    // 自动分享没跑的原因是开关关着，这时不再叠「手输没开」「没配端点」那两句
+    expect(view({ libraryOn: false, share: share({ kind: "typed", reason: "typed_off" }) }))
+      .not.toContain("没有自动分享");
+    expect(view({ libraryOn: false, share: share({ reason: "no_endpoint" }) }))
+      .not.toContain("还没有配置端点");
+  });
+
   it("忙的时候两个按钮都点不了并改口；存过库就收起那个按钮；失败走受控说明", () => {
     const sharing = view({ busy: "share" });
     expect(sharing).toContain(">分享中…</button>");
@@ -206,9 +220,36 @@ describe("解压结果卡片", () => {
     expect(remembered).toContain("已存进本机密码库");
     expect(remembered).not.toContain(">存进本机密码库</button>");
     expect(remembered).toContain(">分享密码</button>");
+    // 库关着又存过库：一个按钮都不剩，整块操作区也不画，只留存库那句说明
+    const offAndRemembered = view({ libraryOn: false, remembered: true, notice: "已存进本机密码库" });
+    expect(offAndRemembered).not.toContain("<button");
+    expect(offAndRemembered).not.toContain("task-actions");
+    expect(offAndRemembered).toContain("已存进本机密码库");
+    expect(offAndRemembered).not.toContain("社区密码库没打开");
     const failed = view({ error: "[share_failed] 社区密码库没收下" });
     expect(failed).toContain('role="alert"');
     expect(failed).toContain("[share_failed] 社区密码库没收下");
+  });
+
+  it("存过库再分享成功：两句说明都留着，不因为分享把「已存进本机」冲掉", () => {
+    const both = view({ share: share({ shared: true }), remembered: true, notice: "密码已存进本机密码库（#9）" });
+    expect(both).toContain("密码已存进本机密码库（#9）");
+    expect(both).toContain("密码已分享到社区密码库。");
+    expect(both).not.toContain("<button");
+  });
+
+  it("「分享密码」画不画跟本机开关走：默认关；开关打开才跟出来；分享不清存库说明", async () => {
+    vi.spyOn(api, "shareJobPassword").mockResolvedValue({ shared: true, entry_id: 3 });
+    const card = captureHook(() => usePasswordShare(extract("job6", share())));
+    expect(card.libraryOn).toBe(false);
+    setPwdLibrary({ enabled: true });
+    expect(captureHook(() => usePasswordShare(extract("job6", share()))).libraryOn).toBe(true);
+    expect(renderToStaticMarkup(<PasswordShareCard job={extract("job6", share())} ask={false} />))
+      .toContain(">分享密码</button>");
+    // 分享动的是 error，不是 notice：notice 是存库那句，留给分享成功后一起显示
+    const probe = captureHook(() => usePasswordShare(extract("job6", share())));
+    await probe.shareNow();
+    expect(api.shareJobPassword).toHaveBeenCalledWith("job6");
   });
 
   it("两个按钮各打各的接口；回执从任务结果起步；存完库通知密码库列表重拉", async () => {
@@ -228,6 +269,10 @@ describe("解压结果卡片", () => {
     rememberSpy.mockRejectedValue(new SidecarError(503, { code: "crypto_unavailable", message: "本机没有凭证后端" }));
     await expect(card.rememberNow()).resolves.toBeUndefined();
     expect(onRemembered).toHaveBeenCalledTimes(1);
+    // 整张卡跟本机开关走：默认关着不画「分享密码」，打开后才画
+    expect(renderToStaticMarkup(<PasswordShareCard job={extract("job1", share())} ask={false} />))
+      .not.toContain(">分享密码</button>");
+    setPwdLibrary({ enabled: true });
     expect(renderToStaticMarkup(<PasswordShareCard job={extract("job1", share())} ask={false} />))
       .toContain(">分享密码</button>");
   });
@@ -292,15 +337,23 @@ describe("首次提示", () => {
     expect(shareSpy).toHaveBeenCalledTimes(1);
   });
 
-  it("分享失败时开关照样算打开过；说明没配端点给下一步，其余沿用统一错误文本", async () => {
+  it("分享失败时开关照样算打开过；说明没配端点给下一步，侧车已写成人话的码用原话，其余沿用统一错误文本", async () => {
     vi.spyOn(api, "shareJobPassword").mockRejectedValue(
       new SidecarError(503, { code: "not_configured", message: "社区密码库还没配置端点，分享不了" }));
     await expect(captureHook(() => usePasswordShare(extract("job5", share()))).openAndShare()).resolves.toBeUndefined();
     expect(readPwdLibrary()).toEqual(enabled);
     expect(pwdLibraryErrorText(new SidecarError(503, { code: "not_configured", message: "社区密码库还没配置端点，分享不了" })))
       .toBe("社区密码库还没有配置端点，分享不了；配置好以后再试。");
+    // 侧车给限速、冷静期、过期这几种都带了下一步：直接显示，不套 [code]
+    expect(pwdLibraryErrorText(new SidecarError(502, { code: "share_failed", message: "社区密码库限速了，约 120 秒后再试" })))
+      .toBe("社区密码库限速了，约 120 秒后再试");
+    expect(pwdLibraryErrorText(new SidecarError(503, { code: "cooldown", message: "社区密码库刚才连不上，10 分钟内不再重试" })))
+      .toBe("社区密码库刚才连不上，10 分钟内不再重试");
     expect(pwdLibraryErrorText(new SidecarError(409, { code: "no_offer", message: "这个任务没有可用的密码记录" })))
-      .toBe("[no_offer] 这个任务没有可用的密码记录");
+      .toBe("这个任务没有可用的密码记录");
+    // 没预料到的码照旧带上 code，方便报问题时定位
+    expect(pwdLibraryErrorText(new SidecarError(500, { code: "internal", message: "侧车出错了" })))
+      .toBe("[internal] 侧车出错了");
     expect(pwdLibraryErrorText(new Error("炸了"))).toBe("炸了");
   });
 });

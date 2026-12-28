@@ -118,10 +118,14 @@ export function askPwdLibraryForPassword(
   return !privacy && !prefs.prompted && stuckOnPassword;
 }
 
-// 分享/存库失败的说明：没配端点给下一步，其余沿用统一错误文本（侧车的 message 已带下一步）。
+// 侧车已经写成完整人话（带下一步、不带内部词）的几个码：直接用它的 message，不再套 [code]。
+const selfExplainedCodes = new Set(["share_failed", "cooldown", "already_shared", "no_offer", "archive_gone"]);
+
+// 分享/存库失败的说明：没配端点给下一步，上面那几个码用侧车原话，其余沿用统一错误文本。
 export function pwdLibraryErrorText(e: unknown, t: T = tZh): string {
   if (e instanceof SidecarError && e.code === "not_configured") {
     return t("社区密码库还没有配置端点，分享不了；配置好以后再试。");
   }
+  if (e instanceof SidecarError && selfExplainedCodes.has(e.code)) return e.message;
   return errorText(e);
 }

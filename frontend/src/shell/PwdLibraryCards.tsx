@@ -14,6 +14,8 @@ export type PasswordShareState = {
   busy: Busy;
   /** 点过「存进本机密码库」：按钮收起，只留说明。 */
   remembered: boolean;
+  /** 社区密码库的开关。关着就不给「分享密码」按钮：开关关着的时候不该有东西往网上发。 */
+  libraryOn: boolean;
   notice: string;
   error: string;
 };
@@ -22,6 +24,7 @@ export type PasswordShareState = {
  *  存进本机密码库后调 onRemembered：侧车会广播 passwords 事件，这里显式重拉一遍是保险。 */
 export function usePasswordShare(job: ExtractJob, onRemembered?: () => void) {
   const t = useT();
+  const prefs = usePwdLibrary();
   const [share, setShare] = useState<PasswordShare | null>(() => job.result?.password_share ?? null);
   const [busy, setBusy] = useState<Busy>("");
   const [remembered, setRemembered] = useState(false);
@@ -31,7 +34,8 @@ export function usePasswordShare(job: ExtractJob, onRemembered?: () => void) {
   async function act(which: Exclude<Busy, "">, run: () => Promise<void>) {
     setBusy(which);
     setError("");
-    setNotice("");
+    // 分享不动「已存进本机」那句：两件事都做成时两句都留着
+    if (which === "remember") setNotice("");
     try {
       await run();
     } catch (e) {
@@ -54,7 +58,7 @@ export function usePasswordShare(job: ExtractJob, onRemembered?: () => void) {
     onRemembered?.();
   });
   return {
-    share, busy, remembered, notice, error, shareNow, rememberNow,
+    share, busy, remembered, libraryOn: prefs.enabled, notice, error, shareNow, rememberNow,
     // 「打开并分享」：先打开开关（自动分享那次没跑），再把这个任务的密码分享出去
     openAndShare: () => act("share", async () => {
       setPwdLibrary({ enabled: true, prompted: true });
@@ -72,11 +76,16 @@ export function PasswordShareView({ state, ask, handlers }: {
   handlers: { share: () => void; remember: () => void; openAndShare: () => void; notNow: () => void };
 }) {
   const t = useT();
-  const { share, busy, remembered, notice, error } = state;
+  const { share, busy, remembered, libraryOn, notice, error } = state;
   // 没回执（解压时没用密码）、或者侧车那份短期凭据已经不在：不画
   if (!share) return null;
   if (share.shared) {
-    return <p className="ok">{share.auto ? t("密码已自动分享到社区密码库。") : t("密码已分享到社区密码库。")}</p>;
+    return (
+      <>
+        {notice && <p className="ok">{notice}</p>}
+        <p className="ok">{share.auto ? t("密码已自动分享到社区密码库。") : t("密码已分享到社区密码库。")}</p>
+      </>
+    );
   }
   if (!share.offer) return null;
   if (ask) {
@@ -96,27 +105,40 @@ export function PasswordShareView({ state, ask, handlers }: {
       </div>
     );
   }
+  // 库关着：「分享密码」不画，只留存本机；存过库之后一个按钮都不剩，整块操作区也不画
+  const showShare = libraryOn;
+  const showRemember = !remembered;
   return (
     <div className="plan">
       {notice
         ? <p className="ok">{notice}</p>
-        : <p className="muted">{t("这次解压用的密码可以分享到社区密码库，或存进本机密码库。")}</p>}
-      {share.reason === "typed_off" && (
+        : (
+          <p className="muted">
+            {showShare
+              ? t("这次解压用的密码可以分享到社区密码库，或存进本机密码库。")
+              : t("社区密码库没打开，这个密码不会发出去；可以先存进本机密码库。")}
+          </p>
+        )}
+      {showShare && share.reason === "typed_off" && (
         <p className="muted">{t("这是你手输的密码，没有自动分享；要自动分享手输的密码，得在密码库里打开「我手输的密码也自动分享」。")}</p>
       )}
-      {share.reason === "no_endpoint" && (
+      {showShare && share.reason === "no_endpoint" && (
         <p className="muted">{t("社区密码库还没有配置端点，分享不了；配置好以后再试。")}</p>
       )}
-      <div className="task-actions">
-        <button disabled={busy !== ""} onClick={handlers.share}>
-          {busy === "share" ? t("分享中…") : t("分享密码")}
-        </button>
-        {!remembered && (
-          <button disabled={busy !== ""} onClick={handlers.remember}>
-            {busy === "remember" ? t("保存中…") : t("存进本机密码库")}
-          </button>
-        )}
-      </div>
+      {(showShare || showRemember) && (
+        <div className="task-actions">
+          {showShare && (
+            <button disabled={busy !== ""} onClick={handlers.share}>
+              {busy === "share" ? t("分享中…") : t("分享密码")}
+            </button>
+          )}
+          {showRemember && (
+            <button disabled={busy !== ""} onClick={handlers.remember}>
+              {busy === "remember" ? t("保存中…") : t("存进本机密码库")}
+            </button>
+          )}
+        </div>
+      )}
       {error && <p role="alert">{error}</p>}
     </div>
   );

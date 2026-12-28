@@ -1164,6 +1164,7 @@ export const es: Messages = {
   "打开后，资源站写在分享文案、压缩包注释里的公开密码会在解压成功后自动分享；自己手输的密码要另外打开「我手输的密码也自动分享」才会分享。": "Al activarlo, las contraseñas públicas que los sitios de recursos escriben en el texto de publicación o en los comentarios del archivo se comparten automáticamente tras una extracción correcta; las contraseñas que escribiste tú solo se comparten si activas además \"Compartir también las contraseñas que escribo yo\".",
   "打开并分享": "Activar y compartir",
   "这次解压用的密码可以分享到社区密码库，或存进本机密码库。": "La contraseña usada en esta extracción se puede compartir en la biblioteca comunitaria de contraseñas o guardar en la caja de contraseñas local.",
+  "社区密码库没打开，这个密码不会发出去；可以先存进本机密码库。": "La biblioteca comunitaria de contraseñas está desactivada, así que esta contraseña no se enviará a ningún sitio; puedes guardarla en la caja de contraseñas local.",
   "分享密码": "Compartir contraseña",
   "存进本机密码库": "Guardar en la caja de contraseñas local",
   "分享中…": "Compartiendo…",
@@ -1172,5 +1173,4 @@ export const es: Messages = {
   "密码已存进本机密码库（#{id}），站点模式是 {pattern}；以后同名的包会先试它。": "Contraseña guardada en la caja de contraseñas local (#{id}) con modo sitio {pattern}; los paquetes con el mismo nombre la probarán primero.",
   "这是你手输的密码，没有自动分享；要自动分享手输的密码，得在密码库里打开「我手输的密码也自动分享」。": "Es una contraseña que escribiste tú, así que no se compartió automáticamente; para compartir también las que escribas tú, activa \"Compartir también las contraseñas que escribo yo\" en la caja de contraseñas.",
   "社区密码库还没有配置端点，分享不了；配置好以后再试。": "La biblioteca comunitaria de contraseñas todavía no tiene endpoint configurado, así que no se puede compartir; inténtalo de nuevo cuando lo configures.",
-  "获取二维码超时：连不上 Telegram 服务器。检查顶部「网络代理设置」后点「获取登录二维码」重试。": "Tiempo de espera agotado al obtener el código QR: no se puede conectar con los servidores de Telegram. Revisa el \"Proxy de red\" de la parte superior y pulsa \"Obtener código QR de inicio de sesión\" para reintentar.",
 };
