@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
-import { request } from "../api";
+import { api, request } from "../api";
+import { ActionPlanCard } from "../components";
+import type { ActionPlan } from "../types/api";
 import { useT } from "../i18n";
 import { ExperimentalSection } from "../components/ExperimentalSection";
 
@@ -10,6 +12,7 @@ export type McpServer = {
   enabled: boolean;
   default_enabled: boolean;
   builtin: boolean;
+  installed?: boolean;
   license: string;
   note: string;
 };
@@ -46,11 +49,16 @@ export function McpPanel() {
   const [servers, setServers] = useState<McpServer[] | null>(null);
   const [error, setError] = useState("");
   const [enabledSkills, setEnabledSkills] = useState<string[]>(() => readEnabledSkills());
+  const [plans, setPlans] = useState<ActionPlan[]>([]);
+  const [busyPlan, setBusyPlan] = useState("");
   useEffect(() => {
     let active = true;
     request<{ servers: McpServer[] }>("GET", "/api/agent/mcp-servers")
       .then(data => { if (active) setServers(data.servers); })
       .catch(e => { if (active) setError(e instanceof Error ? e.message : t("读取 MCP 列表失败")); });
+    api.actionPlans()
+      .then(data => { if (active) setPlans(data.plans); })
+      .catch(() => { /* 待确认计划读不到不挡 MCP 列表 */ });
     return () => { active = false; };
   }, [t]);
   async function toggle(server: McpServer) {
@@ -71,10 +79,32 @@ export function McpPanel() {
     setEnabledSkills(next);
     writeEnabledSkills(next);
   }
+  async function confirmPlan(planId: string) {
+    setBusyPlan(planId);
+    try {
+      const { confirmation_token } = await api.actionConfirm(planId);
+      await api.actionExecute(planId, confirmation_token);
+      setPlans(prev => prev.filter(plan => plan.plan_id !== planId));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t("切换失败"));
+    } finally {
+      setBusyPlan("");
+    }
+  }
   if (error) return <p role="alert">{error}</p>;
   if (!servers) return <p>{t("正在读取内置 MCP…")}</p>;
   // #140：MCP/ACP 属实验功能，默认折叠，状态记忆在 localStorage。
+  // #179：待确认的计划卡放在折叠区外，显眼可点。
   return <>
+    {plans.map(plan => (
+      <ActionPlanCard
+        key={plan.plan_id}
+        plan={plan}
+        busy={busyPlan === plan.plan_id}
+        onConfirm={confirmPlan}
+        onCancel={() => setPlans(prev => prev.filter(p => p.plan_id !== plan.plan_id))}
+      />
+    ))}
     <ExperimentalSection storageKey="mcp-servers" title={t("内置 MCP / ACP")}>
       <p>{t("Agent 会话启动时挂载已启用项。破坏性操作仍需你确认。")}</p>
       <ul>
@@ -83,6 +113,7 @@ export function McpPanel() {
             <input
               type="checkbox"
               checked={server.enabled}
+              disabled={server.installed === false}
               onChange={() => void toggle(server)}
               aria-label={t("启用 {name}", { name: server.name })}
             />
@@ -90,6 +121,8 @@ export function McpPanel() {
           </label>
           <div>{server.description}</div>
           <small>{server.builtin ? t("随安装包内置") : t("第三方")} · {server.license}
+            {server.installed === false ? ` · ${t("未安装")}` : ""}
+            {` · ${server.default_enabled ? t("默认开") : t("默认关")}`}
             {server.note ? ` · ${server.note}` : ""}</small>
         </li>)}
       </ul>

@@ -49,8 +49,18 @@ LUNA_HOOK_TEMPLATE = {
 }
 
 
+def _realtime_prompt() -> str:
+    from gg_agent import prompt_pack
+
+    return prompt_pack.load_prompt("translate_realtime")["text"]
+
+
 def build_luna_config(
-    engine: str, *, ollama_model: str = "qwen2.5:7b", ollama_host: str = "http://127.0.0.1:11434"
+    engine: str,
+    *,
+    ollama_model: str = "qwen2.5:7b",
+    ollama_host: str = "http://127.0.0.1:11434",
+    prompt_template: str | None = None,
 ) -> dict:
     """生成 LunaTranslator 真实格式的配置片段（对齐上游 chatgpt-3rd-party schema）。
 
@@ -92,9 +102,8 @@ def build_luna_config(
             "API接口地址": f"{ollama_host.rstrip('/')}/v1/chat/completions",
             "SECRET_KEY": "local-ollama",  # Ollama 不校验，但 Luna 要求非空
             "使用自定义promt": True,
-            "自定义promt": (
-                "你是翻译机。把下面的{srclang}文本翻译成{tgtlang}，只输出译文，不要解释。"
-            ),
+            # 提示词包可编辑模板（#198）；{srclang}/{tgtlang} 由 Luna 替换
+            "自定义promt": prompt_template or _realtime_prompt(),
             "流式输出": True,
             "max_tokens": 1024,
             "Temperature": 0,

@@ -308,6 +308,7 @@ class SidecarApp:
         self._switching = False
         self._job_ctl: dict[str, dict] = {}
         self._cleanup_plans: dict[str, dict] = {}
+        self._action_plans: dict[str, dict] = {}
         self._uninstall_plans: dict[str, dict] = {}
         self._quarantine_restore_plans: dict[str, dict] = {}
         self._quarantine_purge_plans: dict[str, dict] = {}
@@ -1209,6 +1210,7 @@ class SidecarApp:
                     "uninstall": len(self._uninstall_plans),
                 }
                 self._cleanup_plans.clear()
+                self._action_plans.clear()
                 self._uninstall_plans.clear()
                 # Agent 会话钉的是旧工作区（cwd/fs 边界/MCP root），切换即关。
                 self._agent.close_all()
@@ -1984,7 +1986,8 @@ class SidecarApp:
             raise _bad("invalid_game_name", "game_name 不能为空")
         with self._destructive:
             try:
-                result = self.reg.deploy(str(src), name.strip())
+                # GUI 里用户亲自点入库 = 本人确认，走 local 实现（#179 门管 Agent 面）
+                result = self.reg.deploy_local(str(src), name.strip())
             except ConfirmationRequired as e:
                 raise ApiError(409, "deploy_conflict", str(e)) from e
         publish_event("library", {"stage": "deployed", "game": name.strip()})
@@ -2494,7 +2497,7 @@ class SidecarApp:
                 return found or password
 
             check_cancel(should_cancel)
-            result = self.reg.extract(
+            result = self.reg.extract_local(
                 str(archive),
                 password_for=password_for,
                 on_progress=progress,
@@ -3243,6 +3246,72 @@ class SidecarApp:
         publish_event("cleanup", {"stage": "done", "quarantined": len(quarantined)})
         return {"quarantined": quarantined, "restorable": True}
 
+    # -- #179 写操作确认门（与 MCP 同一套计划+token）----------------------
+    def action_plan(self, body: dict) -> dict:
+        action = body.get("action")
+        params = body.get("params") if isinstance(body.get("params"), dict) else {}
+        if not isinstance(action, str):
+            raise _bad("invalid_action", "action 必须是字符串")
+        try:
+            plan = self.reg.action_plan(action, params)
+        except ValueError as e:
+            raise _bad("invalid_action_plan", str(e)) from e
+        self._store_plan(self._action_plans, plan["plan_id"], plan)
+        # 计划卡不含 token；token 只在用户确认后由 confirm 发放。
+        return {"plan": plan}
+
+    def action_plans(self) -> dict:
+        """待用户确认的写操作计划卡（Agent 经 MCP/API 出的计划）。"""
+        now = time.time()
+        plans = [
+            entry["plan"]
+            for entry in self._action_plans.values()
+            if not entry["executed"] and now - entry["created_at"] <= PLAN_TTL_SECONDS
+        ]
+        return {"plans": plans}
+
+    def action_confirm(self, body: dict) -> dict:
+        entry = self._get_plan(self._action_plans, body.get("plan_id"), "操作")
+        self._require_confirmed(body, entry)
+        token = self.reg.issue_confirmation(entry["plan"]["plan_id"])
+        return {"plan_id": entry["plan"]["plan_id"], "confirmation_token": token}
+
+    def action_execute(self, body: dict) -> dict:
+        entry = self._get_plan(self._action_plans, body.get("plan_id"), "操作")
+        if entry["executed"]:
+            raise ApiError(409, "plan_already_executed", "这份计划已经执行过了，确认不能重放")
+        plan = entry["plan"]
+        fn = getattr(self.reg, plan["action"])
+        # 分体式两段式（#179）：download/extract/deploy 的执行层不再带
+        # plan 参数；token 经统一 _consume_token 校验（跨进程文件仓）后直调。
+        exec_map = {
+            "download": "download_local",
+            "extract": "extract_local",
+            "deploy": "deploy_local",
+        }
+        with self._destructive:
+            try:
+                if plan["action"] in exec_map:
+                    if not self.reg._consume_token(
+                        str(body.get("confirmation_token") or ""), plan["plan_id"]
+                    ):
+                        raise ApiError(
+                            403,
+                            "confirmation_invalid",
+                            "确认 token 无效或已使用：请重新确认后再执行",
+                        )
+                    result = getattr(self.reg, exec_map[plan["action"]])(**plan["params"])
+                else:
+                    result = fn(
+                        **plan["params"],
+                        plan=plan,
+                        confirmation_token=str(body.get("confirmation_token") or ""),
+                    )
+            except ConfirmationRequired as e:
+                raise ApiError(403, "confirmation_invalid", str(e)) from e
+            entry["executed"] = True
+        return {"action": plan["action"], "result": result}
+
     # -- 隔离区：列表 / 恢复 / 过期清理（issue #59）--------------------------
     # 枚举口径同 storage_report：根目录 .quarantine（清理/卸载）+ 各区
     # <zone>/.quarantine（解压残留）。更深层的 .quarantine（嵌套解压在
@@ -3749,10 +3818,15 @@ class SidecarApp:
     def engine(self, body: dict) -> dict:
         game = self.zone_path(body.get("game"), ("games", "extracted"), field="game", kind="dir")
         engine = detect_engine(game)
+        from gg_agent import prompt_pack
+
         return {
             "game": self.rel(game),
             "engine": engine,
-            "luna_config_preview": build_luna_config(engine),
+            "luna_config_preview": build_luna_config(
+                engine,
+                prompt_template=prompt_pack.load_prompt("translate_realtime", self.ws.root)["text"],
+            ),
             # Unity 游戏附带 XUnity 安装判定/选包计划（只读，不写游戏目录）；
             # 下载安装与真出中文待 Windows 真机，计划里如实标注。
             "unity_xunity": plan_xunity_install(game) if engine == "unity" else None,
@@ -3896,6 +3970,29 @@ class SidecarApp:
         if self._luna_ws is None:
             return {"running": False, "connected": False, "detail": "原文消费端本来就没在跑"}
         return self._luna_ws.stop()
+
+    def skills(self) -> dict:
+        from gg_agent.skills import discover_skills
+
+        return {"skills": discover_skills(self.ws.root)}
+
+    def prompts(self) -> dict:
+        from gg_agent import prompt_pack
+
+        return {"prompts": prompt_pack.list_prompts(self.ws.root)}
+
+    def prompt_save(self, body: dict) -> dict:
+        from gg_agent import prompt_pack
+
+        name, text = body.get("name"), body.get("text")
+        if not isinstance(name, str) or not isinstance(text, str):
+            raise _bad("invalid_prompt", "需要 name 与 text 字符串（text 空 = 回退默认）")
+        if len(text) > 20000:
+            raise _bad("invalid_prompt", "提示词太长（上限 20000 字）")
+        try:
+            return {"prompt": prompt_pack.save_prompt(self.ws.root, name, text)}
+        except ValueError as e:
+            raise _bad("invalid_prompt", str(e)) from e
 
     def mcp_servers(self) -> dict:
         from gg_agent.agent.mcp_registry import list_servers
@@ -4057,7 +4154,14 @@ class SidecarApp:
                 r["src_term"]: r["tgt_term"]
                 for r in conn.execute("SELECT * FROM translate_glossary").fetchall()
             }
-        svc = TranslatorService(self._translate_configs(), cache=_Cache(), glossary=glossary)
+        from gg_agent import prompt_pack
+
+        svc = TranslatorService(
+            self._translate_configs(),
+            cache=_Cache(),
+            glossary=glossary,
+            prompt_template=prompt_pack.load_prompt("translate", self.ws.root)["text"],
+        )
         with self._translate_context_lock:
             svc.context.extend(self._translate_context)
         return svc
@@ -4947,6 +5051,10 @@ def make_server(
                     ("POST", "/api/cleanup/plan"): lambda: (200, app.cleanup_plan(body)),
                     ("POST", "/api/cleanup/confirm"): lambda: (200, app.cleanup_confirm(body)),
                     ("POST", "/api/cleanup/execute"): lambda: (200, app.cleanup_execute(body)),
+                    ("POST", "/api/actions/plan"): lambda: (200, app.action_plan(body)),
+                    ("GET", "/api/actions/plans"): lambda: (200, app.action_plans()),
+                    ("POST", "/api/actions/confirm"): lambda: (200, app.action_confirm(body)),
+                    ("POST", "/api/actions/execute"): lambda: (200, app.action_execute(body)),
                     ("GET", "/api/quarantine"): lambda: (200, app.quarantine_list()),
                     ("POST", "/api/quarantine/restore/plan"): lambda: (
                         200,
@@ -5019,6 +5127,9 @@ def make_server(
                     ),
                     ("POST", "/api/vndb/match"): lambda: (200, app.vndb_match(body)),
                     ("GET", "/api/agent/mcp-servers"): lambda: (200, app.mcp_servers()),
+                    ("GET", "/api/prompts"): lambda: (200, app.prompts()),
+                    ("GET", "/api/skills"): lambda: (200, app.skills()),
+                    ("POST", "/api/prompts"): lambda: (200, app.prompt_save(body)),
                     ("POST", "/api/agent/mcp-servers/toggle"): lambda: (
                         200,
                         app.mcp_server_toggle(body),

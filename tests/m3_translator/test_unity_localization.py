@@ -1,4 +1,5 @@
 import sys
+import types
 import unicodedata
 
 import pytest
@@ -54,8 +55,6 @@ def test_missing_unitypy_and_bad_arguments_have_clear_errors(tmp_path, monkeypat
 
 
 # ---- P0-1：写回护栏（写前哈希/备份/失败回滚） ----
-
-import types
 
 
 class _FakeObj:
@@ -122,7 +121,7 @@ def test_apply_guarded_write_records_before_hash_and_backup(tmp_path, monkeypatc
     """P0-1：sha256_before 等于写前真实哈希；备份 .bak 哈希一致；无 tmp 残留。"""
     game, bundle = _setup_apply_game(tmp_path)
     before = ul.hashlib.sha256(bundle.read_bytes()).hexdigest()
-    harness = _install_fake_unitypy(monkeypatch)
+    _install_fake_unitypy(monkeypatch)
     backups = tmp_path / "backups"
 
     out = ul.apply(game, "en", "UI", {"1": "Hola"}, backup_dir=backups)
@@ -147,7 +146,7 @@ def test_apply_rolls_back_when_reload_validation_fails(tmp_path, monkeypatch):
     game, bundle = _setup_apply_game(tmp_path)
     original = bundle.read_bytes()
     before = ul.hashlib.sha256(original).hexdigest()
-    harness = _install_fake_unitypy(monkeypatch)
+    _install_fake_unitypy(monkeypatch)
     backups = tmp_path / "backups"
 
     # 重载校验（第二次 _tables）返回空表：触发「表不见了」路径
@@ -177,7 +176,7 @@ def test_apply_rolls_back_when_translation_mismatch(tmp_path, monkeypatch):
     """P0-1：重载后译文不一致同样回滚。"""
     game, bundle = _setup_apply_game(tmp_path)
     original = bundle.read_bytes()
-    harness = _install_fake_unitypy(monkeypatch)
+    _install_fake_unitypy(monkeypatch)
     backups = tmp_path / "backups"
 
     calls = {"n": 0}

@@ -589,6 +589,7 @@ class AgentSession:
     seq: int = 0
     client: AcpClient | None = None
     pending: dict[str, _PendingPermission] = field(default_factory=dict)
+    system_prompt_sent: bool = False
     lock: threading.Lock = field(default_factory=threading.Lock)
     prompts_sent: int = 0
 
@@ -865,6 +866,15 @@ class AgentSessionManager:
             if skills_prefix:
                 wire_text = f"{skills_prefix}\n\n{wire_text}"
         session.prompts_sent += 1
+        if not session.system_prompt_sent:
+            # 提示词包 Agent 系统提示词（可编辑）只在首条注入线上文本，
+            # user 事件仍只记原话。
+            from gg_agent import prompt_pack
+
+            system = prompt_pack.load_prompt("agent_system", self.workspace_root)["text"]
+            if system:
+                wire_text = f"【系统提示】\n{system}\n\n{wire_text}"
+            session.system_prompt_sent = True
 
         def prompt_once() -> dict:
             return session.client.request(

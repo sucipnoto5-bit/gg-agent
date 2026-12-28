@@ -252,7 +252,12 @@ def test_sidecar_agent_endpoints(tmp_path, monkeypatch):
         def tools_enabled(result):
             status, payload = result
             assert status == 200
-            assert [item["id"] for item in payload["servers"]] == ["gg-agent"]
+            assert [item["id"] for item in payload["servers"]] == [
+                "gg-agent",
+                "gg-fetch",
+                "gg-filesystem",
+                "gg-browser",
+            ]
             return payload["servers"][0]["enabled"]
 
         assert tools_enabled(call("GET", "/api/agent/mcp-servers"))
@@ -398,8 +403,10 @@ def test_tool_toggle_reaches_new_acp_sessions(tmp_path):
             manager.close(session.id)
 
     try:
-        assert read_mcp_names() == ["gg-agent"]
+        # 默认策略：gg-agent+fetch 开，fs 关，浏览器未安装不挂
+        assert read_mcp_names() == ["gg-agent", "gg-fetch"]
         save_toggle(workspace, "gg-agent", False)
+        save_toggle(workspace, "gg-fetch", False)
         assert read_mcp_names() == []
         save_toggle(workspace, "gg-agent", True)
         assert read_mcp_names() == ["gg-agent"]

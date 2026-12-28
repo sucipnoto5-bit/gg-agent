@@ -99,6 +99,28 @@ _TOOL_SPECS: dict[str, dict] = {
             "required": ["plan", "confirmation_token"],
         },
     },
+    "list_skills": {
+        "description": (
+            "列出随包 Skill（翻译/下载解压入库/电脑控制/故障排查），只读；"
+            "做对应任务前先 read_skill 读全文。List bundled skills (read-only)."
+        ),
+        "annotations": _annotations(ro=True, destr=False, idem=True, world=False),
+        "schema": {"type": "object", "properties": {}},
+    },
+    "read_skill": {
+        "description": ("读某个 Skill 全文（流程与确认门规矩），只读。Read one skill by name."),
+        "annotations": _annotations(ro=True, destr=False, idem=True, world=False),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "skill_name": {
+                    "type": "string",
+                    "description": "Skill 名（见 list_skills）/ Skill name",
+                },
+            },
+            "required": ["skill_name"],
+        },
+    },
     "extract_plan": {
         "description": (
             "两段式第一步：为解压一个压缩包生成计划卡（目标路径、影响面），只列不做。"
@@ -329,7 +351,7 @@ _TOOL_SPECS: dict[str, dict] = {
             "标签和条目完整性，再写入新目录；不改原脚本，已有目录拒绝覆盖。Install a validated "
             "Ren'Py language patch from translated units (creates a new tl directory only)."
         ),
-        "annotations": _annotations(ro=False, destr=False, idem=False, world=False),
+        "annotations": _annotations(ro=False, destr=True, idem=False, world=False),
         "schema": {
             "type": "object",
             "properties": {
@@ -406,7 +428,7 @@ _TOOL_SPECS: dict[str, dict] = {
             "的对应条目，保存后重载校验；占位符与标签必须保留）。Write translated strings back "
             "into a Unity Localization string table (validates placeholders/tags, reload-checks)."
         ),
-        "annotations": _annotations(ro=False, destr=False, idem=False, world=False),
+        "annotations": _annotations(ro=False, destr=True, idem=False, world=False),
         "schema": {
             "type": "object",
             "properties": {
