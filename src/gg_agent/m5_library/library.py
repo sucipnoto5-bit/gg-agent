@@ -15,6 +15,9 @@ import sys
 import time
 from pathlib import Path
 
+from gg_agent.m5_library.dirsize import dir_size as _dir_size
+from gg_agent.m5_library.dirsize import scan_dir
+
 JUNK_PATTERNS = [
     re.compile(r"(?i)(vpn|网址|发布页|最新地址|收藏|防走失|官网)"),
     re.compile(r"(?i)\.(url|lnk)$"),
@@ -60,25 +63,14 @@ def _has_dot_part(rel: Path) -> bool:
     return any(part.startswith(".") for part in rel.parts)
 
 
-def _dir_size(d: Path, *, exclude_dot: bool = False) -> int:
-    total = 0
-    for f in d.rglob("*"):
-        if not f.is_file() or f.is_symlink():
-            continue
-        if exclude_dot and _has_dot_part(f.relative_to(d)):
-            continue
-        total += f.stat().st_size
-    return total
-
-
 def scan_library(conn: sqlite3.Connection, games_dir: str | Path) -> list[dict]:
     """扫描游戏区自动登记，返回登记结果。重复扫描更新大小不重复建行。"""
     root = Path(games_dir)
     out = []
-    if not root.exists():
+    if not scan_dir(root):
         return out
     for d in sorted(root.iterdir()):
-        if not d.is_dir() or d.name.startswith("."):
+        if d.name.startswith(".") or not scan_dir(d):
             continue
         exes = [f for f in d.rglob("*") if f.is_file() and _is_executable(f)]
         if not exes:
@@ -125,22 +117,24 @@ def storage_report(root: str | Path) -> dict:
     的总量/余量，读不到回 None 不编数。"""
     root = Path(root)
     zones = {}
-    for name in ("downloads", "extracted", "games", "backups"):
-        d = root / name
-        zones[name] = _dir_size(d, exclude_dot=True) if d.exists() else 0
     # 隔离区有两处落点：根目录（清理/卸载）与各区内（解压暂存残留）。
     # 统一计入 .quarantine，区占用已排除点目录，总量不重复计。
-    quarantine = _dir_size(root / ".quarantine") if (root / ".quarantine").exists() else 0
+    q = root / ".quarantine"
+    quarantine = _dir_size(q) if scan_dir(q) else 0
     for name in ("downloads", "extracted", "games", "backups"):
-        q = root / name / ".quarantine"
-        if q.exists():
-            quarantine += _dir_size(q)
+        d = root / name
+        zones[name] = 0
+        if scan_dir(d):
+            zones[name] = _dir_size(d, exclude_dot=True)
+            q = d / ".quarantine"
+            if scan_dir(q):
+                quarantine += _dir_size(q)
     zones[".quarantine"] = quarantine
     games = []
     gdir = root / "games"
-    if gdir.exists():
+    if scan_dir(gdir):
         for d in gdir.iterdir():
-            if d.is_dir() and not d.name.startswith("."):
+            if not d.name.startswith(".") and scan_dir(d):
                 games.append(
                     {"name": d.name, "size_bytes": _dir_size(d), "mtime": d.stat().st_mtime}
                 )
