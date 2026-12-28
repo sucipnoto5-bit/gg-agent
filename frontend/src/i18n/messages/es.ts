@@ -1113,4 +1113,10 @@ export const es: Messages = {
   "恢复默认": "Restaurar",
   "已保存": "Guardado",
   "正在读取提示词…": "Cargando prompts…",
+  "受控操作电脑的剧本：每一步先说明再执行，破坏性动作等你确认": "Guion para controlar el equipo con supervisión: cada paso se explica antes de ejecutarse y las acciones destructivas esperan tu confirmación",
+  "下载→解压→入库→启动前体检剧本": "Guion: descargar → extraer → añadir a la biblioteca → revisión previa al lanzamiento",
+  "侦察→取原文→译→装回→复核的游戏翻译剧本": "Guion de traducción de juegos: explorar → extraer texto → traducir → volver a insertar → verificar",
+  "启动失败/报错的排查剧本：先收集证据再动手": "Guion de diagnóstico para fallos de lanzamiento y errores: primero reúne evidencia y luego actúa",
+  "技能剧本": "Guiones de habilidades",
+  "已启用技能会作为剧本注入 Agent 会话首条消息：规定工具调用顺序与确认时机。技能只编排不赋权，破坏性操作仍走计划卡 + 本地确认。后端开关文件为工作区 .gg-agent/skills.json。": "Las habilidades activadas se inyectan como guion en el primer mensaje de la sesión del Agent: fijan el orden de las llamadas a herramientas y cuándo hace falta confirmación. Las habilidades solo organizan y no conceden permisos; las acciones destructivas siguen pasando por la tarjeta de plan y la confirmación local. El archivo de interruptores del backend es .gg-agent/skills.json en el espacio de trabajo.",
 };
