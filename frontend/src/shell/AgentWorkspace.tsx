@@ -3,7 +3,7 @@ import {
   Activity, ArrowUp, Check, ChevronRight, FileArchive, History, Library,
   MessageSquarePlus, Sparkles, Stethoscope, Wrench, X,
 } from "lucide-react";
-import { api, sidecarReady, subscribeEvents } from "../api";
+import { api, subscribeEvents } from "../api";
 import { PrelaunchReportView, TaskStatusBadge } from "../components";
 import { tZh, useT, type T } from "../i18n";
 import type {
@@ -12,8 +12,9 @@ import type {
 import {
   agentMetaLine, agentPollShouldFinish, agentToolName, agentToolStatusLabel, agentTurnFailure,
   applyAgentUpdate, availableKernels, buildKernelHandoff, emptyAgentStream, kernelConnectionLabel,
-  kernelSetupSteps, taskDetail, taskDisplay,
-  type AgentStreamState, type KernelHandoff, type Page,
+  createKernelProbe, kernelFailureText, kernelSetupSteps, startKernelRefresh, taskDetail, taskDisplay,
+  KERNEL_PROBE_TIMEOUT_MS, KernelFailure,
+  type AgentStreamState, type KernelHandoff, type KernelProbeState, type Page,
 } from "./model";
 import { Tasks } from "./Panels";
 import { McpPanel } from "./McpPanel";
@@ -101,7 +102,10 @@ export function useAgentSession() {
   const [draft, setDraft] = useState("");
   const [share, setShare] = useState("");
   const [busy, setBusy] = useState(false);
-  const [kernels, setKernels] = useState<AgentKernels | null>(null);
+  const probeRef = useRef<ReturnType<typeof createKernelProbe> | null>(null);
+  const [{ kernels, error: probeError, checking: checkingKernels }, setProbe] = useState<KernelProbeState>({
+    kernels: null, error: null, checking: true,
+  });
   const [kernelChoice, setKernelChoice] = useState<string | null>(null);
   const [modelChoice, setModelChoice] = useState<string | null>(null);
   const [sessionModels, setSessionModels] = useState<AgentModelOption[]>([]);
@@ -118,20 +122,16 @@ export function useAgentSession() {
   const last = turns[turns.length - 1]?.answer;
 
   useEffect(() => {
-    let active = true;
-    // 依赖留空：t 引用若随渲染变化，会让请求完成时 active 已变 false，
-    // setKernels 永不执行、页面永远停在「正在检测 Agent 内核…」。
-    // 同时必须先等 initSidecar 注入地址：Tauri 下抢跑会拿到 tauri.localhost 的 SPA HTML。
-    const fallback = () => {
-      if (active) setKernels({ kernels: [], available: false, fallback: t("侧车未连接，当前使用本地指令。") });
+    // 等待桌面壳就绪由 request 负责，不能在探测计时器之外再等一次。
+    const probe = createKernelProbe(api.agentKernels, setProbe);
+    probeRef.current = probe;
+    void probe.refresh();
+    const stop = startKernelRefresh(probe.refresh, window, () => document.visibilityState === "visible");
+    return () => {
+      stop();
+      probe.stop();
+      probeRef.current = null;
     };
-    sidecarReady().then(() => api.agentKernels()).then(k => {
-      if (!active) return;
-      if (k && Array.isArray(k.kernels)) setKernels(k);
-      else fallback();
-    }).catch(fallback);
-    return () => { active = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   function clear() {
@@ -162,7 +162,11 @@ export function useAgentSession() {
     const startedAt = Date.now();
     let answer: Answer;
     try { answer = await action(); }
-    catch (error) { answer = { text: workflowError(error, t), page: "解压" }; } // i18n:ignore 页面 id
+    catch (error) {
+      // 内核链路的失败如实说连的是谁、为什么，不带「前往解压」——那不是本地流水线出错
+      if (error instanceof KernelFailure) answer = { text: kernelFailureText(error, kernels, kernelChoice, t) };
+      else answer = { text: workflowError(error, t), page: "解压" }; // i18n:ignore 页面 id
+    }
     if (generation.current !== current) return;
     pending.current = false;
     setBusy(false);
@@ -175,7 +179,13 @@ export function useAgentSession() {
   async function runAcp(text: string): Promise<Answer> {
     const activeHandoff = handoffRef.current;
     if (!sessionId.current) {
-      const created = await api.agentSessionCreate(kernelChoice ?? undefined, modelChoice ?? undefined);
+      let created: Awaited<ReturnType<typeof api.agentSessionCreate>>;
+      try {
+        created = await api.agentSessionCreate(kernelChoice ?? undefined, modelChoice ?? undefined);
+      } catch (e) {
+        // 没登录、进程起不来、不支持所选模型：都是内核这边的事，不是本地流水线出错
+        throw new KernelFailure(e);
+      }
       sessionId.current = created.session.id;
       lastSeq.current = created.session.seq;
       setSessionModels(created.session.models ?? []);
@@ -263,7 +273,7 @@ export function useAgentSession() {
       promptAcknowledged = true;
     } catch (err) {
       cancelWatch();
-      throw err;
+      throw new KernelFailure(err);
     }
     await finished;
     if (!failure && activeHandoff && handoffRef.current === activeHandoff) {
@@ -360,13 +370,13 @@ export function useAgentSession() {
       setModelHint(workflowError(err, t));
     });
   }
-  async function refreshKernels(): Promise<AgentKernels> {
-    const fresh = await api.agentKernels();
-    setKernels(fresh);
-    return fresh;
+  async function refreshKernels(connectedId?: string) {
+    const probe = probeRef.current;
+    const fresh = await probe?.refresh();
+    if (connectedId && fresh && probeRef.current === probe) chooseKernel(connectedId, fresh);
   }
   return { draft, setDraft, share, setShare, turns, busy, clear, send, confirm, cancel,
-    kernels, kernelChoice, chooseKernel, resolvePermission, refreshKernels,
+    kernels, kernelChoice, chooseKernel, resolvePermission, refreshKernels, probeError, checkingKernels,
     sessionModels, currentModel, modelHint, chooseModel, handoffHint,
     choosePackage: (file: PackageFile) => void run(file.name, () => preview(file, t)),
     chooseGame: (game: Game) => void run(t("体检 · {name}", { name: game.name }), () => checkGame(game, t)),
@@ -465,6 +475,16 @@ export function AgentWorkspace({ session, jobs, onJob, navigate, visible, privac
   const active = jobs.filter(j => j.status === "queued" || j.status === "running").length;
   const avail = availableKernels(session.kernels);
   const activeKernel = avail.find(k => k.id === session.kernelChoice) ?? avail[0];
+  const probeMessage = session.probeError === "timeout"
+    ? t("内核检测超时（{seconds} 秒）", { seconds: KERNEL_PROBE_TIMEOUT_MS / 1000 })
+    : session.probeError === "offline" ? t("未连接到本地服务")
+    : session.probeError === "failed" ? t("无法读取内核清单") : null;
+  const kernelLabel = probeMessage
+    ? activeKernel ? t("上次检测：{title}", { title: activeKernel.title }) : t("本地指令")
+    : kernelConnectionLabel(session.kernels, session.kernelChoice, t);
+  const kernelHint = activeKernel
+    ? t("当前内核：{title}，工具经 MCP 调用，破坏性操作需你确认", { title: activeKernel.title })
+    : session.kernels?.fallback ?? kernelLabel;
   // prompt 保持中文原文：它是 intentOf() 本地指令的关键词输入（数据），按钮显示经 t() 翻译 —— i18n:ignore
   const suggestions = [
     { title: t("从压缩包入库"), prompt: "查看下载区的压缩包", icon: FileArchive }, // i18n:ignore 指令关键词
@@ -498,22 +518,29 @@ export function AgentWorkspace({ session, jobs, onJob, navigate, visible, privac
         </article>)}
       </div>}
       <div className="agent-entry">
-        {session.kernels && !session.kernels.available && <div className="agent-kernel-help" role="note" aria-label={t("接入 Agent 内核")}>
-          <p><strong>{t("还没接入 AI 模型")}</strong>{t("：现在只能用这些固定指令——找压缩包、查看游戏库、做启动前体检、查询任务。装任意一个内核后就能自由对话：在下面的内核下拉里选一个，标「未安装」的会弹出安装引导（能自动安装的直接装，要登录的按提示操作）；也可以照下面的命令自己装：")}</p>
-          <ul>{kernelSetupSteps(session.kernels, t).map(s => (
-            <li key={s.id}><strong>{s.title}</strong>：{s.line}</li>
-          ))}</ul>
-          <p className="muted">{t("自己装的：装好后点「新对话」或刷新页面；也可用环境变量 GG_AGENT_ACP_CMD 指定其他 ACP 命令。")}</p>
+        {(probeMessage || (session.kernels && !session.kernels.available)) && <div className="agent-kernel-help">
+          <p role="status"><strong>{probeMessage ?? t("未检测到可用内核")}</strong>{" "}
+            {probeMessage && session.kernels && t("已保留上次检测的清单。")}
+          </p>
+          {!probeMessage && session.kernels?.kernels.length ? <div role="note" aria-label={t("接入 Agent 内核")}>
+            <p><strong>{t("还没接入 AI 模型")}</strong>{t("：现在只能用这些固定指令——找压缩包、查看游戏库、做启动前体检、查询任务。装任意一个内核后就能自由对话：在下面的内核下拉里选一个，标「未安装」的会弹出安装引导（能自动安装的直接装，要登录的按提示操作）；也可以照下面的命令自己装：")}</p>
+            <ul>{kernelSetupSteps(session.kernels, t).map(s => (
+              <li key={s.id}><strong>{s.title}</strong>：{s.line}</li>
+            ))}</ul>
+            <p className="muted">{t("手动安装后可重试检测，也可用环境变量 GG_AGENT_ACP_CMD 指定其他 ACP 命令。")}</p>
+          </div> : null}
+          <p>{t("检测只读取内核清单，不会安装内核、登录账号、创建会话或修改配置。")}</p>
+          <button type="button" disabled={session.checkingKernels} onClick={() => void session.refreshKernels()}>
+            {session.checkingKernels ? t("检测中…") : t("重试检测")}
+          </button>
         </div>}
         <form className="agent-composer" onSubmit={e => { e.preventDefault(); send(draft); }}>
           <textarea ref={input} rows={2} aria-label={t("给 Agent 的指令")} placeholder={t("例如：把海风来信装进游戏库")} maxLength={4096}
             value={draft} onChange={event => setDraft(event.target.value)} onKeyDown={e => {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(draft); }
             }} />
-          <div><span title={session.kernels?.available
-            ? t("当前内核：{title}，工具经 MCP 调用，破坏性操作需你确认", { title: activeKernel?.title })
-            : session.kernels?.fallback ?? t("正在检测 Agent 内核…")}>
-            <Activity size={15} />{kernelConnectionLabel(session.kernels, session.kernelChoice, t)}</span>
+          <div><span title={probeMessage ?? kernelHint}>
+            <Activity size={15} />{kernelLabel}</span>
             {(session.kernels?.kernels.length ?? 0) > 0 && <select aria-label={t("选择 Agent 内核")}
               title={t("切换 ACP 内核：保留当前聊天并交接上下文到新内核；未安装的内核点击后弹出安装引导")}
               disabled={busy} value={activeKernel?.id ?? ""}
@@ -553,7 +580,7 @@ export function AgentWorkspace({ session, jobs, onJob, navigate, visible, privac
     {installTarget && <KernelInstallModal
       kernel={installTarget}
       onClose={() => setInstallTarget(null)}
-      onConnected={async id => { const fresh = await session.refreshKernels(); session.chooseKernel(id, fresh); }}
+      onConnected={session.refreshKernels}
     />}
   </section>;
 }
