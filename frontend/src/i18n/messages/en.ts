@@ -1098,4 +1098,10 @@ export const en: Messages = {
   "Telegram 渠道尚未完全稳定，登录与频道下载可能出现失败，失败不影响其他网盘使用。": "The Telegram channel is not fully stable yet; login and channel downloads may fail, and failures do not affect other cloud drives.",
   "剪贴板 / OCR 原文来源": "Clipboard / OCR text sources",
   "内置 MCP / ACP": "Built-in MCP / ACP",
+  "受控操作电脑的剧本：每一步先说明再执行，破坏性动作等你确认": "Script for controlled computer use: every step is explained before it runs; destructive actions wait for your confirmation",
+  "下载→解压→入库→启动前体检剧本": "Script: download → extract → add to library → pre-launch check",
+  "侦察→取原文→译→装回→复核的游戏翻译剧本": "Game translation script: scout → extract text → translate → put back → verify",
+  "启动失败/报错的排查剧本：先收集证据再动手": "Troubleshooting script for launch failures and errors: gather evidence first, then act",
+  "技能剧本": "Skill scripts",
+  "已启用技能会作为剧本注入 Agent 会话首条消息：规定工具调用顺序与确认时机。技能只编排不赋权，破坏性操作仍走计划卡 + 本地确认。后端开关文件为工作区 .gg-agent/skills.json。": "Enabled skills are injected as a script into the first message of the Agent session: they set the order of tool calls and when confirmation is needed. Skills only orchestrate and grant no permissions; destructive actions still go through the plan card and local confirmation. The backend switch file is .gg-agent/skills.json in the workspace.",
 };
