@@ -19,11 +19,12 @@ export type McpServer = {
 
 /** 技能剧本（skills/ 目录）：只编排工具调用顺序，不赋权（P1-1）。 */
 type SkillDef = { id: string; name: string; description: string };
+// 描述是中文键，显示处经 t() 翻译（多语言硬门禁要求界面文案都走译文表）。
 const SKILLS: SkillDef[] = [
-  { id: "computer-control", name: "computer-control", description: "受控操作电脑的剧本：每一步先说明再执行，破坏性动作等你确认" },
-  { id: "download-extract-library", name: "download-extract-library", description: "下载→解压→入库→启动前体检剧本" },
-  { id: "translate", name: "translate", description: "侦察→取原文→译→装回→复核的游戏翻译剧本" },
-  { id: "troubleshoot", name: "troubleshoot", description: "启动失败/报错的排查剧本：先收集证据再动手" },
+  { id: "computer-control", name: "computer-control", description: "受控操作电脑的剧本：每一步先说明再执行，破坏性动作等你确认" }, // i18n:ignore 中文键，显示处经 t() 翻译
+  { id: "download-extract-library", name: "download-extract-library", description: "下载→解压→入库→启动前体检剧本" }, // i18n:ignore 中文键，显示处经 t() 翻译
+  { id: "translate", name: "translate", description: "侦察→取原文→译→装回→复核的游戏翻译剧本" }, // i18n:ignore 中文键，显示处经 t() 翻译
+  { id: "troubleshoot", name: "troubleshoot", description: "启动失败/报错的排查剧本：先收集证据再动手" }, // i18n:ignore 中文键，显示处经 t() 翻译
 ];
 
 const SKILLS_STORAGE_KEY = "gga.skills.enabled";
@@ -140,7 +141,7 @@ export function McpPanel() {
             />
             <strong>{skill.name}</strong>
           </label>
-          <div>{skill.description}</div>
+          <div>{t(skill.description)}</div>
         </li>)}
       </ul>
     </ExperimentalSection>
