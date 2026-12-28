@@ -19,7 +19,8 @@ def _plain_dir(info: os.stat_result) -> bool:
 def scan_dir(path: Path) -> bool:
     try:
         return _plain_dir(path.lstat())
-    except (FileNotFoundError, NotADirectoryError):
+    except OSError:
+        # 不存在、不是目录、读不了（权限/长路径）都算「扫不了」
         return False
 
 
@@ -31,7 +32,8 @@ def python_dir_size(root: Path, *, exclude_dot: bool = False) -> int:
     while pending:
         try:
             entries = os.scandir(pending.pop())
-        except (FileNotFoundError, NotADirectoryError, PermissionError):
+        except OSError:
+            # 目录中途消失、权限不够：这一层跳过，不拖垮整个报告
             continue
         with entries:
             for entry in entries:
@@ -39,13 +41,21 @@ def python_dir_size(root: Path, *, exclude_dot: bool = False) -> int:
                     continue
                 try:
                     info = entry.stat(follow_symlinks=False)
-                except FileNotFoundError:
+                except OSError:
                     continue
                 if stat.S_ISREG(info.st_mode):
                     total += info.st_size
                 elif _plain_dir(info):
                     pending.append(Path(entry.path))
     return total
+
+
+def native_path(path: str) -> str:
+    r"""Windows 超 240 字符的路径加 \\?\ 前缀（绕过 MAX_PATH，不依赖注册表），
+    其余平台原样。和 library.normalize_path 同一口径。"""
+    if sys.platform == "win32" and len(path) > 240 and not path.startswith("\\\\?\\"):
+        return "\\\\?\\" + path
+    return path
 
 
 @cache
@@ -73,7 +83,7 @@ def dir_size(root: Path, *, exclude_dot: bool = False) -> int:
     if os.environ.get("GG_AGENT_RUST_SCAN") == "1":
         fn = _load_native()
         if fn is not None:
-            path = str(root)
+            path = native_path(str(root))
             if "\0" not in path:
                 try:
                     size = fn(path.encode("utf-8"), exclude_dot)
