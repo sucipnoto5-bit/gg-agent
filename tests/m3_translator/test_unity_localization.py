@@ -131,11 +131,7 @@ def test_apply_guarded_write_records_before_hash_and_backup(tmp_path, monkeypatc
     assert out["backup_path"]
     bak = list(backups.rglob("*"))
     assert any(b.name.endswith(".bak") or b.is_file() for b in bak)
-    assert any(
-        ul.hashlib.sha256(b.read_bytes()).hexdigest() == before
-        for b in bak
-        if b.is_file()
-    )
+    assert any(ul.hashlib.sha256(b.read_bytes()).hexdigest() == before for b in bak if b.is_file())
     # bundle 内容已是新 payload，无临时文件残留
     assert bundle.read_bytes() == b"new-bundle-bytes:0"
     assert not list(bundle.parent.glob("*.gga.tmp"))

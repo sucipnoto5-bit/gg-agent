@@ -58,6 +58,8 @@ OAUTH_SPECS: dict[str, dict] = {
 }
 
 SESSION_TIMEOUT = 300.0
+# 流程收尾后回调服务的宽限期：给迟到的重复回调留出被 accept 并答完的时间
+SERVER_GRACE_SECONDS = 1.0
 
 
 class OAuthLoginError(RuntimeError):
@@ -200,15 +202,25 @@ class OAuthLoginSession:
             if account is not None:
                 self.account = account
 
-    def _stop_server(self) -> None:
+    def _stop_server(self, grace: float = 0.0) -> None:
+        """关掉本地回调服务。
+
+        grace>0 时先留一个宽限期再关：流程刚结束就关端口的话，紧跟着的迟到
+        回调（浏览器刷新、测试的重放）可能撞上关闭中的 socket，拿到连接被重置
+        而不是「授权未完成」页。宽限期里 accept 循环照常工作，把在途请求答完。
+        取消走 grace=0，立即关。
+        """
         srv = self._server
         self._server = None
-        if srv is not None:
-            if getattr(srv, "_serving", False):
-                with contextlib.suppress(Exception):
-                    srv.shutdown()
+        if srv is None:
+            return
+        if grace > 0:
+            time.sleep(grace)
+        if getattr(srv, "_serving", False):
             with contextlib.suppress(Exception):
-                srv.server_close()
+                srv.shutdown()
+        with contextlib.suppress(Exception):
+            srv.server_close()
 
     def _build_auth_url(self) -> str:
         spec = self.spec
@@ -347,4 +359,4 @@ class OAuthLoginSession:
             if not self._cancelled:
                 self._set("failed", f"授权流程异常：{e}")
         finally:
-            self._stop_server()
+            self._stop_server(grace=SERVER_GRACE_SECONDS)
