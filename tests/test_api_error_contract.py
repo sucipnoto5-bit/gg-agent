@@ -47,6 +47,7 @@ API_ERROR_CODES = [
     "clipboard_no_backend_enabled",
     "confirmation_invalid",
     "confirmation_required",
+    "cooldown",
     "invalid_action",
     "invalid_action_plan",
     "crypto_unavailable",

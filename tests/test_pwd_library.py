@@ -10,9 +10,11 @@ import hashlib
 import json
 import secrets
 import shutil
+import socket
 import subprocess
 import threading
 import time
+import urllib.error
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -40,13 +42,19 @@ def make_secret() -> str:
 
 
 class FakeLibrary:
-    """假的社区密码库：按哈希前缀给一个桶，记下全部请求，状态码可改。"""
+    """假的社区密码库：按哈希前缀给一个桶，记下全部请求，状态码可改。
+
+    retry_after：非 200 时带上的 Retry-After（秒）。hang：应答前先睡这么久，
+    用来测客户端的超时。
+    """
 
     def __init__(self):
         self.requests: list[tuple[str, str, object]] = []
         self.user_agents: list[str] = []
         self.buckets: dict[str, list[dict]] = {}
         self.status = {"lookup": 200, "upload": 201, "report": 200}
+        self.retry_after: int | None = None
+        self.hang = 0.0
         self.url = ""
         self.next_id = 1
         self._srv: ThreadingHTTPServer | None = None
@@ -65,6 +73,8 @@ class FakeLibrary:
                 body = json.dumps(payload).encode()
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
+                if status != 200 and lib.retry_after is not None:
+                    self.send_header("Retry-After", str(lib.retry_after))
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -72,6 +82,9 @@ class FakeLibrary:
             def do_GET(self):
                 lib.requests.append(("GET", self.path, None))
                 lib.user_agents.append(self.headers.get("User-Agent") or "")
+                if lib.hang:
+                    time.sleep(lib.hang)
+                    return
                 if not self.path.startswith("/v1/lookup/"):
                     return self._reply(404, {"error": "not_found"})
                 if lib.status["lookup"] != 200:
@@ -137,6 +150,14 @@ def isolated_library(tmp_path, monkeypatch):
     要用社区库的用例自己再要 endpoint，环境变量优先于配置文件。"""
     monkeypatch.delenv(community_pwd.COMMUNITY_ENV, raising=False)
     monkeypatch.setenv(pwd_module.BUILTIN_ENV, str(tmp_path / "no-builtin.json"))
+    # 「连不上后的冷静期」是模块级的：上一个用例连不上过，不能让这个用例一上来就跳过查询
+    monkeypatch.setattr(community_pwd, "_cooldowns", {})
+    # 本机开着代理时 urllib 默认把发往 127.0.0.1 的请求也交给代理，「连不上」会变成代理回的 502。
+    # 这里一律直连，用例不依赖开发机的代理。
+    for var in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(var, raising=False)
+    for var in ("NO_PROXY", "no_proxy"):
+        monkeypatch.setenv(var, "127.0.0.1,localhost")
 
 
 @pytest.fixture()
@@ -358,6 +379,98 @@ def test_upload_and_report(endpoint):
     assert "python-urllib" not in community_pwd.USER_AGENT.lower()
 
 
+def closed_port() -> int:
+    """找一个此刻没人监听的本机端口：绑上、记下号、立刻放开。"""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+def test_rate_limit_is_its_own_error_and_carries_retry_after(endpoint):
+    endpoint.status["lookup"] = 429
+    endpoint.retry_after = 60
+    with pytest.raises(community_pwd.CommunityRateLimited) as e:
+        community_pwd.lookup("00" * 16, endpoint.url)
+    assert (e.value.detail, e.value.retry_after) == ("http_429", 60)
+    # 服务端没说等多久、或者说得不是数：不编一个出来
+    endpoint.retry_after = None
+    with pytest.raises(community_pwd.CommunityRateLimited) as e:
+        community_pwd.lookup("00" * 16, endpoint.url)
+    assert e.value.retry_after is None
+    # 被限速不是「连不上」：不进冷静期
+    assert not community_pwd.in_cooldown(endpoint.url)
+    # 上传同样分得清
+    endpoint.status["upload"] = 429
+    endpoint.retry_after = 3600
+    with pytest.raises(community_pwd.CommunityRateLimited) as e:
+        community_pwd.upload("00" * 16, make_secret(), endpoint.url)
+    assert e.value.retry_after == 3600
+
+
+def test_retry_after_parsing_rejects_junk():
+    parse = community_pwd._retry_after
+    assert parse({"Retry-After": "60"}) == 60
+    assert parse({"Retry-After": " 60 "}) == 60
+    assert parse({}) is None
+    assert parse(None) is None
+    assert parse({"Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT"}) is None
+    assert parse({"Retry-After": "0"}) is None
+    assert parse({"Retry-After": "-5"}) is None
+    assert parse({"Retry-After": str(community_pwd.MAX_RETRY_AFTER + 1)}) is None
+
+
+def test_request_timeout_is_at_most_five_seconds():
+    """解压请求是同步查完才回「要密码」的：端点连不通时，等多久就是用户干等多久。"""
+    assert community_pwd.TIMEOUT_SECONDS <= 5
+
+
+def test_hanging_endpoint_gives_up_within_the_timeout(endpoint, monkeypatch):
+    monkeypatch.setattr(community_pwd, "TIMEOUT_SECONDS", 0.3)
+    endpoint.hang = 5
+    started = time.monotonic()
+    with pytest.raises(community_pwd.CommunityError) as e:
+        community_pwd.lookup("00" * 16, endpoint.url)
+    assert time.monotonic() - started < 2
+    assert e.value.detail == "timeout"
+    assert community_pwd.in_cooldown(endpoint.url)
+
+
+def test_unreachable_endpoint_opens_a_cooldown_per_endpoint(endpoint, monkeypatch):
+    """连不上一次，之后一段时间内不再等满一个超时；换一个端点不受影响。"""
+    dead = f"http://127.0.0.1:{closed_port()}"
+    with pytest.raises(community_pwd.CommunityError) as e:
+        community_pwd.lookup("00" * 16, dead)
+    assert e.value.detail != "cooldown"
+    assert community_pwd.in_cooldown(dead)
+    assert not community_pwd.in_cooldown(endpoint.url)
+    # 同一个端点再来：立刻回，不发请求
+    started = time.monotonic()
+    with pytest.raises(community_pwd.CommunityError) as e:
+        community_pwd.upload("00" * 16, make_secret(), dead)
+    assert e.value.detail == "cooldown"
+    assert time.monotonic() - started < 1
+    # 另一个端点照常
+    assert community_pwd.lookup("00" * 16, endpoint.url) == []
+    assert len(endpoint.of("GET")) == 1
+    # 冷静期过了就恢复
+    monkeypatch.setattr(community_pwd, "_cooldowns", {dead: time.monotonic() - 1})
+    assert not community_pwd.in_cooldown(dead)
+
+
+def test_network_failures_are_described_in_words_not_exception_names():
+    """原因词会进任务结果和给人看的消息：不带类名，更不带地址。"""
+    name = community_pwd._failure_name
+    assert name(TimeoutError("timed out")) == "timeout"
+    assert name(urllib.error.URLError(TimeoutError("timed out"))) == "timeout"
+    assert (
+        name(urllib.error.URLError(ConnectionRefusedError(111, "refused"))) == "connection_refused"
+    )
+    assert name(ConnectionResetError("reset")) == "connection_reset"
+    assert name(urllib.error.URLError(socket.gaierror("no address"))) == "unreachable"
+    assert name(urllib.error.URLError(OSError("boom"))) == "unreachable"
+    assert name(ValueError("bad url")) == "invalid_request"
+
+
 # -- 侧车流程 ---------------------------------------------------------------
 
 
@@ -380,6 +493,8 @@ def test_library_off_means_zero_requests(app, ws, endpoint):
         run_job(app, {"archive": REL})
     assert e.value.code == "password_required"
     assert endpoint.requests == []
+    # 开关没开就没查，不该冒出「社区库查过了」的说法
+    assert "community" not in e.value.details
 
 
 @needs_7z
@@ -409,12 +524,15 @@ def test_lookup_miss_reports_miss_even_though_extraction_fails(app, ws, endpoint
     with pytest.raises(ApiError) as e:
         run_job(app, {"archive": REL, "pwd_library": True})
     assert e.value.code == "password_required"
+    assert e.value.details["community"] == {"lookup": "miss"}  # 查了、没有能用的
     assert wait_for(lambda: reports(endpoint) == [{"id": wrong, "ok": False}])
     assert secret not in str(e.value)
 
 
 @needs_7z
-def test_public_password_is_shared_automatically(app, ws, endpoint):
+def test_public_password_is_shared_automatically(ws, endpoint):
+    # 即使有可用的凭证后端，自动分享后也不留明文。
+    app = SidecarApp(ws, pan_cmd=[], crypto=FakeCrypto(), builtin_path=ws.root / "no-builtin.json")
     secret = make_secret()
     archive = make_archive(ws, secret)
     job = run_job(
@@ -427,13 +545,80 @@ def test_public_password_is_shared_automatically(app, ws, endpoint):
         "kind": "public",
         "shared": True,
         "auto": True,
-        "offer": True,
+        "offer": False,
         "reason": None,
     }
+    assert job["id"] not in app._pwd_offers
     assert uploads(endpoint) == [{"h": community_pwd.archive_hash(archive), "pw": secret}]
     # 只查了没有？没有：公开口令在文案里就找到了，不查库
     assert endpoint.of("GET") == []
     assert secret not in json.dumps(job, ensure_ascii=False)
+
+
+@needs_7z
+def test_auto_shared_password_is_not_kept_when_the_local_vault_cannot_take_it(
+    app, ws, endpoint, monkeypatch
+):
+    """已经自动分享、本机又存不了密码库：没有哪个按钮再需要这个密码，就不留。"""
+    monkeypatch.setattr(app, "_crypto", None)  # 模拟没有凭证后端
+    secret = make_secret()
+    make_archive(ws, secret)
+    job = run_job(app, {"archive": REL, "pwd_library": True, "share_text": f"解压密码：{secret}"})
+    assert job["result"]["password_share"] == {
+        "kind": "public",
+        "shared": True,
+        "auto": True,
+        "offer": False,
+        "reason": None,
+    }
+    assert uploads(endpoint) == [{"h": community_pwd.archive_hash(ws.root / REL), "pw": secret}]
+    assert job["id"] not in app._pwd_offers
+    with pytest.raises(ApiError) as e:
+        app.remember_job_password(job["id"])
+    assert (e.value.status, e.value.code) == (409, "no_offer")
+
+
+@needs_7z
+def test_lookup_rate_limited_says_so_instead_of_not_found(app, ws, endpoint):
+    secret = make_secret()
+    make_archive(ws, secret)
+    endpoint.status["lookup"] = 429
+    endpoint.retry_after = 60
+    with pytest.raises(ApiError) as e:
+        run_job(app, {"archive": REL, "pwd_library": True})
+    assert e.value.code == "password_required"
+    assert e.value.details["community"] == {"lookup": "rate_limited", "retry_after": 60}
+    # 不说「都翻过了」，说清是没查成、多久后再试
+    assert "和本机密码库我都翻过" in e.value.message
+    assert "社区密码库这次被限速了，没查成；约 60 秒后再点「重试」会再查一次。" in e.value.message
+    assert secret not in str(e.value)
+    assert reports(endpoint) == []
+
+
+@needs_7z
+def test_lookup_unreachable_says_so_and_gives_up_at_once_the_second_time(
+    app, ws, endpoint, monkeypatch
+):
+    secret = make_secret()
+    make_archive(ws, secret)
+    endpoint.hang = 5
+    monkeypatch.setattr(community_pwd, "TIMEOUT_SECONDS", 0.3)
+    started = time.monotonic()
+    with pytest.raises(ApiError) as first:
+        run_job(app, {"archive": REL, "pwd_library": True})
+    assert first.value.code == "password_required"
+    assert first.value.details["community"] == {"lookup": "unreachable"}
+    assert "社区密码库这次没连上，没查成" in first.value.message
+    assert time.monotonic() - started < 5
+    # 冷静期里再来一次：不等，也不发请求，照旧说「没查成」
+    sent = len(endpoint.requests)
+    endpoint.hang = 0
+    started = time.monotonic()
+    with pytest.raises(ApiError) as second:
+        run_job(app, {"archive": REL, "pwd_library": True})
+    assert second.value.details["community"] == {"lookup": "unreachable"}
+    assert time.monotonic() - started < 5
+    assert len(endpoint.requests) == sent
 
 
 @needs_7z
@@ -610,6 +795,95 @@ def test_retry_carries_the_library_switches(app, ws, endpoint):
     assert job["status"] == "done", job
     assert job["result"]["password_share"]["shared"] is True
     assert uploads(endpoint) == [{"h": community_pwd.archive_hash(archive), "pw": secret}]
+
+
+@needs_7z
+def test_offer_keeps_the_password_only_while_a_button_still_needs_it(ws, endpoint):
+    app = SidecarApp(ws, pan_cmd=[], crypto=FakeCrypto(), builtin_path=ws.root / "no-builtin.json")
+    secret = make_secret()
+    make_archive(ws, secret)
+    job = run_job(app, {"archive": REL, "password": secret})
+    offer = app._pwd_offers[job["id"]]
+    assert offer["password"] == secret
+    app.remember_job_password(job["id"])
+    assert offer["password"] == secret  # 还能分享，先留着
+    app.share_job_password(job["id"])
+    assert "password" not in offer  # 分享成功就清掉，不等过期
+    # 记录留到过期：重复点答的是「已经做过了」，不是「过期了」
+    for call, code in (
+        (app.share_job_password, "already_shared"),
+        (app.remember_job_password, "already_remembered"),
+    ):
+        with pytest.raises(ApiError) as e:
+            call(job["id"])
+        assert (e.value.status, e.value.code) == (409, code)
+    assert secret not in json.dumps(job, ensure_ascii=False)
+
+
+@needs_7z
+def test_share_rate_limited_tells_how_long_to_wait(app, ws, endpoint):
+    secret = make_secret()
+    make_archive(ws, secret)
+    job = run_job(app, {"archive": REL, "password": secret})
+    endpoint.status["upload"] = 429
+    endpoint.retry_after = 120
+    with pytest.raises(ApiError) as e:
+        app.share_job_password(job["id"])
+    assert (e.value.status, e.value.code) == (502, "share_failed")
+    assert e.value.message == "社区密码库限速了，约 120 秒后再试"
+    # 没分享成，密码还留着，过会儿还能再点
+    assert app._pwd_offers[job["id"]]["password"] == secret
+    endpoint.status["upload"] = 201
+    assert app.share_job_password(job["id"]) == {"shared": True, "entry_id": 7}
+    assert "password" not in app._pwd_offers[job["id"]]
+    with pytest.raises(ApiError) as expired:
+        app.remember_job_password(job["id"])
+    assert expired.value.code == "no_offer"
+
+
+@needs_7z
+def test_share_skips_the_request_while_the_endpoint_is_cooling_down(app, ws, endpoint):
+    secret = make_secret()
+    make_archive(ws, secret)
+    job = run_job(app, {"archive": REL, "pwd_library": True, "password": secret})
+    community_pwd._cooldowns[community_pwd._cooldown_key(endpoint.url)] = time.monotonic() + 600
+    with pytest.raises(ApiError) as e:
+        app.share_job_password(job["id"])
+    assert (e.value.status, e.value.code) == (503, "cooldown")
+    assert "10 分钟" in e.value.message
+    assert endpoint.requests == []  # 冷静期里一个请求都不发
+    assert app._pwd_offers[job["id"]]["password"] == secret  # 冷静期过了还能再点
+
+
+@needs_7z
+def test_share_failure_words_are_human_not_internal_codes(app, ws, endpoint):
+    secret = make_secret()
+    make_archive(ws, secret)
+    job = run_job(app, {"archive": REL, "pwd_library": True, "password": secret})
+    endpoint.status["upload"] = 503
+    with pytest.raises(ApiError) as e:
+        app.share_job_password(job["id"])
+    assert (e.value.status, e.value.code) == (502, "share_failed")
+    assert "服务端回了 503" in e.value.message
+    assert "http_503" not in e.value.message
+    assert len(endpoint.requests) == 1
+    # 4xx/5xx 不开冷静期：密码留着，稍后直接再点
+    assert app._pwd_offers[job["id"]]["password"] == secret
+
+
+def test_idle_server_drops_expired_offers(ws):
+    srv, _ = make_server(workspace=ws, pan_cmd=[], crypto=FakeCrypto())
+    with srv:
+        srv.app._pwd_offers["old"] = {"expires": 0, "password": make_secret()}
+        srv.app._pwd_offers["fresh"] = {"expires": time.monotonic() + 60}
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            assert wait_for(lambda: "old" not in srv.app._pwd_offers, timeout=3)
+            assert "fresh" in srv.app._pwd_offers
+        finally:
+            srv.shutdown()
+            thread.join(timeout=3)
 
 
 # -- 真 HTTP ----------------------------------------------------------------

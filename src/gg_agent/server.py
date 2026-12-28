@@ -78,8 +78,11 @@ from gg_agent.m1_downloader.fallback import (
 from gg_agent.m1_downloader.pan_providers import QR_PROVIDERS
 from gg_agent.m2_extractor import diagnose as extract_diag
 from gg_agent.m2_extractor.community_pwd import (
+    COOLDOWN_SECONDS,
     CommunityError,
+    CommunityRateLimited,
     community_endpoint,
+    in_cooldown,
 )
 from gg_agent.m2_extractor.community_pwd import lookup as community_lookup
 from gg_agent.m2_extractor.community_pwd import report as community_report
@@ -234,6 +237,28 @@ PWD_OFFER_EXPIRED_MESSAGE = (
 )
 
 
+# 网络层失败词（community_pwd._FAILURE_WORDS）和服务端响应异常的人话版。
+# 不出现在这里的状态词兜底成「连不上」，不把内部词原样甩给用户。
+_COMMUNITY_FAILURE_WORDS = {
+    "timeout": "连接超时",
+    "connection_refused": "连接被拒绝",
+    "connection_reset": "连接被重置",
+    "invalid_request": "请求没通过校验",
+    "unreachable": "连不上",
+    "bad_response": "服务端回了看不懂的内容",
+    "response_too_large": "服务端的回复过大",
+}
+
+
+def _community_failure_text(e: CommunityError) -> str:
+    """社区库没收下的原因，写成人话。只有状态词，不带任何请求内容（红线7）。"""
+    if e.detail == "cooldown":
+        return f"刚才连不上，{COOLDOWN_SECONDS // 60} 分钟内不再重试"
+    if e.detail.startswith("http_"):
+        return f"服务端回了 {e.detail[5:]}"
+    return _COMMUNITY_FAILURE_WORDS.get(e.detail, "连不上")
+
+
 def _password_kind(source: str | None) -> str | None:
     """这次用的密码算哪一类：typed（用户手输）/ public（公开文案里来的）/ None。"""
     if source == "user":
@@ -244,18 +269,48 @@ def _password_kind(source: str | None) -> str | None:
 
 
 class _CommunityTrace:
-    """这次解压里社区密码库的参与记录：每个包试了哪些条目、哪条命中。
+    """这次解压里社区密码库的参与记录：查没查成、每个包试了哪些条目、哪条命中。
 
     只活在内存里，解压结束后拿它去回报命中/未命中。值里带密码明文，
-    所以不进任务记录、不进日志（红线7）。
+    所以不进任务记录、不进日志（红线7）；lookup / retry_after 两个不带，
+    会原样进 password_required 的 details。
+
+    lookup 的取值：not_configured（没配端点）/ miss（查了，没有能用的）/
+    rate_limited / unreachable（连不上、超时，或还在冷静期）。
     """
 
-    __slots__ = ("tried", "hit", "reported")
+    __slots__ = ("tried", "hit", "reported", "lookup", "retry_after")
 
     def __init__(self) -> None:
         self.tried: dict[str, list[tuple[int, str]]] = {}
         self.hit: dict[str, int] = {}
         self.reported = False
+        self.lookup = "not_configured"
+        self.retry_after: int | None = None
+
+    def lookup_failed(self) -> bool:
+        """开关开着、也查了，但没拿到结果。这时不能对用户说「都翻过了」。"""
+        return self.lookup in ("rate_limited", "unreachable")
+
+    def lookup_details(self) -> dict | None:
+        if self.lookup == "not_configured":
+            return None
+        details = {"lookup": self.lookup}
+        if self.retry_after is not None:
+            details["retry_after"] = self.retry_after
+        return details
+
+    def lookup_note(self) -> str:
+        """没查成时补在 password_required 文案里的一句：说清为什么没查成、什么时候再试。"""
+        if self.lookup == "rate_limited":
+            wait = f"约 {self.retry_after} 秒后" if self.retry_after else "过一会儿"
+            return f"社区密码库这次被限速了，没查成；{wait}再点「重试」会再查一次。"
+        if self.lookup == "unreachable":
+            return (
+                f"社区密码库这次没连上，没查成；{COOLDOWN_SECONDS // 60} 分钟后再点「重试」"
+                "会再查一次。"
+            )
+        return ""
 
 
 class _PwdLibraryFlags:
@@ -1294,6 +1349,8 @@ class SidecarApp:
                 self._cleanup_plans.clear()
                 self._action_plans.clear()
                 self._uninstall_plans.clear()
+                with self._lock:
+                    self._pwd_offers.clear()
                 # Agent 会话钉的是旧工作区（cwd/fs 边界/MCP root），切换即关。
                 self._agent.close_all()
                 self._agent = AgentSessionManager(root, publish=publish_event, env=self._agent.env)
@@ -2486,14 +2543,24 @@ class SidecarApp:
             self.ws.log("m2", "password_dict_budget", "", status="failed", target=archive.name)
         tried.update(dict_candidates)
         # 社区密码库：界面打开了开关、前面几级都没中、配了端点才查。只发指纹
-        # 哈希的前 4 位，拿回一个桶在本地筛；查不到或端点抽风都当这一级没有。
+        # 哈希的前 4 位，拿回一个桶在本地筛。查到的都试不了才算「库里没有」；
+        # 被限速、连不上是「没查成」，记进 trace，让调用方如实说。
         if community:
             endpoint, _origin = community_endpoint()
             if endpoint:
                 try:
                     entries = community_lookup(self._archive_md5(archive), endpoint)
+                except CommunityRateLimited as e:
+                    entries = []
+                    if trace is not None:
+                        trace.lookup, trace.retry_after = "rate_limited", e.retry_after
                 except CommunityError:
                     entries = []
+                    if trace is not None:
+                        trace.lookup = "unreachable"
+                else:
+                    if trace is not None:
+                        trace.lookup = "miss"
                 pairs = [(e.id, e.password) for e in entries if e.password not in tried]
                 if trace is not None:
                     trace.tried[str(archive)] = pairs
@@ -2610,28 +2677,33 @@ class SidecarApp:
             else:
                 share["shared"] = True
                 self._log_share(archive, "ok", f"auto kind={kind}")
-        self._pwd_offers[job["id"]] = {
-            "archive": self.rel(archive),
-            "password": password,
-            "shared": share["shared"],
-            "remembered": False,
-            "expires": time.time() + PWD_OFFER_TTL_SECONDS,
-        }
+        # 分享成功后结果卡不再显示操作按钮，不论本机有没有钥匙串都不留密码。
+        share["offer"] = not share["shared"]
+        if share["offer"]:
+            with self._lock:
+                self._pwd_offers[job["id"]] = {
+                    "archive": self.rel(archive),
+                    "password": password,
+                    "remembered": False,
+                    "expires": time.monotonic() + PWD_OFFER_TTL_SECONDS,
+                }
         self._prune_pwd_offers()
         return share
 
     def _prune_pwd_offers(self) -> None:
-        now = time.time()
-        for job_id, offer in list(self._pwd_offers.items()):
-            if offer["expires"] < now:
-                self._pwd_offers.pop(job_id, None)
+        with self._lock:
+            now = time.monotonic()
+            for job_id, offer in list(self._pwd_offers.items()):
+                if offer["expires"] <= now:
+                    self._pwd_offers.pop(job_id, None)
 
     def _pwd_offer(self, job_id: str) -> dict:
-        offer = self._pwd_offers.get(job_id)
-        if offer is None or offer["expires"] < time.time():
-            self._pwd_offers.pop(job_id, None)
-            raise ApiError(409, "no_offer", PWD_OFFER_EXPIRED_MESSAGE)
-        return offer
+        with self._lock:
+            offer = self._pwd_offers.get(job_id)
+            if offer is None or offer["expires"] <= time.monotonic():
+                self._pwd_offers.pop(job_id, None)
+                raise ApiError(409, "no_offer", PWD_OFFER_EXPIRED_MESSAGE)
+            return offer
 
     def share_job_password(self, job_id: str) -> dict:
         """POST /api/jobs/<id>/share-password：把这次解压用的密码分享到社区密码库。
@@ -2641,21 +2713,33 @@ class SidecarApp:
         """
         self.job(job_id)  # 任务不存在回 404
         offer = self._pwd_offer(job_id)
-        if offer["shared"]:
+        password = offer.get("password")
+        if password is None:
             raise ApiError(409, "already_shared", "这个密码已经分享到社区密码库了")
         endpoint, _origin = community_endpoint()
         if not endpoint:
             raise ApiError(503, "not_configured", "社区密码库还没配置端点，分享不了")
+        if in_cooldown(endpoint):
+            # 端点还在冷静期里，发了也是白等一个超时：直接告诉用户等多久
+            raise ApiError(
+                503,
+                "cooldown",
+                f"社区密码库刚才连不上，{COOLDOWN_SECONDS // 60} 分钟内不再重试",
+            )
         archive = self.ws.root / offer["archive"]
         if not archive.is_file() or not archive.resolve().is_relative_to(self.ws.root):
             raise ApiError(409, "archive_gone", "压缩包已经不在了，算不出指纹，分享不了")
         try:
-            result = community_upload(self._archive_md5(archive), offer["password"], endpoint)
+            result = community_upload(self._archive_md5(archive), password, endpoint)
+        except CommunityRateLimited as e:
+            wait = f"约 {e.retry_after} 秒后" if e.retry_after else "过一会儿"
+            raise ApiError(502, "share_failed", f"社区密码库限速了，{wait}再试") from None
         except CommunityError as e:
             raise ApiError(
-                502, "share_failed", f"社区密码库没收下（{e.detail}），稍后再试"
+                502, "share_failed", f"社区密码库没收下：{_community_failure_text(e)}"
             ) from None
-        offer["shared"] = True
+        # 仅保留重复点击时需要的状态，立即释放明文引用。
+        offer.pop("password", None)
         self._log_share(archive, "ok", "manual")
         return {"shared": True, "entry_id": result.entry_id}
 
@@ -2670,6 +2754,9 @@ class SidecarApp:
         offer = self._pwd_offer(job_id)
         if offer["remembered"]:
             raise ApiError(409, "already_remembered", "这个密码已经在本机密码库里了")
+        password = offer.get("password")
+        if password is None:
+            raise ApiError(409, "no_offer", "密码分享后已清除，无法再从这次任务存入本机")
         archive_name = Path(offer["archive"]).name
         stem = archive_name.split(".")[0] or archive_name
         site_pattern = "".join(c if ord(c) >= 32 else "_" for c in stem).strip()[:200] or "archive"
@@ -2677,7 +2764,7 @@ class SidecarApp:
             vault = self._vault(conn)  # 没有凭证后端 → 503，绝不降级明文
             try:
                 entry_id = vault.add_user_password(
-                    site_pattern, offer["password"], "解压成功后从结果卡片记住"
+                    site_pattern, password, "解压成功后从结果卡片记住"
                 )
             except CryptoUnavailable as e:
                 raise ApiError(503, "crypto_unavailable", str(e)) from e
@@ -2747,16 +2834,23 @@ class SidecarApp:
             if not password:
                 # 社区库给的候选全试错了：先把「不能用」报回去，再说要密码
                 self._report_community(community_trace)
+                note = community_trace.lookup_note() if community_trace is not None else ""
+                community = (
+                    community_trace.lookup_details() if community_trace is not None else None
+                )
+                # 社区库没查成就不能说「都翻过了」：翻过的是本机这几处
+                where = "本机密码库" if note else "密码库"
+                looked = f"分享文案、包注释、说明文件和{where}我都翻过，没有能开的。{note}"
                 raise _bad(
                     "password_required",
-                    "这个包加密了。分享文案、包注释、说明文件和密码库我都翻过，没有能开的。"
-                    "把密码加进密码库再试，或这次先填在解压表单里"
+                    f"这个包加密了。{looked}把密码加进密码库再试，或这次先填在解压表单里"
                     if not body.get("password")
                     else "密码错误或缺失，清单都读不了（头部加密）",
                     {
                         "vault_unreadable": len(skipped),
                         "vault_unreadable_ids": skipped,
                         "hint": "add_password",
+                        **({"community": community} if community else {}),
                     },
                 )
         deploy_as = body.get("deploy_as") or None
@@ -5507,7 +5601,14 @@ def make_server(
         def do_PATCH(self):  # noqa: N802
             self._dispatch("PATCH")
 
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    class SidecarHTTPServer(ThreadingHTTPServer):
+        def service_actions(self):
+            super().service_actions()
+            # 即使没有后续解压请求，事件循环也会回收过期的临时明文。
+            if app is not None and app._pwd_offers:
+                app._prune_pwd_offers()
+
+    server = SidecarHTTPServer(("127.0.0.1", port), Handler)
     server.daemon_threads = True  # SSE 长连接不能拖住进程退出
     server.app = app  # 测试/启动方查状态用
     if app is not None:

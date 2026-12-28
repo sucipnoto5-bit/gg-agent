@@ -78,7 +78,7 @@ Tauri 桌面壳不走这条路：token 由 Rust 侧车启动时生成，前端�
 | `GET /api/jobs` · `GET /api/jobs/<id>` | 任务表落 SQLite 持久化（重启后还在）：`status`/`kind`/`since`/`until` 筛选 + `limit`（默认 100、上限 500）/`offset` 分页，回 `{jobs,total,limit,offset}`；侧车重启时上个进程未跑完的 queued/running 标 `failed`/`interrupted` 可重试 |
 | `POST /api/jobs/<id>/cancel` | 协作式取消：queued 立即 `cancelled`（200），running 置取消事件等检查点停下（202，`cancel_requested=true`）；已 cancelled 幂等 200，done/failed 409。检查点覆盖下载逐块、解压逐成员/子进程 kill/层边界；py7zr 单包内、部署拷贝中途停不下，晚到的取消按 done+说明处理，不假装即时 |
 | `POST /api/jobs/<id>/retry` | 只重试 failed/cancelled，用原参数新建任务带 `retry_of`。密码/提取码不落库：extract 可在 body 带 `password`，网盘任务要把分享文案重新贴在 `text` 里；同步校验不过直接回那个错误，不造注定失败的任务行。社区密码库的开关（`pwd_library` / `share_typed_password`）同样不落库，重试时重新带 |
-| `POST /api/jobs/<id>/share-password` | 把这次解压用的密码分享到社区密码库，只收任务 id。密码取自解压成功时留在侧车内存里的 30 分钟短期凭据；没有凭据 409 `no_offer`，已分享 409 `already_shared`，没配端点 503 `not_configured`，服务端没收下 502 `share_failed` |
+| `POST /api/jobs/<id>/share-password` | 把这次解压用的密码分享到社区密码库，只收任务 id。密码取自解压成功时留在侧车内存里的 30 分钟短期凭据；没有凭据 409 `no_offer`，已分享 409 `already_shared`，没配端点 503 `not_configured`，端点在冷静期 503 `cooldown`（message 带冷静期时长，不发请求），服务端没收下 502 `share_failed`（被限速时 message 里带要等多久；其余原因写成人话，不透出内部状态词） |
 | `POST /api/jobs/<id>/remember-password` | 把这次解压用的密码存进本机密码库，站点模式先填压缩包名。已存过 409 `already_remembered`；没有凭证后端 503，不降级明文 |
 | `POST /api/downloads/detect` | 文案里识别直链和网盘链接+提取码 |
 | `POST /api/downloads` · `GET /api/downloads` | 直链下载任务（续传/校验/进度）、任务列表 |
@@ -175,7 +175,11 @@ Tauri 桌面壳不走这条路：token 由 Rust 侧车启动时生成，前端�
 CLI）不带这个标记就不联网：
 
 - **查。** 前面几级都没中时，发哈希前 4 位取回一个桶，在本地按完整哈希筛，当候选
-  去试。命中记为 `password_source: "community"`。
+  去试。命中记为 `password_source: "community"`。连接和读取的 socket 超时设为 5 秒，
+  不是整次解压或整次请求的总时限。遇到网络错误后，同一来源（协议、主机和端口）
+  10 分钟内不再请求。`password_required` 的 details 可带 `community`，`lookup` 是
+  `miss` / `rate_limited` / `unreachable`。被限速且收到有效的 `Retry-After` 时另带
+  `retry_after` 秒。开关没开时没有 `community` 字段。
 - **传。** 解压成功后，按开关自动分享。密码是从分享文案、包注释、包内/包旁说明里
   抽出来的算「公开口令」，开关一开就自动传；用户手输的要另带
   `share_typed_password: true`。密码来自密码本、内置字典、本地字典、社区库的不传。
@@ -186,7 +190,10 @@ CLI）不带这个标记就不联网：
 
 任务结果、任务记录、op_log、错误消息里都没有密码。两个按钮走两个端点
 （`share-password` / `remember-password`），只收任务 id，密码取自解压成功时留在侧车
-内存里的 30 分钟短期凭据，侧车一重启就没了。
+内存里的短期凭据。自动分享成功时不留凭据，`offer` 为 false；手动分享成功后立即移除
+密码字段，再点分享回 `already_shared`，此后不能再从该任务存入本机。先存本机再分享仍可用，
+只存本机时临时密码保留到分享成功、切换工作区、侧车退出或 30 分钟到期。HTTP 事件循环
+会清理过期记录，不要求再发一次请求。
 
 端点从哪来：环境变量 `GG_AGENT_PWD_LIBRARY_URL`，其次
 `assets/pwd_dict/community.json`（`{"endpoint": "https://…"}`），都没有就是不联网。
