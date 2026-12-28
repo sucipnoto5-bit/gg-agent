@@ -61,6 +61,12 @@ describe("Agent 工作区", () => {
     ]) expect(blockedPlan({ ...plan, ...patch })).toBeTruthy();
     expect(workflowError(new Error("private text"))).not.toContain("private text");
   });
+  it("加密 ZIP 缺后端时优先展示安装提示", () => {
+    const degraded = "请安装官方 7-Zip，稍后重新计划。";
+    const missing = { ...plan, encrypted: true, backend: null, diagnosis: { code: "backend_missing" }, degraded };
+    expect(blockedPlan(missing)).toBe(degraded);
+    expect(blockedPlan({ ...missing, safety_error: "blocked" })).toContain("安全检查");
+  });
   it("预检不创建任务，确认时文件或计划变化则拒绝提交", async () => {
     const inspect = vi.spyOn(api, "extractPlan").mockResolvedValue(plan);
     vi.spyOn(api, "games").mockResolvedValue({ games: [] });
