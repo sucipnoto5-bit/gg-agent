@@ -55,6 +55,14 @@ def main() -> int:
         action="store_true",
         help="把 py7zr 一并冻进侧车（默认不进，等 owner 拍板）",
     )
+    parser.add_argument(
+        "--add-data",
+        action="append",
+        dest="add_data",
+        default=[],
+        metavar="SRC;DEST_IN_BUNDLE",
+        help="额外打包的数据目录，可多次给出（如 skills;skills）",
+    )
     args = parser.parse_args()
 
     triple = target_triple()
@@ -83,6 +91,12 @@ def main() -> int:
         # Windows 上也不能 --windowed 把 stdout 吞掉；黑框由壳的
         # CREATE_NO_WINDOW 压住（main.rs）。
         "--console",
+        # migrations 的动态 import 静态分析扫不到，必须显式收集；
+        # 密码字典随包分发（assets/pwd_dict 见其 README）。
+        "--collect-submodules",
+        "gg_agent.core.migrations",
+        "--add-data",
+        f"{ROOT / 'assets' / 'pwd_dict'};assets/pwd_dict",
     ]
     if args.with_py7zr:
         cmd += ["--collect-all", "py7zr"]
@@ -90,6 +104,8 @@ def main() -> int:
         # 没拍板前明确排除，避免 dev 环境装了 py7zr 就被顺手冻进去，
         # 产物口径随构建机器漂移。
         cmd += ["--exclude-module", "py7zr"]
+    for data in args.add_data:
+        cmd += ["--add-data", data]
     cmd.append(str(ROOT / "scripts" / "sidecar_entry.py"))
 
     print("+", " ".join(cmd), flush=True)

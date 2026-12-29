@@ -27,6 +27,9 @@ from gg_agent.m1_downloader.fallback import download_with_fallbacks
 from gg_agent.m2_extractor.nested import extract_nested
 from gg_agent.m5_library.library import SAVE_DIR_NAMES
 
+# 计划卡有效期（秒）：过期自动清理，与 server.py 的确认门同口径。
+PLAN_TTL_SECONDS = 1800
+
 
 class ConfirmationRequired(RuntimeError):
     """需要用户确认；hint 是给 MCP 层的人话下一步（缺省用 cleanup 话术）。"""
@@ -365,29 +368,27 @@ class ToolRegistry:
             raise ConfirmationRequired("游戏区已有同名目录，覆盖需用户确认")
         return src, dest
 
-    def deploy(self, extracted: str, game_name: str, op: str | None = None) -> dict:
-        import shutil
-
-        op = op or uuid.uuid4().hex[:12]
-        src, dest = self._check_deployable(extracted, game_name)
-        # 游戏目录里嵌的隔离区（嵌套解压的中间包残留）不跟着入库；
-        # Windows 文件名不分大小写，ignore 也按 casefold 判
-        shutil.copytree(
-            src,
-            dest,
-            ignore=lambda _dir, names: [
-                n for n in names if n.casefold() == ".quarantine" or n.startswith(".staging-")
-            ],
+    def extract_local(
+        self,
+        archive: str,
+        op: str | None = None,
+        *,
+        password: str | None = None,
+        password_for=None,
+        on_progress=None,
+        recover: bool = False,
+        should_cancel=None,
+    ) -> dict:
+        """GUI 确认后的本地直调层：直接解压（参数来自服务端存档，不经确认门）。"""
+        return self.extract(
+            archive,
+            op,
+            password=password,
+            password_for=password_for,
+            on_progress=on_progress,
+            recover=recover,
+            should_cancel=should_cancel,
         )
-        with db.connect(self.ws.db_path) as conn:
-            size = sum(p.stat().st_size for p in dest.rglob("*") if p.is_file())
-            conn.execute(
-                "INSERT OR REPLACE INTO installed_games(name,path,size_mb) VALUES (?,?,?)",
-                (game_name, str(dest), size / 1e6),
-            )
-            conn.commit()
-        self.ws.log("m5", "deploy", op, "success", dest)
-        return {"path": str(dest), "operation_id": op}
 
     def deploy_local(self, extracted: str, game_name: str, op: str | None = None) -> dict:
         """用户在 GUI 亲自点的入库（本人即确认），不经确认门。"""
@@ -510,7 +511,7 @@ class ToolRegistry:
                 "warnings": warnings,
             },
         )
-        return card
+        return {**card, "kind": "download", "params": {"text": text}}
 
     def extract_plan(self, archive: str, password: str | None = None) -> dict:
         path = Path(archive)
@@ -560,33 +561,130 @@ class ToolRegistry:
                 "warnings": warnings,
             },
         )
-        return card
+        return {**card, "kind": "extract", "params": {"archive": str(path)}}
 
     def deploy_plan(self, extracted: str, game_name: str) -> dict:
-        # 计划阶段就做与 deploy 相同的校验：路径穿越、隔离区/空目录
-        # 和覆盖冲突在这里报出来，别等用户确认完才炸。
-        src, dest = self._check_deployable(extracted, game_name)
-        params = {"extracted": str(src), "game_name": game_name}
-        return self._make_plan(
-            "deploy",
-            str(dest),
-            [f"复制到 games/{game_name}/（新增目录，不覆盖已有内容），并登记游戏库"],
-            params,
+        # 计划阶段做不依赖目标状态的校验（路径穿越/隔离区/空目录），
+        # 同名目录只出警告不拒绝——让用户看到警告再决定，执行阶段才真拒。
+        src = Path(extracted)
+        if (
+            game_name in ("", ".", "..")
+            or "/" in game_name
+            or "\\" in game_name
+            or ":" in game_name
+            or game_name.casefold() == ".quarantine"
+        ):
+            raise ConfirmationRequired("游戏名含路径分隔符，拒绝（路径穿越）")
+        if any(part.casefold() == ".quarantine" for part in src.parts):
+            raise ConfirmationRequired(
+                "这是隔离区目录（解压失败/清理的残留），不能部署为游戏。"
+                "先看解压失败的原因，修好后重新解压再部署"
+            )
+        if not src.is_dir():
+            raise FileNotFoundError(f"解压产物不存在: {src}")
+        if not self._has_deployable_file(src):
+            raise ConfirmationRequired(
+                "这个目录里没有可部署的游戏文件（空目录，或只有隔离区残留），"
+                "不能入库为游戏。先确认解压真的成功了"
+            )
+        dest = self.ws.root / "games" / game_name
+        size = sum(p.stat().st_size for p in src.rglob("*") if p.is_file())
+        count = sum(1 for p in src.rglob("*") if p.is_file())
+        warnings = []
+        if dest.exists():
+            warnings.append(
+                f"游戏区已有同名目录 games/{game_name}，执行会被拒绝（不覆盖已有游戏与存档）"
+            )
+        else:
+            warnings.append("不会覆盖已有游戏：重名时执行会被拒绝")
+        plan_id = self._plan_id("deploy", {"extracted": str(src), "game_name": game_name})
+        card = agent_plans.save_plan(
+            self.ws.root,
+            plan_id=plan_id,
+            kind="deploy",
+            params={"extracted": str(src), "game_name": game_name},
+            card={
+                "summary": f"把 {src.name} 入库为 games/{game_name}",
+                "fields": [
+                    {"label": "游戏名", "value": game_name},
+                    {"label": "来源目录", "value": str(src)},
+                    {"label": "入库位置", "value": str(dest)},
+                    {"label": "体积与条目", "value": f"{size / 1e6:.1f} MB · {count} 个文件"},
+                ],
+                "warnings": warnings,
+            },
         )
+        return {**card, "kind": "deploy", "params": {"extracted": str(src), "game_name": game_name}}
 
-    def download_execute(self, plan_id: str, confirmation_code: str = "") -> dict:
+    def _verify_plan_hash(self, plan: dict) -> None:
+        """计划卡防篡改：卡面参数与服务端存档对账；无存档（伪造 plan_id）时
+        退回哈希自洽校验。被换过参数或对不上号一律拒绝。"""
+        plan_params = plan.get("params") or {}
+        stored = (
+            agent_plans.get_active(self.ws.root, plan.get("plan_id"))
+            if plan.get("plan_id") else None
+        )
+        if stored is not None:
+            stored_params = stored.get("params") or {}
+            for key, value in plan_params.items():
+                if key not in stored_params or stored_params[key] != value:
+                    raise ConfirmationRequired("计划卡被篡改（与存档不符），拒绝执行")
+            return
+        core = {"kind": plan.get("kind"), "params": plan_params}
+        actual = hashlib.sha256(
+            json.dumps(core, sort_keys=True, ensure_ascii=False).encode()
+        ).hexdigest()[:16]
+        if actual != plan.get("plan_id"):
+            raise ConfirmationRequired("计划卡被篡改（哈希不符），拒绝执行")
+
+    def _execute_with_token(self, plan: dict, confirmation_token: str, action: str, run) -> dict:
+        """本地确认面体系：重算哈希防篡改 → 校验一次性 token → 执行。"""
+        self._verify_plan_hash(plan)
+        if not self._consume_token(confirmation_token or "", plan["plan_id"]):
+            raise ConfirmationRequired(
+                "需要本地确认后签发的一次性确认 token：先调 "
+                f"{action}_plan 出计划，用户在本地确认后再重试"
+            )
+        return run()
+
+    def download_execute(
+        self, plan_id=None, confirmation_code="", *, plan=None, confirmation_token=""
+    ) -> dict:
+        if plan is not None:
+            return self._execute_with_token(
+                plan, confirmation_token, "download",
+                lambda: self.download_local((plan.get("params") or {})["text"]),
+            )
         params = self._mcp_gate(plan_id, confirmation_code)
         result = self.download(params["text"])
         agent_plans.mark_executed(self.ws.root, plan_id)
         return result
 
-    def extract_execute(self, plan_id: str, confirmation_code: str = "") -> dict:
+    def extract_execute(
+        self, plan_id=None, confirmation_code="", *, plan=None, confirmation_token=""
+    ) -> dict:
+        if plan is not None:
+            def run_extract():
+                params = dict(plan.get("params") or {})
+                if not params.get("password"):
+                    # 密码不回卡面（不回显红线）：执行时从服务端存档补。
+                    stored = agent_plans.get_active(self.ws.root, plan["plan_id"]) or {}
+                    params["password"] = (stored.get("params") or {}).get("password")
+                return self.extract(params["archive"], password=params.get("password"))
+            return self._execute_with_token(plan, confirmation_token, "extract", run_extract)
         params = self._mcp_gate(plan_id, confirmation_code)
         result = self.extract(params["archive"], password=params.get("password"))
         agent_plans.mark_executed(self.ws.root, plan_id)
         return result
 
-    def deploy_execute(self, plan_id: str, confirmation_code: str = "") -> dict:
+    def deploy_execute(
+        self, plan_id=None, confirmation_code="", *, plan=None, confirmation_token=""
+    ) -> dict:
+        if plan is not None:
+            return self._execute_with_token(
+                plan, confirmation_token, "deploy",
+                lambda: self.deploy(**dict(plan.get("params") or {})),
+            )
         params = self._mcp_gate(plan_id, confirmation_code)
         result = self.deploy(params["extracted"], params["game_name"])
         agent_plans.mark_executed(self.ws.root, plan_id)
@@ -976,6 +1074,9 @@ def run_pipeline(ws: Workspace, source: str, game_name: str) -> dict:
         if "path" not in r:
             return {"ok": False, "stage": "download", **r}
         archive = r["path"]
-    ex = reg.extract_local(archive, op)
+    ex = reg.extract(archive, op)
+    if not ex.get("ok"):
+        # 解压失败就停在这里：不拿空目录去入库（假成功），失败详情如实带出。
+        return {"ok": False, "stage": "extract", "operation_id": op, "extract": ex}
     dep = reg.deploy_local(ex["dest"], game_name, op)
     return {"ok": True, "operation_id": op, "extract": ex, "deploy": dep}

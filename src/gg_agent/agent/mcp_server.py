@@ -100,6 +100,13 @@ _TOOL_SPECS: dict[str, dict] = {
                         "本地签发的一次性确认 token / One-time token from the local GUI/CLI"
                     ),
                 },
+                "confirmation_code": {
+                    "type": "string",
+                    "description": (
+                        "用户在界面确认后拿到的一次性确认码（agent_plans 体系，原样传入）"
+                        " / One-time code issued after the user confirmed in the UI"
+                    ),
+                },
             },
             "required": ["plan", "confirmation_token"],
         },
@@ -190,33 +197,6 @@ _TOOL_SPECS: dict[str, dict] = {
                 },
             },
             "required": ["extracted", "game_name"],
-        },
-    },
-    "download_execute": {
-        "description": (
-            "执行已确认的下载计划：confirmation_code 必须来自用户在 GG-Agent 界面"
-            "确认 download_plan 后签发的码（一次性，绑定该计划）。没有码或码不对"
-            "都不会产生任何文件。"
-            "Run a confirmed download plan; the one-time code comes only from the"
-            " GG-Agent UI. Without a valid code nothing is written."
-        ),
-        "annotations": _annotations(ro=False, destr=True, idem=False, world=True),
-        "schema": {
-            "type": "object",
-            "properties": {
-                "plan_id": {
-                    "type": "string",
-                    "description": "download_plan 返回的计划 ID / Plan id from download_plan",
-                },
-                "confirmation_code": {
-                    "type": "string",
-                    "description": (
-                        "用户在界面确认后拿到的一次性确认码（原样传入）"
-                        " / One-time code issued after the user confirmed in the UI"
-                    ),
-                },
-            },
-            "required": ["plan_id", "confirmation_code"],
         },
     },
     "extract_execute": {
