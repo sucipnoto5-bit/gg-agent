@@ -622,7 +622,8 @@ class ToolRegistry:
         plan_params = plan.get("params") or {}
         stored = (
             agent_plans.get_active(self.ws.root, plan.get("plan_id"))
-            if plan.get("plan_id") else None
+            if plan.get("plan_id")
+            else None
         )
         if stored is not None:
             stored_params = stored.get("params") or {}
@@ -652,7 +653,9 @@ class ToolRegistry:
     ) -> dict:
         if plan is not None:
             return self._execute_with_token(
-                plan, confirmation_token, "download",
+                plan,
+                confirmation_token,
+                "download",
                 lambda: self.download_local((plan.get("params") or {})["text"]),
             )
         params = self._mcp_gate(plan_id, confirmation_code)
@@ -664,6 +667,7 @@ class ToolRegistry:
         self, plan_id=None, confirmation_code="", *, plan=None, confirmation_token=""
     ) -> dict:
         if plan is not None:
+
             def run_extract():
                 params = dict(plan.get("params") or {})
                 if not params.get("password"):
@@ -671,6 +675,7 @@ class ToolRegistry:
                     stored = agent_plans.get_active(self.ws.root, plan["plan_id"]) or {}
                     params["password"] = (stored.get("params") or {}).get("password")
                 return self.extract(params["archive"], password=params.get("password"))
+
             return self._execute_with_token(plan, confirmation_token, "extract", run_extract)
         params = self._mcp_gate(plan_id, confirmation_code)
         result = self.extract(params["archive"], password=params.get("password"))
@@ -682,7 +687,9 @@ class ToolRegistry:
     ) -> dict:
         if plan is not None:
             return self._execute_with_token(
-                plan, confirmation_token, "deploy",
+                plan,
+                confirmation_token,
+                "deploy",
                 lambda: self.deploy(**dict(plan.get("params") or {})),
             )
         params = self._mcp_gate(plan_id, confirmation_code)

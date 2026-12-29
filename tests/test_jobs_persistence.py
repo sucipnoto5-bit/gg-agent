@@ -454,6 +454,8 @@ def test_queued_cancel_never_runs_fn(tmp_path):
     time.sleep(0.3)
     assert ran == []
     assert app.job(job["id"])["status"] == "cancelled"
+
+
 def test_historical_openlist_job_retry_unsupported(tmp_path):
     """#162：旧版中转任务留在历史里可查，重试诚实报错引导贴分享链接。"""
     app = SidecarApp(Workspace(tmp_path / "ws"), pan_cmd=[])
