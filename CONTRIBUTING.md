@@ -159,7 +159,7 @@ git push origin feat/m2-extractor-magic-db
 
 ## 许可证与依赖合规
 
-**GG-Agent 主体许可证：待定（建议 MIT 或 Apache-2.0，见 ADR 待决策项）。**
+**GG-Agent 主体许可证：[PolyForm Noncommercial 1.0.0](LICENSE)（2026-12-27 定）：个人与非商业用途可自由使用、修改、分发，商业用途需另行授权。**
 
 新增依赖必须核对 `docs/reference-projects.md` 的许可证合规表：
 
