@@ -283,3 +283,26 @@ dialog.wall-import-error h2 { margin: 0; font-size: var(--type-heading); }
   dialog.wall-import-error { animation: wall-error-fade 120ms ease both; }
   dialog.wall-import-error::backdrop { animation: none; }
 }
+
+/* #186 启动 Splash 与首次引导 */
+.splash-overlay { position: fixed; inset: 0; z-index: 90; display: grid; place-content: center; gap: 18px; justify-items: center; background: var(--bg-deep, #10141c); color: rgb(var(--ink)); }
+.splash-fade { opacity: 0; transition: opacity 550ms ease; pointer-events: none; }
+.splash-mark { filter: drop-shadow(0 6px 18px rgb(0 0 0 / .35)); }
+.splash-word { font-size: 22px; letter-spacing: .18em; }
+.splash-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; font-size: 14px; }
+.splash-steps li { display: flex; align-items: center; gap: 10px; opacity: .55; transition: opacity 200ms ease; }
+.splash-steps li[data-done="1"] { opacity: 1; }
+.splash-dot { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; font-size: 12px; border: 1px solid rgb(var(--ink) / .25); }
+.splash-steps li[data-done="1"] .splash-dot { background: rgb(var(--accent)); border-color: transparent; color: rgb(var(--on-accent)); }
+.guide-overlay { position: fixed; inset: 0; z-index: 80; display: grid; place-items: center; background: rgb(0 0 0 / .45); }
+.guide-card { width: min(420px, calc(100vw - 40px)); padding: 26px 28px; border-radius: var(--radius-panel, 16px); background: var(--card, #1a2030); color: rgb(var(--ink)); display: grid; gap: 14px; }
+.guide-card h2 { margin: 0; font-size: 18px; }
+.guide-card p { margin: 0; line-height: 1.6; opacity: .85; }
+.guide-checks { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: 13.5px; }
+.guide-checks li::before { content: "○ "; opacity: .6; }
+.guide-checks li[data-ok="1"]::before { content: "✓ "; }
+.guide-actions { display: flex; gap: 10px; justify-content: flex-end; }
+.guide-actions button { min-height: 38px; padding: 6px 18px; border: 1px solid rgb(var(--ink) / .2); border-radius: var(--radius-control, 10px); background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.guide-actions button.primary { background: rgb(var(--accent)); border-color: transparent; color: rgb(var(--on-accent)); font-weight: 600; }
+.guide-actions button:hover { filter: brightness(1.08); }
+@media (prefers-reduced-motion: reduce) { .splash-fade { transition: none; } }

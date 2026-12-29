@@ -19,6 +19,7 @@ import {
 import { tZh, useT, type T } from "./i18n";
 import { AppShell } from "./shell/AppShell";
 import { downloadHandoffUrl, openDownloadHandoff } from "./shell/downloadHandoff";
+import { SplashOverlay, FirstRunGuide } from "./shell/SplashOverlay";
 import { TaskActions } from "./shell/Panels";
 import { combineJobs, clipboardConfirmLine, clipboardErrorText, clipboardScopeLabel,
   connectionGuide, glossaryLines, glossaryParse,
@@ -249,8 +250,9 @@ export default function App() {
       {page === "翻译工坊" && <TranslatePage refreshKey={refreshKey} />} {/* i18n:ignore 页面 id */}
       {page === "存储与清理" && <LibraryPage refreshKey={refreshKey} />} {/* i18n:ignore 页面 id */}
       {page === "设置" && <SettingsPage status={status} events={events} runtime={runtime} stream={stream} />} {/* i18n:ignore 页面 id */}
+      {conn === "connected" && <FirstRunGuide connected={conn === "connected"} onNavigate={() => {}} />}
     </>}
-  </AppShell><TranslateOverlay /></>;
+  </AppShell><SplashOverlay connected={conn === "connected"} booted={booted} status={status} /><TranslateOverlay /></>;
 }
 
 function sourceName(value: string, t: T = tZh) {
