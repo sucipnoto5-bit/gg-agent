@@ -211,8 +211,8 @@ export function uploadWallpaperFile(
       }
       reject(new SidecarError(xhr.status || 500, data?.error ?? { code: "http_error", message: `HTTP ${xhr.status}` }));
     };
-    xhr.onerror = () => reject(new SidecarUnreachable("上传请求失败"));
-    xhr.onabort = () => reject(new Error("上传已取消"));
+    xhr.onerror = () => reject(new SidecarUnreachable(t("上传请求失败")));
+    xhr.onabort = () => reject(new Error(t("上传已取消")));
     try { xhr.send(blob); }
     catch (e) { reject(new SidecarUnreachable(e instanceof Error ? e.message : String(e))); }
   });
@@ -254,8 +254,8 @@ export function uploadWallpaperSiteFile(
       }
       reject(new SidecarError(xhr.status || 500, data?.error ?? { code: "http_error", message: `HTTP ${xhr.status}` }));
     };
-    xhr.onerror = () => reject(new SidecarUnreachable("上传请求失败"));
-    xhr.onabort = () => reject(new Error("上传已取消"));
+    xhr.onerror = () => reject(new SidecarUnreachable(t("上传请求失败")));
+    xhr.onabort = () => reject(new Error(t("上传已取消")));
     try { xhr.send(blob); }
     catch (e) { reject(new SidecarUnreachable(e instanceof Error ? e.message : String(e))); }
   });

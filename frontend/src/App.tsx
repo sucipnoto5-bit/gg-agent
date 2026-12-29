@@ -59,7 +59,7 @@ import "./PanLogin.css";
 import baiduIcon from "./assets/pan/baidu.svg";
 import quarkIcon from "./assets/pan/quark.svg";
 import pan123Icon from "./assets/pan/pan123.svg";
-import aliyunIcon from "./assets/aliyun.svg";
+import aliyunIcon from "./assets/pan/aliyun.svg";
 import ucIcon from "./assets/pan/uc.svg";
 import tianyiIcon from "./assets/pan/tianyi.svg";
 import yidongIcon from "./assets/pan/yidong.svg";
@@ -76,15 +76,15 @@ import xunleiIcon from "./assets/pan/xunlei.svg";
 // qr=扫码登录获取凭证；web=独立网页登录模块待接；none=免登；pending=待接明说。
 // OpenList 中转已弃用（分享转存干不了），不再有中转文件块。
 const PAN_PROVIDERS = [
-  { id: "baidu", name: "百度网盘", icon: baiduIcon, login: "qr" },
-  { id: "quark", name: "夸克网盘", icon: quarkIcon, login: "qr" },
-  { id: "pan123", name: "123云盘", icon: pan123Icon, login: "qr" },
-  { id: "aliyun", name: "阿里云盘", icon: aliyunIcon, login: "web" },
-  { id: "uc", name: "UC网盘", icon: ucIcon, login: "web" },
-  { id: "tianyi", name: "天翼云盘", icon: tianyiIcon, login: "web" },
-  { id: "yidong", name: "移动云盘", icon: yidongIcon, login: "web" },
-  { id: "115", name: "115网盘", icon: pan115Icon, login: "web" },
-  { id: "xunlei", name: "迅雷云盘", icon: xunleiIcon, login: "web" },
+  { id: "baidu", name: "百度网盘", icon: baiduIcon, login: "qr" }, // i18n:ignore 中文键，显示处经 t() 翻译
+  { id: "quark", name: "夸克网盘", icon: quarkIcon, login: "qr" }, // i18n:ignore 中文键，显示处经 t() 翻译
+  { id: "pan123", name: "123云盘", icon: pan123Icon, login: "qr" }, // i18n:ignore 中文键，显示处经 t() 翻译
+  { id: "aliyun", name: "阿里云盘", icon: aliyunIcon, login: "web" }, // i18n:ignore 中文键，显示处经 t() 翻译
+  { id: "uc", name: "UC网盘", icon: ucIcon, login: "web" }, // i18n:ignore 中文键，显示处经 t() 翻译
+  { id: "tianyi", name: "天翼云盘", icon: tianyiIcon, login: "web" }, // i18n:ignore 中文键，显示处经 t() 翻译
+  { id: "yidong", name: "移动云盘", icon: yidongIcon, login: "web" }, // i18n:ignore 中文键，显示处经 t() 翻译
+  { id: "115", name: "115网盘", icon: pan115Icon, login: "web" }, // i18n:ignore 中文键，显示处经 t() 翻译
+  { id: "xunlei", name: "迅雷云盘", icon: xunleiIcon, login: "web" }, // i18n:ignore 中文键，显示处经 t() 翻译
   { id: "gdrive", name: "Google Drive", icon: gdriveIcon, login: "web" },
   { id: "onedrive", name: "OneDrive", icon: onedriveIcon, login: "web" },
   { id: "dropbox", name: "Dropbox", icon: dropboxIcon, login: "web" },
@@ -323,22 +323,22 @@ function DownloadPage({ jobs, onJob, refreshKey, status, initialText, privacy = 
     try {
       const r = await api.qrStart(provider);
       setQr(r);
-      setQrMsg(r.hint || "请用手机扫码登录。");
+      setQrMsg(r.hint || t("请用手机扫码登录。"));
       // 扫码进度问 qrPoll 按 state 分支；qrStatus 是验证码挂起列表，
       // 二维码 id 不在里面，旧逻辑第一次轮询就误报「已了结」清掉二维码。
       qrTimer.current = window.setInterval(() => {
         api
           .qrPoll(provider, r.id)
           .then((s) => {
-            if (s.state === "scanned") setQrMsg("已扫码，请在手机上确认登录。");
+            if (s.state === "scanned") setQrMsg(t("已扫码，请在手机上确认登录。"));
             else if (s.state === "confirmed") {
               window.clearInterval(qrTimer.current);
               setQr(null);
-              setQrMsg(s.account ? `登录成功：${s.account}` : "登录成功，新登录态已生效。");
+              setQrMsg(s.account ? t("登录成功：{account}", { account: s.account }) : t("登录成功，新登录态已生效。"));
             } else if (s.state === "expired" || s.state === "rejected") {
               window.clearInterval(qrTimer.current);
               setQr(null);
-              setQrMsg(s.state === "expired" ? "二维码已过期，点图标重新出码。" : "登录被拒绝，点图标重新出码。");
+              setQrMsg(s.state === "expired" ? t("二维码已过期，点图标重新出码。") : t("登录被拒绝，点图标重新出码。"));
             }
           })
           .catch(() => undefined);
@@ -409,21 +409,21 @@ function DownloadPage({ jobs, onJob, refreshKey, status, initialText, privacy = 
               key={p.id}
               className="pan-btn"
               aria-pressed={panSel === p.id}
-              title={p.name}
+              title={t(p.name)}
               onClick={() => {
                 if (p.login === "qr") void startQr(p.id);
-                else if (p.login === "telegram") { setPanSel(p.id); setQrMsg("Telegram 公开频道免登录，把 t.me 链接贴到上面点下载；私有频道需登录凭证，接入待接。"); }
-                else if (p.login === "none") { setPanSel(p.id); setQrMsg("Mega 免登录，把分享链接贴到上面点下载就行。"); }
-                else if (p.login === "web") { setPanSel(p.id); setQrMsg(`${p.name}独立登录模块接入中（跟进上游实时更新）；贴分享链接可先试。`); }
-                else { setPanSel(p.id); setQrMsg(`${p.name}登录接入待接，贴分享链接可先试。`); }
+                else if (p.login === "telegram") { setPanSel(p.id); setQrMsg(t("Telegram 公开频道免登录，把 t.me 链接贴到上面点下载；私有频道需登录凭证，接入待接。")); }
+                else if (p.login === "none") { setPanSel(p.id); setQrMsg(t("Mega 免登录，把分享链接贴到上面点下载就行。")); }
+                else if (p.login === "web") { setPanSel(p.id); setQrMsg(t("{name}独立登录模块接入中（跟进上游实时更新）；贴分享链接可先试。", { name: t(p.name) })); }
+                else { setPanSel(p.id); setQrMsg(t("{name}登录接入待接，贴分享链接可先试。", { name: t(p.name) })); }
               }}
             >
-              <img src={p.icon} alt={p.name} />
-              <span>{p.name}</span>
+              <img src={p.icon} alt={t(p.name)} />
+              <span>{t(p.name)}</span>
             </button>
           ))}
         </div>
-        {qr && <img src={qr.image} alt="扫码登录" width={220} />}
+        {qr && <img src={qr.image} alt={t("扫码登录")} width={220} />}
         {qr?.hint && <p className="muted">{qr.hint}</p>}
         {qrMsg && <p className="muted">{qrMsg}</p>}
         <p className="muted small">{t("百度、夸克、123 点图标扫码登录；其余网盘独立登录模块陆续接入，贴分享链接可先试。")}</p>
