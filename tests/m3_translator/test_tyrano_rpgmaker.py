@@ -10,6 +10,7 @@ from gg_agent.m3_translator import rpgmaker_json, tyrano_ks
 
 # ---- Tyrano .ks ----
 
+
 def test_ks_extract_cm_and_script(tmp_path):
     game = tmp_path / "game"
     game.mkdir()
@@ -37,7 +38,7 @@ def test_ks_apply_writes_back_and_backup(tmp_path):
     game.mkdir()
     src = game / "story.ks"
     src.write_text(
-        "[cm]你好，世界！\n[iscript]\nconst msg = \"开始游戏\";\n[/iscript]\n",
+        '[cm]你好，世界！\n[iscript]\nconst msg = "开始游戏";\n[/iscript]\n',
         encoding="utf-8",
     )
     units = tyrano_ks.extract(game)["units"]
@@ -65,6 +66,7 @@ def test_ks_apply_rejects_placeholder_loss(tmp_path):
 
 
 # ---- RPG Maker MV/MZ ----
+
 
 def test_rpgmaker_extract_and_apply(tmp_path):
     game = tmp_path / "game"
