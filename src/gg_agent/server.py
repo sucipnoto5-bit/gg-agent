@@ -984,6 +984,9 @@ class SidecarApp:
                 },
                 retry_of=job_id,
             )
+        if kind == "openlist":
+            # 历史任务：OpenList 中转已弃用（#162），不再重试，贴分享链接重下。
+            raise _bad("retry_unsupported", "旧版中转任务已停用，把分享链接贴到下载页重新下载")
         raise _bad("retry_unsupported", f"任务类型 {kind} 不支持重试")
 
     # -- 密码库 -------------------------------------------------------------

@@ -30,7 +30,6 @@ export interface SidecarStatus {
   user_notice: string;
 }
 
-
 /** 工作区路径提示（issue #60）：非 ASCII 等警告由后端给，前端只展示。 */
 export interface PathWarning {
   id: string; title: string; severity: string; message: string; suggestion: string;

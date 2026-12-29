@@ -56,6 +56,42 @@ import type {
 } from "./types/api";
 import "./App.css";
 import "./PanLogin.css";
+import baiduIcon from "./assets/pan/baidu.svg";
+import quarkIcon from "./assets/pan/quark.svg";
+import pan123Icon from "./assets/pan/pan123.svg";
+import aliyunIcon from "./assets/aliyun.svg";
+import ucIcon from "./assets/pan/uc.svg";
+import tianyiIcon from "./assets/pan/tianyi.svg";
+import yidongIcon from "./assets/pan/yidong.svg";
+import pan115Icon from "./assets/pan/115.svg";
+import gdriveIcon from "./assets/pan/gdrive.svg";
+import onedriveIcon from "./assets/pan/onedrive.svg";
+import dropboxIcon from "./assets/pan/dropbox.svg";
+import megaIcon from "./assets/pan/mega.svg";
+import pikpakIcon from "./assets/pan/pikpak.svg";
+import telegramIcon from "./assets/pan/telegram.svg";
+import xunleiIcon from "./assets/pan/xunlei.svg";
+
+// 网盘清单（#123/#124/#162）：官方 logo 随包，各网盘独立登录模块。
+// qr=扫码登录获取凭证；web=独立网页登录模块待接；none=免登；pending=待接明说。
+// OpenList 中转已弃用（分享转存干不了），不再有中转文件块。
+const PAN_PROVIDERS = [
+  { id: "baidu", name: "百度网盘", icon: baiduIcon, login: "qr" },
+  { id: "quark", name: "夸克网盘", icon: quarkIcon, login: "qr" },
+  { id: "pan123", name: "123云盘", icon: pan123Icon, login: "qr" },
+  { id: "aliyun", name: "阿里云盘", icon: aliyunIcon, login: "web" },
+  { id: "uc", name: "UC网盘", icon: ucIcon, login: "web" },
+  { id: "tianyi", name: "天翼云盘", icon: tianyiIcon, login: "web" },
+  { id: "yidong", name: "移动云盘", icon: yidongIcon, login: "web" },
+  { id: "115", name: "115网盘", icon: pan115Icon, login: "web" },
+  { id: "xunlei", name: "迅雷云盘", icon: xunleiIcon, login: "web" },
+  { id: "gdrive", name: "Google Drive", icon: gdriveIcon, login: "web" },
+  { id: "onedrive", name: "OneDrive", icon: onedriveIcon, login: "web" },
+  { id: "dropbox", name: "Dropbox", icon: dropboxIcon, login: "web" },
+  { id: "mega", name: "Mega", icon: megaIcon, login: "none" },
+  { id: "pikpak", name: "PikPak", icon: pikpakIcon, login: "pending" },
+  { id: "telegram", name: "Telegram", icon: telegramIcon, login: "telegram" },
+] as const;
 
 function linkKind(text: string, t: T = tZh): string {
   const value = text.trim();
@@ -273,6 +309,44 @@ function DownloadPage({ jobs, onJob, refreshKey, status, initialText, privacy = 
   const [error, setError] = useState("");
   const t = useT();
   const handoff = downloadHandoffUrl(text);
+  const [qr, setQr] = useState<any>(null);
+  const [qrMsg, setQrMsg] = useState("");
+
+  const [panSel, setPanSel] = useState("");
+  const qrTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearInterval(qrTimer.current), []);
+  const startQr = async (provider: string) => {
+    window.clearInterval(qrTimer.current);
+    setPanSel(provider);
+    setQrMsg("");
+    setQr(null);
+    try {
+      const r = await api.qrStart(provider);
+      setQr(r);
+      setQrMsg(r.hint || "请用手机扫码登录。");
+      // 扫码进度问 qrPoll 按 state 分支；qrStatus 是验证码挂起列表，
+      // 二维码 id 不在里面，旧逻辑第一次轮询就误报「已了结」清掉二维码。
+      qrTimer.current = window.setInterval(() => {
+        api
+          .qrPoll(provider, r.id)
+          .then((s) => {
+            if (s.state === "scanned") setQrMsg("已扫码，请在手机上确认登录。");
+            else if (s.state === "confirmed") {
+              window.clearInterval(qrTimer.current);
+              setQr(null);
+              setQrMsg(s.account ? `登录成功：${s.account}` : "登录成功，新登录态已生效。");
+            } else if (s.state === "expired" || s.state === "rejected") {
+              window.clearInterval(qrTimer.current);
+              setQr(null);
+              setQrMsg(s.state === "expired" ? "二维码已过期，点图标重新出码。" : "登录被拒绝，点图标重新出码。");
+            }
+          })
+          .catch(() => undefined);
+      }, 3000);
+    } catch (e) {
+      setQrMsg(errorText(e));
+    }
+  };
 
   useEffect(() => {
     api.downloads().then((d) => setTasks(d.tasks)).catch((e) => setError(errorText(e)));
@@ -326,6 +400,34 @@ function DownloadPage({ jobs, onJob, refreshKey, status, initialText, privacy = 
       </section>
       <CatalogPanel />
       <PanHub onJob={onJob} initialText={initialText} status={status} refreshKey={refreshKey} />
+      <section className="card">
+        <h2>{t("网盘与 Telegram 登录")}</h2>
+        <p className="muted">{t("点图标登录，凭证保存后下次免登。Mega 免登录，贴链接直接下。")}</p>
+        <div className="pan-row">
+          {PAN_PROVIDERS.map((p) => (
+            <button
+              key={p.id}
+              className="pan-btn"
+              aria-pressed={panSel === p.id}
+              title={p.name}
+              onClick={() => {
+                if (p.login === "qr") void startQr(p.id);
+                else if (p.login === "telegram") { setPanSel(p.id); setQrMsg("Telegram 公开频道免登录，把 t.me 链接贴到上面点下载；私有频道需登录凭证，接入待接。"); }
+                else if (p.login === "none") { setPanSel(p.id); setQrMsg("Mega 免登录，把分享链接贴到上面点下载就行。"); }
+                else if (p.login === "web") { setPanSel(p.id); setQrMsg(`${p.name}独立登录模块接入中（跟进上游实时更新）；贴分享链接可先试。`); }
+                else { setPanSel(p.id); setQrMsg(`${p.name}登录接入待接，贴分享链接可先试。`); }
+              }}
+            >
+              <img src={p.icon} alt={p.name} />
+              <span>{p.name}</span>
+            </button>
+          ))}
+        </div>
+        {qr && <img src={qr.image} alt="扫码登录" width={220} />}
+        {qr?.hint && <p className="muted">{qr.hint}</p>}
+        {qrMsg && <p className="muted">{qrMsg}</p>}
+        <p className="muted small">{t("百度、夸克、123 点图标扫码登录；其余网盘独立登录模块陆续接入，贴分享链接可先试。")}</p>
+      </section>
       <section className="card">
         <h2>{t("任务")}</h2>
         <JobList jobs={jobs} onJob={onJob} kind="download" privacy={privacy} />
