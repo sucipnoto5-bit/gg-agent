@@ -1080,6 +1080,18 @@ def prelaunch_check(
         "rpgmaker": "RPG Maker",
         "kirikiri": "吉里吉里（KiriKiri）",
         "renpy": "Ren'Py",
+        "tyranoscript": "TyranoScript",
+        "wolf_rpg": "Wolf RPG",
+        "nscripter": "NScripter",
+        "artemis": "Artemis",
+        "catsystem": "CatSystem",
+        "majiro": "Majiro",
+        "yuris": "YU-RIS",
+        "livemaker": "LiveMaker",
+        "bgi": "BGI/Ethornell",
+        "qlie": "QLIE",
+        "siglus": "Siglus",
+        "advhd": "AdvHD",
         "unknown": "没认出来",
     }
     checks.append(
@@ -1089,7 +1101,8 @@ def prelaunch_check(
             "ok" if engine != "unknown" else "info",
             f"引擎是 {engine_names[engine]}。"
             if engine != "unknown"
-            else "引擎没认出来（自制引擎、Wolf、NScripter 等还没进特征库），体检的通用项照常查，"
+            else "引擎没认出来（自制引擎或特征不全，强特征库见 m3_translator/realtime.py），"
+            "体检的通用项照常查，"
             "翻译走 Luna 自动 HOOK。",
             "",
             {"engine": engine},
@@ -1232,7 +1245,24 @@ def prelaunch_check(
         )
 
     if pe and pe.bits:
-        if engine in ("kirikiri",) or (engine == "unknown" and pe.bits == 32):
+        # 老日文引擎（吉里吉里/NScripter/BGI/Siglus/AdvHD/CatSystem/Majiro/
+        # YU-RIS/LiveMaker/QLIE/Artemis/Wolf）多为系统代码页时代产物，
+        # 与 unknown 32 位同走转区提示；Unity/Ren'Py/Tyrano 一般不用。
+        _locale_engines = {
+            "kirikiri",
+            "nscripter",
+            "bgi",
+            "siglus",
+            "advhd",
+            "catsystem",
+            "majiro",
+            "yuris",
+            "livemaker",
+            "qlie",
+            "artemis",
+            "wolf_rpg",
+        }
+        if engine in _locale_engines or (engine == "unknown" and pe.bits == 32):
             tool = (
                 "Locale Emulator 就能转"
                 if pe.bits == 32
