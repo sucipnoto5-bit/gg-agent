@@ -1,4 +1,5 @@
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,55 @@ def backend(request, monkeypatch):
 def put(path: Path, size: int):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(bytes(size))
+
+
+def test_native_path_prefixes_only_long_windows_paths():
+    short = r"C:\games\game"
+    long = "C:\\" + "目录" * 120
+    assert len(long) > 240
+    mp = pytest.MonkeyPatch()
+    with mp.context() as m:
+        # 模拟 Windows：超长才加前缀，已带前缀的不重复加
+        m.setattr(dirsize.sys, "platform", "win32")
+        assert dirsize.native_path(short) == short
+        assert dirsize.native_path(long).startswith("\\\\?\\")
+        assert dirsize.native_path("\\\\?\\" + long) == "\\\\?\\" + long
+    # 非 Windows 一律原样，不加前缀（Windows 本机平台就是 win32，前缀照加）
+    if sys.platform != "win32":
+        assert dirsize.native_path(long) == long
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows 的 chmod 不锁目录，权限跳过场景只在 Unix 可验")
+def test_unreadable_subdir_is_skipped_not_fatal(tmp_path, backend):
+    # 目录中途读不了（权限）只跳过那一层，不拖垮整个报告；跑完恢复权限
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    (locked / "hidden.bin").write_bytes(bytes(500))
+    put(tmp_path / "open.bin", 70)
+    locked.chmod(0o000)
+    try:
+        # 锁住的目录整层不可见：里面那 500 字节不计入，跳过而非失败
+        assert dirsize.dir_size(tmp_path) == 70
+    finally:
+        locked.chmod(0o755)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows 的 chmod 不锁目录，权限跳过场景只在 Unix 可验")
+def test_scan_library_skips_unreadable_game_dir(tmp_path, backend):
+    # 单个游戏目录读不了只跳过它，其余照常登记
+    ws = Workspace(tmp_path / "ws")
+    good = ws.root / "games" / "GoodGame"
+    put(good / "game.exe", 10)
+    bad = ws.root / "games" / "BadGame"
+    put(bad / "game.exe", 22)
+    bad.chmod(0o000)
+    with db.connect(ws.db_path) as conn:
+        try:
+            got = library.scan_library(conn, ws.root / "games")
+            assert [g["name"] for g in got] == ["GoodGame"]
+            assert got[0]["size_bytes"] == 10
+        finally:
+            bad.chmod(0o755)
 
 
 def test_relative_dot_filter_and_empty_directory(tmp_path, backend):

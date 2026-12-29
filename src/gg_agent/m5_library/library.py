@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import shutil
@@ -17,6 +18,8 @@ from pathlib import Path
 
 from gg_agent.m5_library.dirsize import dir_size as _dir_size
 from gg_agent.m5_library.dirsize import display_path, normalize_path, scan_dir
+
+_log = logging.getLogger(__name__)
 
 JUNK_PATTERNS = [
     re.compile(r"(?i)(vpn|网址|发布页|最新地址|收藏|防走失|官网)"),
@@ -58,14 +61,19 @@ def scan_library(conn: sqlite3.Connection, games_dir: str | Path) -> list[dict]:
     for d in sorted(root.iterdir()):
         if d.name.startswith(".") or not scan_dir(d):
             continue
-        exes = [f for f in d.rglob("*") if f.is_file() and _is_executable(f)]
-        if not exes:
+        try:
+            exes = [f for f in d.rglob("*") if f.is_file() and _is_executable(f)]
+            if not exes:
+                continue
+            size = _dir_size(d)
+            saves = sorted(
+                (f for f in d.rglob("*") if f.is_dir() and f.name.lower() in SAVE_DIR_NAMES),
+                key=lambda f: (len(f.relative_to(d).parts), str(f).lower()),
+            )
+        except OSError as e:
+            # 单个游戏目录读不了（权限/长路径/中途消失）只跳过它，别拖垮整个扫描
+            _log.warning("游戏目录扫不了，跳过：%s（%s）", d.name, e)
             continue
-        size = _dir_size(d)
-        saves = sorted(
-            (f for f in d.rglob("*") if f.is_dir() and f.name.lower() in SAVE_DIR_NAMES),
-            key=lambda f: (len(f.relative_to(d).parts), str(f).lower()),
-        )
         conn.execute(
             "INSERT INTO installed_games(name,path,size_mb,save_path) VALUES (?,?,?,?) "
             "ON CONFLICT(path) DO UPDATE SET size_mb=excluded.size_mb, "
@@ -108,7 +116,9 @@ def storage_report(root: str | Path) -> dict:
     """四区占用 + 游戏排行 + 实际路径（issue #148：新手要看得见
     文件存在哪）。zone_paths 与 zones 同键；disk 是工作区所在盘
     的总量/余量，读不到回 None 不编数。"""
-    root = Path(root)
+    root_orig = Path(root)
+    # Windows 超 240 字符的工作区：遍历走加前缀的路径，报告里仍报原始路径
+    root = normalize_path(root_orig)
     zones = {}
     # 隔离区有两处落点：根目录（清理/卸载）与各区内（解压暂存残留）。
     # 统一计入 .quarantine，区占用已排除点目录，总量不重复计。
@@ -128,11 +138,15 @@ def storage_report(root: str | Path) -> dict:
     if scan_dir(gdir):
         for d in gdir.iterdir():
             if not d.name.startswith(".") and scan_dir(d):
-                games.append(
-                    {"name": d.name, "size_bytes": _dir_size(d), "mtime": d.stat().st_mtime}
-                )
+                try:
+                    mtime = d.stat().st_mtime
+                except OSError:
+                    # 排行榜少一条比整个报告失败强
+                    continue
+                games.append({"name": d.name, "size_bytes": _dir_size(d), "mtime": mtime})
     games.sort(key=lambda g: -g["size_bytes"])
-    zone_paths = {name: str(root / name) for name in zones}
+    # 打开文件夹用的路径不带 \\?\ 前缀（explorer 不认）
+    zone_paths = {name: str(root_orig / name) for name in zones}
     try:
         usage = shutil.disk_usage(root)
         disk = {"total_bytes": usage.total, "free_bytes": usage.free}
