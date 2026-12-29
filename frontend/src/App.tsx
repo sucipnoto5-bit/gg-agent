@@ -22,6 +22,8 @@ import { downloadHandoffUrl, openDownloadHandoff } from "./shell/downloadHandoff
 import { SplashOverlay, FirstRunGuide } from "./shell/SplashOverlay";
 import { TaskActions } from "./shell/Panels";
 import { CatalogPanel } from "./shell/CatalogPanel";
+import { PasswordShareCard, PwdLibraryPromptCard, PwdLibrarySettings } from "./shell/PwdLibraryCards";
+import { askPwdLibraryForPassword, passwordShareJob, pwdLibraryFlags, usePwdLibrary } from "./shell/pwdLibrary";
 import { combineJobs, clipboardConfirmLine, clipboardErrorText, clipboardScopeLabel,
   connectionGuide, glossaryLines, glossaryParse,
   isUserArea, lunaHookLabel, lunaStatusLine,
@@ -364,7 +366,11 @@ function ExtractPage({ jobs, onJob, refreshKey, privacy = false }: any) {
   const [verifyJob, setVerifyJob] = useState<VolumeVerifyJob | null>(null);
   const [verifyBusy, setVerifyBusy] = useState(false);
   const [verifyError, setVerifyError] = useState("");
+  // 结果卡片里「存进本机密码库」之后，让下面的密码库列表把新条目列出来
+  const [vaultBump, setVaultBump] = useState(0);
   const t = useT();
+  // 社区密码库的开关：没开（或隐私模式下）解压请求不带标记，侧车不联网
+  const pwdLibrary = usePwdLibrary();
 
   useEffect(() => {
     Promise.all([api.files("downloads"), api.files("extracted")])
@@ -392,7 +398,7 @@ function ExtractPage({ jobs, onJob, refreshKey, privacy = false }: any) {
     setError("");
     setNeedPassword(null);
     try {
-      await api.extractJob(archive, password || undefined, deployAs.trim() || undefined);
+      await api.extractJob(archive, password || undefined, deployAs.trim() || undefined, pwdLibraryFlags(pwdLibrary, privacy));
       setPassword(""); // 提交完就忘掉，不在页面状态里久留
     } catch (e) {
       setError(errorText(e));
@@ -467,6 +473,12 @@ function ExtractPage({ jobs, onJob, refreshKey, privacy = false }: any) {
   const failedForPassword = jobs.find(
     (j: Job) => j.kind === "extract" && j.status === "failed" && j.error?.code === "password_required",
   );
+  // 社区密码库：最近一条留了密码回执的解压结果（结果卡片，没问过时先问一句要不要分享），
+  // 以及缺密码时只问一次的提示——两张不同时问。提交时就被挡回的 password_required 不建任务，
+  // 只有 needPassword；内层包要密码才是任务失败（failedForPassword）。
+  const shareJob = passwordShareJob(jobs);
+  const askPassword = askPwdLibraryForPassword(!!needPassword || !!failedForPassword, pwdLibrary, privacy);
+  const askShare = !privacy && !pwdLibrary.prompted && !askPassword;
   const repair: VolumeRepair | null = plan?.volume_repair ?? null;
   const repairBlocked = !!repair && (repair.conflicts.length > 0 || repair.incomplete.length > 0);
   const verifyJobState = verifyJob
@@ -641,6 +653,7 @@ function ExtractPage({ jobs, onJob, refreshKey, privacy = false }: any) {
       </section>
       <PasswordVaultCard
         refreshKey={refreshKey}
+        bump={vaultBump}
         forArchive={needPassword?.archive ?? ""}
         onAdded={() => setNeedPassword(null)}
       />
@@ -654,6 +667,16 @@ function ExtractPage({ jobs, onJob, refreshKey, privacy = false }: any) {
             </button>
             {t("再重新解压。")}
           </p>
+        )}
+        {/* 隐私模式下认不出是哪个任务：分享/存库和首次提示都不给 */}
+        {askPassword && <PwdLibraryPromptCard />}
+        {!privacy && shareJob && (
+          <PasswordShareCard
+            key={shareJob.id}
+            job={shareJob}
+            ask={askShare}
+            onRemembered={() => setVaultBump((k) => k + 1)}
+          />
         )}
         <JobList jobs={jobs} onJob={onJob} kind="extract" privacy={privacy} />
       </section>
@@ -773,7 +796,7 @@ const REVEAL_SECONDS = 20;
  * 密码不进 localStorage、不打日志、不提供复制按钮——剪贴板会被别的应用
  * 读到、还可能同步到别的设备，真要复制你自己选中复制，那是你的决定。
  */
-function PasswordVaultCard({ refreshKey, forArchive, onAdded }: any) {
+function PasswordVaultCard({ refreshKey, bump = 0, forArchive, onAdded }: any) {
   const [vault, setVault] = useState<VaultState | null>(null);
   const [sitePattern, setSitePattern] = useState("");
   const [password, setPassword] = useState("");
@@ -789,7 +812,7 @@ function PasswordVaultCard({ refreshKey, forArchive, onAdded }: any) {
 
   useEffect(() => {
     api.passwords().then(setVault).catch((e) => setError(errorText(e)));
-  }, [refreshKey, localRefresh]);
+  }, [refreshKey, bump, localRefresh]);
 
   // 自动隐藏：每秒数一格，数完清掉明文。依赖里只放 id，
   // 不然每次 setRevealed 都会重起定时器。
@@ -968,6 +991,7 @@ function PasswordVaultCard({ refreshKey, forArchive, onAdded }: any) {
           </table>
         </>
       )}
+      <PwdLibrarySettings status={vault?.pwd_library} />
     </section>
   );
 }

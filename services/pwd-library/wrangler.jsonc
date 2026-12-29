@@ -1,0 +1,30 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "gg-agent-pwd-library",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "gg-agent-pwd-library",
+      "database_id": "ffc74b35-1660-4b0c-a6a6-92c23689ca3e",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // 每分钟限速（Cloudflare 的窗口只有 10 秒和 60 秒两档）；按小时、按天的在 D1 里做。
+  "ratelimits": [
+    { "name": "UPLOAD_LIMIT", "namespace_id": "1001", "simple": { "limit": 6, "period": 60 } },
+    { "name": "LOOKUP_LIMIT", "namespace_id": "1002", "simple": { "limit": 120, "period": 60 } },
+    { "name": "REPORT_LIMIT", "namespace_id": "1003", "simple": { "limit": 30, "period": 60 } }
+  ],
+  // Cloudflare 默认每次请求记一行调用日志，其中带请求头（含访问者 IP）。这里关掉
+  // 调用日志，只留代码里自己打的日志（不打 IP、不打密码）。
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": false }
+  },
+  // 每天兜底清一次过期行（正常由当天的第一次写入顺手清，这里防漏）。
+  "triggers": {
+    "crons": ["17 3 * * *"]
+  }
+}

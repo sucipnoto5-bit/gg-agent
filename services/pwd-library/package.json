@@ -1,0 +1,24 @@
+{
+  "name": "gg-agent-pwd-library",
+  "private": true,
+  "description": "GG-Agent 社区密码库服务端（Cloudflare Worker + D1）",
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p test/tsconfig.json",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "dry-run": "wrangler deploy --dry-run",
+    "db:migrate:local": "wrangler d1 migrations apply gg-agent-pwd-library --local",
+    "db:migrate:remote": "wrangler d1 migrations apply gg-agent-pwd-library --remote"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261223.1",
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
+    "miniflare": "^5.20261217.1",
+    "typescript": "~5.9.3",
+    "vitest": "^4.1.12",
+    "wrangler": "^4.177.0"
+  }
+}

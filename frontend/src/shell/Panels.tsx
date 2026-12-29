@@ -4,6 +4,7 @@ import { FriendlyEmptyState, SecretField, TaskStatusBadge, ToolCallLine } from "
 import type { Game, Job, WorkspacesInfo, RecentWorkspace } from "../types/api";
 import { api, errorText, SidecarError } from "../api";
 import { tZh, useT, type T } from "../i18n";
+import { pwdLibraryFlags, usePwdLibrary } from "./pwdLibrary";
 import {
   historyNote, pages, taskActions, taskDetail, taskDisplay, taskFilterMatches, taskFilters, taskKindLabel,
   type Page, type TaskFilter,
@@ -99,6 +100,8 @@ export function TaskActions({ job, onChange }: { job: Job; onChange: (job: Job) 
   const [failure, setFailure] = useState("");
   const [password, setPassword] = useState("");
   const { cancel, retry } = taskActions(job);
+  // 社区密码库跟着本机开关走：没开就不带标记，侧车不联网（隐私模式下整个 TaskActions 不渲染）。
+  const library = usePwdLibrary();
   // 密码不落库：password_required 失败的解压任务，重试时在这里补，只进请求体。
   const needsPassword = retry && job.kind === "extract" && job.error?.code === "password_required";
   async function run(action: "cancel" | "retry") {
@@ -107,7 +110,7 @@ export function TaskActions({ job, onChange }: { job: Job; onChange: (job: Job) 
     setConfirming(false);
     try {
       const result = action === "cancel" ? await api.cancelJob(job.id)
-        : await api.retryJob(job.id, password ? { password } : {});
+        : await api.retryJob(job.id, { ...(password ? { password } : {}), ...pwdLibraryFlags(library) });
       onChange(result.job);
       setPassword("");
     } catch (e) {

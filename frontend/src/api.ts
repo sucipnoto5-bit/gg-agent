@@ -3,7 +3,7 @@
 
 import type {
   ActionPlan, PanEntry,
-  ApiEndpoints, ApiErrorBody, ApiRequest, ApiResponse, JobsQuery, SidecarEvent, SidecarInfo, Zone,
+  ApiEndpoints, ApiErrorBody, ApiRequest, ApiResponse, JobsQuery, PwdLibraryFlags, SidecarEvent, SidecarInfo, Zone,
 } from "./types/api";
 
 export type { ApiErrorBody, Job, SidecarEvent } from "./types/api";
@@ -348,8 +348,9 @@ export const api = {
     post<"launchFeedback">("/api/library/launch/feedback", req),
   extractPlan: (archive: string, password?: string) =>
     post<"extractPlan">("/api/extract/plan", { archive, password }),
-  extractJob: (archive: string, password?: string, deploy_as?: string) =>
-    post<"extractJob">("/api/extract/jobs", { archive, password, deploy_as }),
+  // 社区密码库的两个开关随请求走（library 没给就不带字段，侧车一律不联网）。
+  extractJob: (archive: string, password?: string, deploy_as?: string, library: PwdLibraryFlags = {}) =>
+    post<"extractJob">("/api/extract/jobs", { archive, password, deploy_as, ...library }),
   repairVolumes: (archive: string, renames: { from: string; to: string }[]) =>
     post<"repairVolumes">("/api/extract/volumes/repair", { archive, renames }),
   verifyVolumes: (archive: string, checklist: string) =>
@@ -488,6 +489,12 @@ export const api = {
   deletePassword: (id: number) =>
     request<ApiResponse<"deletePassword">>("POST", `/api/passwords/${id}/delete`),
   checkPasswords: () => request<ApiResponse<"checkPasswords">>("POST", "/api/passwords/check"),
+  // 社区密码库：把这次解压用的密码分享出去 / 存进本机密码库。密码在侧车留的短期凭据里，
+  // 这里只发任务 id（走路径），界面前后都拿不到明文。
+  shareJobPassword: (id: string) =>
+    request<ApiResponse<"shareJobPassword">>("POST", `/api/jobs/${encodeURIComponent(id)}/share-password`),
+  rememberJobPassword: (id: string) =>
+    request<ApiResponse<"rememberJobPassword">>("POST", `/api/jobs/${encodeURIComponent(id)}/remember-password`),
   // ACP Agent 内核（issue #56）：无内核时 kernels.available=false，前端降级本地指令。
   agentKernels: (signal?: AbortSignal) => request<ApiResponse<"agentKernels">>("GET", "/api/agent/kernels", undefined, signal),
   agentKernelInstall: (id: string) =>

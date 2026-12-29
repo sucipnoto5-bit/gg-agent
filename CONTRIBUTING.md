@@ -135,6 +135,12 @@ git push origin feat/m2-extractor-magic-db
    必须经 `core.safety` 四步（备份→写入→SHA256校验→回滚）。缺一步 = PR 拒绝。
 3. **凭证零上传**：网盘登录态/密码库/任何 token 只走 `core.crypto`（DPAPI 本地加密）。
    硬编码凭证、日志打印凭证 → CI 失败。
+   成文的例外只有一个——「社区密码库」（`services/pwd-library`，取舍见
+   `docs/adr/0004-community-pwd-library.md`）：用户在界面上主动打开后，解压成功时把资源站
+   公开的解压口令分享到匿名的社区库。它只发压缩包指纹哈希和密码，不发文件名；密码明文只在
+   侧车内存里过手，不进任务记录、日志和错误消息，结果卡片也不显示它；默认关，不开就零上传；
+   本机密码库里的条目永远不参与分享。动这条路径的改动照旧带 `SAFETY` 标记，并把
+   `tests/test_pwd_library.py` 的「开关关着零请求」「密码不进任务记录」两类用例列进证据。
 4. **卸载需二次确认**：删除游戏本体/存档的 UI 路径必须有显式确认步骤，代码评审重点看。
 
 **SAFETY 标记**：涉及上述路径的 commit/PR 必须带 `SAFETY` 标记并附红线测试证据（模板见 docs/git-workflow.md §2）。

@@ -47,6 +47,12 @@ td button.ghost, .row button.ghost { margin-top: 0; padding: 0.25rem 0.7rem; fon
 button.linklike { background: none; border: none; padding: 0; color: rgb(var(--accent)); text-decoration: underline; font-size: inherit; }
 .plan { border: 1px solid rgb(var(--line) / .3); border-radius: var(--radius-control); padding: 12px 16px; margin: 10px 0; }
 .trunc { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 社区密码库设置：密码库卡片底部的分组框 */
+.pwd-library { margin: 18px 0 0; padding: 8px 16px 12px; border: 1px solid rgb(var(--line) / .3); border-radius: var(--radius-control); min-width: 0; }
+.pwd-library legend { padding: 0 6px; font-weight: 600; }
+.pwd-library p { margin: 6px 0 10px; }
+.pwd-library label { display: flex; align-items: center; gap: 8px; min-height: 36px; }
+.pwd-library input { flex: none; width: 17px; height: 17px; }
 
 .zone-path-row { grid-template-columns: 96px minmax(120px, 1fr) 112px 120px auto auto !important; }
 .zone-path { overflow-wrap: anywhere; font-size: 0.85em; }

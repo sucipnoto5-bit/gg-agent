@@ -132,7 +132,6 @@ class PasswordVault:
         降级，而不是整库陪葬。
         """
         hay = f"{Path(archive).name} {source_hint}".lower()
-        matched, rest = [], []
         pools: dict[str, list[str]] = {k: list(v) for k, v in self.builtin.items()}
         self.skipped_ids = []
         for entry_id, pattern, blob in self.conn.execute(
@@ -147,15 +146,26 @@ class PasswordVault:
                 self.skipped_ids.append(entry_id)
                 continue
             pools.setdefault(pattern, []).append(pwd)
-        for pattern, pwds in pools.items():
-            key = re.sub(r"\.(com|net|cn|org)$", "", pattern.lower())
-            (matched if key and key in hay else rest).extend(pwds)
-        seen, out = set(), []
-        for p in matched + rest:
-            if p not in seen:
-                seen.add(p)
-                out.append(p)
-        return out
+        return ranked(pools, hay)
+
+
+def ranked(pools: dict[str, list[str]], hay: str) -> list[str]:
+    """各密码池按「站点模式是否出现在 hay 里」排序、去重：命中的在前。
+
+    hay 是小写的「文件名 + 来源提示」。站点模式去掉常见顶级域名再比，
+    example.com 和「来自 example.com 的包」能对上。没有凭证后端、读不了
+    用户库时，侧车拿内置字典单独走这一步，不必为了排序去建一个密码库对象。
+    """
+    matched, rest = [], []
+    for pattern, pwds in pools.items():
+        key = re.sub(r"\.(com|net|cn|org)$", "", pattern.lower())
+        (matched if key and key in hay else rest).extend(pwds)
+    seen, out = set(), []
+    for p in matched + rest:
+        if p not in seen:
+            seen.add(p)
+            out.append(p)
+    return out
 
 
 def try_passwords(
@@ -249,7 +259,7 @@ _SHARED_DB_MAX_ENDPOINTS = 8
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
-def _endpoint_url_ok(url: str) -> bool:
+def endpoint_url_ok(url: str) -> bool:
     """端点 URL 只许 https（本机 http 供自建/测试）。file:// 等 scheme
     会把本地文件读成候选密码，http 公网会让指纹与响应被中间人看/改，
     内网地址则是 SSRF——配置被篡改或被诱导下载时这道门挡放大面：
@@ -281,19 +291,33 @@ def _endpoint_url_ok(url: str) -> bool:
     return False
 
 
+# 旧名字保留：模块外部若有引用不必跟着改
+_endpoint_url_ok = endpoint_url_ok
+
+
 class _CheckedRedirect(urllib.request.HTTPRedirectHandler):
     """重定向目标过同一道 scheme 门，防公网端点 302 跳内网/本机。"""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if not _endpoint_url_ok(newurl):
+        if not endpoint_url_ok(newurl):
             return None
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _valid_candidate(pwd: str) -> bool:
+def safe_opener() -> urllib.request.OpenerDirector:
+    """出网取密码用的 opener：重定向目标过同一道 scheme 门。用之前先拿
+    endpoint_url_ok 验过地址本身。"""
+    return urllib.request.build_opener(_CheckedRedirect())
+
+
+def valid_candidate(pwd: str) -> bool:
     """共享库回的候选是不可信输入：限长、拒 NUL/换行（进子进程参数
     会抛 ValueError 崩解压，进 unrar stdin 会串行）。"""
     return bool(pwd) and len(pwd) <= 1024 and not any(c in pwd for c in "\x00\r\n")
+
+
+# 旧名字保留
+_valid_candidate = valid_candidate
 
 
 def shared_db_candidates(
@@ -356,12 +380,23 @@ def shared_db_candidates(
     return out
 
 
-def default_builtin_path() -> Path:
-    """内置字典在哪：环境变量优先，其次仓库 assets，其次包内 assets。
+def _ancestor(path: Path, level: int) -> Path | None:
+    """往上数 level 层的目录；路径不够深（比如模块被放在很浅的位置）回 None。"""
+    return path.parents[level] if len(path.parents) > level else None
 
-    仓库 assets/pwd_dict/builtin.json 带通用池首批内容（来源见该目录
-    README）；文件被删/改坏则按空字典跑。打包（PyInstaller/Tauri externalBin）真要带
-    字典时，要么把文件放进包内 assets，要么由启动方设
+
+def default_builtin_path() -> Path:
+    """内置字典在哪：环境变量优先，然后按「源码仓库 → 打包产物 → 包内」找第一个存在的。
+
+    - 源码仓库（src 布局）：<仓库根>/assets/pwd_dict/builtin.json
+    - 打包产物（PyInstaller onedir，release.yml 用 --add-data 放进去的）：
+      <应用目录>/_internal/assets/pwd_dict/builtin.json。以前漏了这一处，
+      发布版里字典明明打进去了却按空字典跑（/api/passwords 自报 0 条）。
+    - 包内 assets：<site-packages>/gg_agent/assets/pwd_dict/builtin.json
+
+    三处都没有就回源码布局那个路径（不存在的路径），行为和以前一样：
+    文件被删/改坏则按空字典跑，错误留给 status/GUI 明说。打包真要带字典，
+    要么走 --add-data，要么把文件放进包内 assets，要么由启动方设
     GG_AGENT_BUILTIN_PWD_DICT 指过去——wheel 本身不含仓库 assets，
     这一点在 docs/sidecar-api.md 里写明了，不假装它会自己跟过去。
     """
@@ -369,9 +404,17 @@ def default_builtin_path() -> Path:
     if override:
         return Path(override).expanduser()
     here = Path(__file__).resolve()
-    repo = here.parents[3] / "assets" / "pwd_dict" / "builtin.json"  # src 布局的仓库根
-    packaged = here.parents[1] / "assets" / "pwd_dict" / "builtin.json"
-    return packaged if packaged.exists() and not repo.exists() else repo
+    candidates = [
+        _ancestor(here, 3) / "assets" / "pwd_dict" / "builtin.json",  # src 布局的仓库根
+        _ancestor(here, 2) / "assets" / "pwd_dict" / "builtin.json",  # 打包产物 _internal/assets
+        _ancestor(here, 1) / "assets" / "pwd_dict" / "builtin.json",  # 包内 assets
+    ]
+    candidates = [p for p in candidates if p is not None]
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    # 路径浅到三处分不上：给一个稳定的占位路径（不存在的那个），行为同「文件不在」
+    return candidates[0] if candidates else here.parent / "assets" / "pwd_dict" / "builtin.json"
 
 
 def load_builtin(path: str | Path) -> dict[str, list[str]]:

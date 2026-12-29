@@ -25,6 +25,7 @@
 
 - GG-Agent 主体代码（Python 后端 / Tauri shell / 前端 / CI 配置）
 - 内置密码字典与模板资产
+- 社区密码库服务端（`services/pwd-library`）：越权写入、绕过限速、把用户没有主动分享的密码传出去
 - **不包括**：外部工具（7-Zip/aria2/LunaTranslator 等）的漏洞——请报给对应上游项目
 
 ## 红线相关漏洞的特别处理
