@@ -721,8 +721,12 @@ class UnrarBackend:
             should_cancel=should_cancel,
         )
         text = (r.stdout + r.stderr)[-2000:]
-        ok = r.returncode == 0 and ("restored" in text.lower() or "repaired" in text.lower()
-                                     or "修复" in text or "重建" in text)
+        ok = r.returncode == 0 and (
+            "restored" in text.lower()
+            or "repaired" in text.lower()
+            or "修复" in text
+            or "重建" in text
+        )
         return ok, text
 
     def test(self, archive, password=None, det=None):
@@ -1397,7 +1401,9 @@ class Scheduler:
                 repaired_dir = staging / "repaired"
                 repaired_dir.mkdir(parents=True, exist_ok=True)
                 ok, rtext = backend_obj.repair_rar(
-                    archive, repaired_dir, password,
+                    archive,
+                    repaired_dir,
+                    password,
                     **self._cancel_kw(backend_obj.repair_rar, should_cancel),
                 )
                 if ok:
@@ -1415,7 +1421,10 @@ class Scheduler:
                                 backend_obj.extract(fixed, attempt, password, det, names=names)
                                 moved, plan = self._move_products(attempt, dest, limit)
                                 return ExtractResult(
-                                    archive, det.format, "unrar-repair", moved,
+                                    archive,
+                                    det.format,
+                                    "unrar-repair",
+                                    moved,
                                     container=det.container,
                                     name_changes=plan.changes,
                                     warnings=[
@@ -1522,7 +1531,9 @@ class Scheduler:
         if not j.extractable:
             msg = _degraded_for(det, archive) or j.summary
             return ExtractResult(
-                archive, det.format, "none",
+                archive,
+                det.format,
+                "none",
                 degraded=msg,
                 diagnosis=diag.unsupported(msg, det.format).as_dict(),
             )
@@ -1530,7 +1541,9 @@ class Scheduler:
         if not cands:
             msg = _degraded_for(det, archive) or "光盘镜像判定可剥，但没有可用的 ISO 后端"
             return ExtractResult(
-                archive, det.format, "none",
+                archive,
+                det.format,
+                "none",
                 degraded=msg,
                 diagnosis=diag.unsupported(msg, det.format).as_dict(),
             )
@@ -1575,7 +1588,9 @@ class Scheduler:
                         "path_too_long",
                     ):
                         return ExtractResult(
-                            archive, det.format, "none",
+                            archive,
+                            det.format,
+                            "none",
                             degraded=d.text,
                             diagnosis=d.as_dict(),
                         )
@@ -1589,18 +1604,24 @@ class Scheduler:
                 warn_list = [{"code": "disc_converted", "message": "光盘镜像已剥扇区转 ISO 提取"}]
                 warn_list += [{"code": "disc_judge_warning", "message": w} for w in j.warnings]
                 return ExtractResult(
-                    archive, det.format, backend.name, moved,
+                    archive,
+                    det.format,
+                    backend.name,
+                    moved,
                     name_changes=names.changes or product_plan.changes,
                     warnings=warn_list,
                 )
             d = diag.diagnose(errors, fmt=det.format, volume=None, password_supplied=False)
             return ExtractResult(
-                archive, det.format, "none",
+                archive,
+                det.format,
+                "none",
                 degraded=d.text,
                 diagnosis=d.as_dict(),
             )
         finally:
             if staging is not None and staging.exists():
                 from gg_agent.core.safety import recycle, remove_empty_tree
+
                 if not remove_empty_tree(staging):
                     recycle(staging, dest.parent / ".quarantine")
