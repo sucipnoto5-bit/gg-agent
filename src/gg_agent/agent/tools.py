@@ -270,50 +270,19 @@ class ToolRegistry:
             recover=recover,
             should_cancel=should_cancel,
         )
-        self.ws.log("m2", "extract", op, "success", dest)
+        # 解不开/解出空文件不是成功：BCJ2 包在没有外部 7-Zip 时
+        # py7zr 列得出清单、解不出内容，以前这里无条件记 success，
+        # 任务层跟着报 done、files=[]。ok=False 让调用方如实失败，
+        # 诊断（人话原因+下一步）在 failures 里原样带出。
+        ok = not r.failures and bool(r.files)
+        self.ws.log("m2", "extract", op, "success" if ok else "failed", dest)
         return {
+            "ok": ok,
             "files": [str(p) for p in r.files],
             "layers": r.layers,
             "reports": r.reports,
             "details": r.details,
-            "dest": str(dest),
-            "operation_id": op,
-        }
-
-    def extract_local(
-        self,
-        archive: str,
-        op: str | None = None,
-        *,
-        password: str | None = None,
-        password_for=None,
-        on_progress=None,
-        recover: bool = False,
-        should_cancel=None,
-    ) -> dict:
-        op = op or uuid.uuid4().hex[:12]
-        dest = self.ws.root / "extracted" / Path(archive).stem
-        self.ws.log("m2", "extract", op, "started", archive)
-        # 密码只在内存里传给后端，绝不进 op_log（红线7）。
-        # 嵌套包默认共用外层密码——资源站包通常如此；内层密码不同时
-        # 密码库回调 password_for 可以逐包给，侧车目前传的就是它。
-        if password_for is None and password:
-            password_for = lambda _p: password  # noqa: E731
-        r = extract_nested(
-            archive,
-            dest,
-            scheduler=self.scheduler,
-            password_for=password_for,
-            on_progress=on_progress,
-            recover=recover,
-            should_cancel=should_cancel,
-        )
-        self.ws.log("m2", "extract", op, "success", dest)
-        return {
-            "files": [str(p) for p in r.files],
-            "layers": r.layers,
-            "reports": r.reports,
-            "details": r.details,
+            "failures": r.failures,
             "dest": str(dest),
             "operation_id": op,
         }
@@ -327,19 +296,84 @@ class ToolRegistry:
         import shutil
 
         op = op or uuid.uuid4().hex[:12]
+        src, dest = self._check_deployable(extracted, game_name)
+        # 游戏目录里嵌的隔离区（嵌套解压的中间包残留）不跟着入库；
+        # Windows 文件名不分大小写，ignore 也按 casefold 判
+        shutil.copytree(
+            src,
+            dest,
+            ignore=lambda _dir, names: [
+                n for n in names if n.casefold() == ".quarantine" or n.startswith(".staging-")
+            ],
+        )
+        with db.connect(self.ws.db_path) as conn:
+            size = sum(p.stat().st_size for p in dest.rglob("*") if p.is_file())
+            conn.execute(
+                "INSERT OR REPLACE INTO installed_games(name,path,size_mb) VALUES (?,?,?)",
+                (game_name, str(dest), size / 1e6),
+            )
+            conn.commit()
+        self.ws.log("m5", "deploy", op, "success", dest)
+        return {"path": str(dest), "operation_id": op}
+
+    @staticmethod
+    def _has_deployable_file(src: Path) -> bool:
+        """有没有能入库的文件：隔离区/暂存是内部状态，不算游戏内容。"""
+        return any(
+            p.is_file()
+            and not p.is_symlink()
+            and not any(
+                part.casefold() == ".quarantine" or part.startswith(".staging-")
+                for part in p.relative_to(src).parts
+            )
+            for p in src.rglob("*")
+        )
+
+    def _check_deployable(self, extracted: str, game_name: str) -> tuple[Path, Path]:
+        """deploy/deploy_plan 共用校验：隔离区和空目录不得入库为游戏。
+
+        解压失败的残留进 extracted/.quarantine，以前 deploy 不拦，
+        隔离区整棵能被 copytree 成一个「游戏」并登记进游戏库。
+        """
         if (
             game_name in ("", ".", "..")
             or "/" in game_name
             or "\\" in game_name
             or ":" in game_name
+            or game_name.casefold() == ".quarantine"
         ):
             raise ConfirmationRequired("游戏名含路径分隔符，拒绝（路径穿越）")
         src, dest = Path(extracted), self.ws.root / "games" / game_name
+        if any(part.casefold() == ".quarantine" for part in src.parts):
+            raise ConfirmationRequired(
+                "这是隔离区目录（解压失败/清理的残留），不能部署为游戏。"
+                "先看解压失败的原因，修好后重新解压再部署"
+            )
         if not src.is_dir():
             raise FileNotFoundError(f"解压产物不存在: {src}")
+        if not self._has_deployable_file(src):
+            raise ConfirmationRequired(
+                "这个目录里没有可部署的游戏文件（空目录，或只有隔离区残留），"
+                "不能入库为游戏。先确认解压真的成功了"
+            )
         if dest.exists():
             raise ConfirmationRequired("游戏区已有同名目录，覆盖需用户确认")
-        shutil.copytree(src, dest)
+        return src, dest
+
+    def deploy(self, extracted: str, game_name: str, op: str | None = None) -> dict:
+        import shutil
+
+        op = op or uuid.uuid4().hex[:12]
+        src, dest = self._check_deployable(extracted, game_name)
+        # 游戏目录里嵌的隔离区（嵌套解压的中间包残留）不跟着入库；
+        # Windows 文件名不分大小写，ignore 也按 casefold 判
+        shutil.copytree(
+            src,
+            dest,
+            ignore=lambda _dir, names: [
+                n for n in names if n.casefold() == ".quarantine" or n.startswith(".staging-")
+            ],
+        )
         with db.connect(self.ws.db_path) as conn:
             size = sum(p.stat().st_size for p in dest.rglob("*") if p.is_file())
             conn.execute(
@@ -426,20 +460,9 @@ class ToolRegistry:
         return self.extract(params["archive"])
 
     def deploy_plan(self, extracted: str, game_name: str) -> dict:
-        # 计划阶段就做与 deploy 相同的校验：路径穿越和覆盖冲突在这里
-        # 报出来，别等用户确认完才炸。
-        if (
-            game_name in ("", ".", "..")
-            or "/" in game_name
-            or "\\" in game_name
-            or ":" in game_name
-        ):
-            raise ConfirmationRequired("游戏名含路径分隔符，拒绝（路径穿越）")
-        src, dest = Path(extracted), self.ws.root / "games" / game_name
-        if not src.is_dir():
-            raise FileNotFoundError(f"解压产物不存在: {src}")
-        if dest.exists():
-            raise ConfirmationRequired("游戏区已有同名目录，覆盖需用户确认")
+        # 计划阶段就做与 deploy 相同的校验：路径穿越、隔离区/空目录
+        # 和覆盖冲突在这里报出来，别等用户确认完才炸。
+        src, dest = self._check_deployable(extracted, game_name)
         params = {"extracted": str(src), "game_name": game_name}
         return self._make_plan(
             "deploy",
