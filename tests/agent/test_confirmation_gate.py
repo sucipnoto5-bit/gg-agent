@@ -174,9 +174,7 @@ def test_mcp_surface_gate(tmp_path):
 
     # 两段式（#179）：plan 不含 token；execute 伪造 token 被拒；
     # 正式 token 执行成功后 replay（同 token 再执行）被拒。
-    plan = json.loads(
-        call("deploy_plan", extracted=str(src), game_name="G")["content"][0]["text"]
-    )
+    plan = json.loads(call("deploy_plan", extracted=str(src), game_name="G")["content"][0]["text"])
     assert "confirmation_token" not in plan
     denied = call("deploy_execute", plan=plan, confirmation_token="forged")
     assert denied.get("isError")

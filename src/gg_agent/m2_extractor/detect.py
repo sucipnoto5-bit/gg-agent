@@ -51,13 +51,13 @@ _SIGNATURES: list[tuple[str, int, bytes]] = [
     ("cab", 0, b"MSCF"),
     ("xp3", 0, b"XP3\r\n \n\x1a\x8b\x67\x01"),
     # #224：LZH/ARJ/WIM/DMG 格式签名（7-Zip 支持，detect 先认出来）
-    ("lzh", 0, b"\x2d\x6c\x68\x2d"),          # -lh0- .. -lh9-（LHA 系列）
-    ("lzh", 0, b"\x2d\x4c\x48\x2d"),          # -LH-（大写变体）
-    ("arj", 0, b"\x60\xea"),                   # ARJ v2+（\x60\xea 开头）
+    ("lzh", 0, b"\x2d\x6c\x68\x2d"),  # -lh0- .. -lh9-（LHA 系列）
+    ("lzh", 0, b"\x2d\x4c\x48\x2d"),  # -LH-（大写变体）
+    ("arj", 0, b"\x60\xea"),  # ARJ v2+（\x60\xea 开头）
     # 老 ARJ 的 "RAR!" 前缀与 RAR 冲突，不单独识别；detect 认不出来时
     # 7-Zip 的外部进程仍能解（fmt 走 unknown 降级链，不挡提取）。
-    ("wim", 0, b"MSWIM\x00\x00\x00"),         # WIM（Microsoft Windows Imaging）
-    ("dmg", 0, b"NDMP"),                      # DMG（Apple Disk Image，koly 块）
+    ("wim", 0, b"MSWIM\x00\x00\x00"),  # WIM（Microsoft Windows Imaging）
+    ("dmg", 0, b"NDMP"),  # DMG（Apple Disk Image，koly 块）
 ]
 
 _HEAD = 40960
