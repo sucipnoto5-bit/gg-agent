@@ -707,6 +707,24 @@ class UnrarBackend:
         }
         return errored, text[-2000:]
 
+    def repair_rar(self, archive, dest_dir, password=None, should_cancel=None):
+        """#210：修复——用同目录 .rev 恢复卷重建损坏的 RAR（unrar r）。
+
+        与救援（extract_best_effort 留残文件）不同：修复是先把包本身
+        修好（产出 RESTORED.<原名> 或原地重建），再当正常包提取。
+        没有恢复卷或修复失败返回 (False, 输出)，调用方降级救援。
+        """
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        r = self._run(
+            ["r", "-y", str(archive), str(dest_dir) + os.sep],
+            stdin_text=f"{password}\n" if password else None,
+            should_cancel=should_cancel,
+        )
+        text = (r.stdout + r.stderr)[-2000:]
+        ok = r.returncode == 0 and ("restored" in text.lower() or "repaired" in text.lower()
+                                     or "修复" in text or "重建" in text)
+        return ok, text
+
     def test(self, archive, password=None, det=None):
         if not self.exe:
             return False
@@ -1371,6 +1389,49 @@ class Scheduler:
             )
             if backend_obj is None:
                 return None
+            # #210：RAR 修复优先——有 .rev 恢复卷先试 unrar r 重建，
+            # 修好了走正常提取；没恢复卷或修不动降级救援（下方原路）。
+            revs = find_rev_files(archive) if want == "unrar" else []
+            if revs and hasattr(backend_obj, "repair_rar"):
+                check_cancel(should_cancel)
+                repaired_dir = staging / "repaired"
+                repaired_dir.mkdir(parents=True, exist_ok=True)
+                ok, rtext = backend_obj.repair_rar(
+                    archive, repaired_dir, password,
+                    **self._cancel_kw(backend_obj.repair_rar, should_cancel),
+                )
+                if ok:
+                    fixed = next(repaired_dir.glob("*"), None)
+                    if fixed is not None:
+                        entries2, rc2, text2 = backend_obj.list_tolerant(fixed, password, det)
+                        if entries2:
+                            try:
+                                validate_archive_entries(
+                                    [(e.name, e.size, e.is_link) for e in entries2 if not e.is_dir],
+                                    max_total_bytes=limit,
+                                )
+                                budget_dir = max((dest, attempt), key=lambda p: len(str(p)))
+                                names = plan_names([e.name for e in entries2], str(budget_dir))
+                                backend_obj.extract(fixed, attempt, password, det, names=names)
+                                moved, plan = self._move_products(attempt, dest, limit)
+                                return ExtractResult(
+                                    archive, det.format, "unrar-repair", moved,
+                                    container=det.container,
+                                    name_changes=plan.changes,
+                                    warnings=[
+                                        {
+                                            "code": "rar_repaired",
+                                            "message": "已用 .rev 恢复卷修复 RAR",
+                                        }
+                                    ],
+                                )
+                            except (
+                                PasswordRequired,
+                                SafetyError,
+                                JobCancelled,
+                                BackendUnavailable,
+                            ):
+                                pass  # 修复产物也解不了：降级救援
             path = source.path(backend_obj)
             entries, rc, text = backend_obj.list_tolerant(path, password, det)
             if not entries:
