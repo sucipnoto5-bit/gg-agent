@@ -11,6 +11,9 @@ node_modules/
 dist/
 target/
 *.tsbuildinfo
+# PyInstaller 侧车产物（release workflow 现打，不入库）
+src-tauri/binaries/
+build/
 
 # IDE
 .vscode/

@@ -1,0 +1,106 @@
+"""把 Python 侧车打成 Tauri externalBin 单文件可执行程序（issue #91）。
+
+选型：PyInstaller --onefile + Tauri bundle.externalBin。
+- externalBin 是 Tauri 官方 sidecar 机制：构建时按 target triple
+  找 `binaries/<name>-<triple>[.exe]`，安装后落在主程序同目录，
+  壳在 main.rs 里按 current_exe 同目录查找，不依赖 PATH 里的 Python。
+- 不选 resources 塞源码+解释器：体积大、路径脆、杀软误报面更大。
+- onefile 冷启动要解包到临时目录，慢几百毫秒级；换来的是单文件、
+  安装包结构简单。真机若冷启动不可接受，再切 onedir+resources。
+
+py7zr 默认不进包（约 13MB 原生代码，进不进安装包等 Sato 拍板，
+见 pyproject 的 7z 可选组）；拍板要进时加 --with-py7zr 重新打包，
+代码侧本来就是装了才启用，不用改。
+
+用法（仓库根目录）：
+    uv run --with pyinstaller python scripts/build_sidecar.py [--with-py7zr]
+产物：src-tauri/binaries/gg-agent-sidecar-<target-triple>[.exe]
+"""
+
+from __future__ import annotations
+
+import argparse
+import platform
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+BINARIES = ROOT / "src-tauri" / "binaries"
+NAME = "gg-agent-sidecar"
+
+
+def target_triple() -> str:
+    """优先问 rustc（Tauri 按这个命名找文件），没有就按平台拼。"""
+    rustc = shutil.which("rustc")
+    if rustc:
+        out = subprocess.run([rustc, "-vV"], capture_output=True, text=True, check=True).stdout
+        for line in out.splitlines():
+            if line.startswith("host:"):
+                return line.split(":", 1)[1].strip()
+    machine = platform.machine().lower()
+    arch = {"amd64": "x86_64", "x86_64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
+    if sys.platform.startswith("win"):
+        return f"{arch}-pc-windows-msvc"
+    if sys.platform == "darwin":
+        return f"{arch}-apple-darwin"
+    return f"{arch}-unknown-linux-gnu"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--with-py7zr",
+        action="store_true",
+        help="把 py7zr 一并冻进侧车（默认不进，等 owner 拍板）",
+    )
+    args = parser.parse_args()
+
+    triple = target_triple()
+    exe_suffix = ".exe" if sys.platform.startswith("win") else ""
+    out_name = f"{NAME}-{triple}{exe_suffix}"
+    BINARIES.mkdir(parents=True, exist_ok=True)
+
+    cmd = [
+        sys.executable,
+        "-m",
+        "PyInstaller",
+        "--onefile",
+        "--noconfirm",
+        "--clean",
+        "--name",
+        out_name.removesuffix(exe_suffix),
+        "--paths",
+        str(ROOT / "src"),
+        "--distpath",
+        str(BINARIES),
+        "--workpath",
+        str(ROOT / "build" / "pyinstaller"),
+        "--specpath",
+        str(ROOT / "build" / "pyinstaller"),
+        # 侧车是控制台程序：stdout 要报 GG_AGENT_PORT/TOKEN 三行，
+        # Windows 上也不能 --windowed 把 stdout 吞掉；黑框由壳的
+        # CREATE_NO_WINDOW 压住（main.rs）。
+        "--console",
+    ]
+    if args.with_py7zr:
+        cmd += ["--collect-all", "py7zr"]
+    else:
+        # 没拍板前明确排除，避免 dev 环境装了 py7zr 就被顺手冻进去，
+        # 产物口径随构建机器漂移。
+        cmd += ["--exclude-module", "py7zr"]
+    cmd.append(str(ROOT / "scripts" / "sidecar_entry.py"))
+
+    print("+", " ".join(cmd), flush=True)
+    subprocess.run(cmd, check=True)
+    artifact = BINARIES / out_name
+    if not artifact.is_file():
+        print(f"打包结束但产物不在 {artifact}", file=sys.stderr)
+        return 1
+    print(f"侧车产物：{artifact}（{artifact.stat().st_size / 1e6:.1f} MB）")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
