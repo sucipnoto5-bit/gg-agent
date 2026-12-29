@@ -1041,6 +1041,7 @@ export const en: Messages = {
   "手动安装后可重试检测，也可用环境变量 GG_AGENT_ACP_CMD 指定其他 ACP 命令。": "Retry the check after a manual installation, or use the GG_AGENT_ACP_CMD environment variable to specify another ACP command.",
   "检测只读取内核清单，不会安装内核、登录账号、创建会话或修改配置。": "This check only reads the kernel list. It does not install kernels, sign in, start sessions or change settings.",
   "重试检测": "Retry check",
+  "自己装的：装好后点「新对话」或刷新页面；也可用环境变量 GG_AGENT_ACP_CMD 指定其他 ACP 命令。": "Self-installed: after installing, click \"New chat\" or refresh the page; the GG_AGENT_ACP_CMD environment variable can also point to another ACP command.",
   "最近打开": "Recent",
   "最近事件": "Recent events",
   "Agent 本轮执行失败（内核未给出具体原因）。": "The Agent turn failed (the kernel gave no specific reason).",

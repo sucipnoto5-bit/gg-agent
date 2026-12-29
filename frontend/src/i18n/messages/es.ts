@@ -1041,6 +1041,7 @@ export const es: Messages = {
   "手动安装后可重试检测，也可用环境变量 GG_AGENT_ACP_CMD 指定其他 ACP 命令。": "Tras una instalación manual, vuelve a comprobar los núcleos. También puedes indicar otro comando ACP con la variable de entorno GG_AGENT_ACP_CMD.",
   "检测只读取内核清单，不会安装内核、登录账号、创建会话或修改配置。": "La comprobación solo lee la lista de núcleos. No instala núcleos, accede a cuentas, crea sesiones ni cambia la configuración.",
   "重试检测": "Volver a comprobar",
+  "自己装的：装好后点「新对话」或刷新页面；也可用环境变量 GG_AGENT_ACP_CMD 指定其他 ACP 命令。": "Instalación propia: cuando termine, pulsa \"Nuevo chat\" o recarga la página; la variable de entorno GG_AGENT_ACP_CMD también puede apuntar a otro comando ACP.",
   "最近打开": "Recientes",
   "最近事件": "Eventos recientes",
   "Agent 本轮执行失败（内核未给出具体原因）。": "El turno del Agent falló (el núcleo no dio un motivo concreto).",

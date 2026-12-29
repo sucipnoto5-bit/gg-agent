@@ -3,7 +3,7 @@ import {
   Activity, ArrowUp, Check, ChevronRight, FileArchive, History, Library,
   MessageSquarePlus, Sparkles, Stethoscope, Wrench, X,
 } from "lucide-react";
-import { api, sidecarReady, subscribeEvents } from "../api";
+import { api, subscribeEvents } from "../api";
 import { PrelaunchReportView, TaskStatusBadge } from "../components";
 import { tZh, useT, type T } from "../i18n";
 import type {
