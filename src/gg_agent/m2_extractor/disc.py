@@ -441,6 +441,26 @@ def strip_sectors(judgment: DiscImageJudgment, dest: str | Path) -> Path:
     return dest
 
 
+def to_iso(judgment: DiscImageJudgment, staging_dir: str | Path) -> Path:
+    """#210：判定可剥时把数据轨剥成 ISO 放进暂存目录，文件名固定。
+
+    供 scheduler 的 BIN/MDF 自动转换用；调用方负责 staging 目录的生命周期
+    （调度器的 finally 会把残留移入隔离区，不真删）。
+    """
+    staging_dir = Path(staging_dir)
+    staging_dir.mkdir(parents=True, exist_ok=True)
+    return strip_sectors(judgment, staging_dir / "data.iso")
+
+
+def judge_disc(archive: str | Path) -> DiscImageJudgment:
+    """#210：按文件形态选判定器（MDS → mdf_mds；BIN → 找同名 CUE，没有走裸 BIN 推断）。"""
+    p = Path(archive)
+    if p.suffix.lower() == ".mds":
+        return judge_mdf_mds(p)
+    cue = p.with_suffix(".cue")
+    return judge_bin_cue(cue) if cue.is_file() else judge_bin_without_cue(p)
+
+
 # ------------------------------------------------------------ .rev 判定
 
 REV_HARD_GATE = (7, 23)  # CVE-2026-14191 修复版

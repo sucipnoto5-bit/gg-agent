@@ -42,11 +42,10 @@ from gg_agent.m2_extractor.detect import Detection, probe
 from gg_agent.m2_extractor.disc import (
     disc_siblings,
     find_rev_files,
-    judge_bin_cue,
-    judge_bin_without_cue,
-    judge_mdf_mds,
+    judge_disc,
     judge_rev,
     parse_unrar_banner,
+    to_iso,
 )
 from gg_agent.m2_extractor.recover import reconcile, recover_zip
 from gg_agent.m2_extractor.volumes import check_volumes, open_archive_stream, plan_volume_repair
@@ -822,20 +821,16 @@ def _degraded_for(det: Detection, archive: Path | None = None) -> str | None:
     if det.format in _DEGRADED:
         return _DEGRADED[det.format]
     if det.format in ("bin", "mds") and archive is not None:
-        # 判定层先行（#39）：能剥扇区也先把判定说清，剥成 ISO 走
-        # 现有后端的接线等 Windows 真机核对挂载/转 ISO 的体验再开。
-        if det.format == "mds":
-            j = judge_mdf_mds(archive)
-        else:
-            cue = archive.with_suffix(".cue")
-            j = judge_bin_cue(cue) if cue.is_file() else judge_bin_without_cue(archive)
+        # 判定层先行（#39/#210）：可剥扇区的走自动转换（剥成 ISO 交给
+        # 可用后端），不可剥的说清为什么、给挂载/转 ISO 的下一步。
+        j = judge_disc(archive)
         if j.extractable:
             warn = "；".join(j.warnings)
             return (
                 f"光盘镜像（{j.kind}）：判定可剥扇区转 ISO"
                 f"（扇区 {j.sector_size}，数据轨 {j.sector_count} 扇区）"
                 + (f"。注意：{warn}" if warn else "")
-                + "。自动转换还没接通，先挂载虚拟光驱或转成 ISO 再来"
+                + "。自动转换需要可用的解压后端（7-Zip 或 py7zr），没有就先装一个再来"
             )
         return f"光盘镜像（{j.kind}）判定不可直接提取：{j.summary}。先挂载虚拟光驱或转成 ISO"
     if det.format == "inno":
@@ -1223,6 +1218,14 @@ class Scheduler:
         if volume_error:
             d = self._missing_volume_diagnosis(archive, vol)
             return ExtractResult(archive, fmt, "none", degraded=d.text, diagnosis=d.as_dict())
+        # #210：BIN/MDF 判定可剥扇区时走自动转换（剥成 ISO 交给可用后端），
+        # 判定不可剥或无可用后端时降级话术照旧（_degraded_for）。
+        if fmt in ("bin", "mds") and archive is not None:
+            j = judge_disc(archive)
+            if j.extractable:
+                return self._extract_disc_image(
+                    archive, det, dest, budget or self.max_total_bytes, should_cancel
+                )
         if degraded := _degraded_for(det, archive):
             return ExtractResult(
                 archive,
@@ -1440,3 +1443,103 @@ class Scheduler:
             recovery=report,
             name_changes=plan.changes,
         )
+
+    def _extract_disc_image(
+        self,
+        archive: Path,
+        det: Detection,
+        dest: Path,
+        limit: int,
+        should_cancel=None,
+    ) -> ExtractResult:
+        """#210：BIN/MDF 判定可剥时自动转换——剥扇区成 ISO，交给可用后端提取。
+
+        判定不可剥或没有可用后端时降级话术（_degraded_for 已给），这里只管
+        能转的路径：暂存剥 ISO → 候选后端 list/校验/extract → 产物移入 dest。
+        """
+        j = judge_disc(archive)
+        if not j.extractable:
+            msg = _degraded_for(det, archive) or j.summary
+            return ExtractResult(
+                archive, det.format, "none",
+                degraded=msg,
+                diagnosis=diag.unsupported(msg, det.format).as_dict(),
+            )
+        cands = [b for b in self.backends if "iso" in b.formats and getattr(b, "available", True)]
+        if not cands:
+            msg = _degraded_for(det, archive) or "光盘镜像判定可剥，但没有可用的 ISO 后端"
+            return ExtractResult(
+                archive, det.format, "none",
+                degraded=msg,
+                diagnosis=diag.unsupported(msg, det.format).as_dict(),
+            )
+        staging: Path | None = None
+
+        def staging_dir() -> Path:
+            nonlocal staging
+            if staging is None:
+                path = dest.parent / f".staging-{uuid.uuid4().hex[:8]}"
+                path.mkdir(parents=True)
+                staging = path
+            return staging
+
+        errors: list[str] = []
+        try:
+            check_cancel(should_cancel)
+            # 产物要移入 dest：父目录先存在，隔离区（dest.parent/.quarantine）
+            # 才落得下去，否则 finally 的 recycle 连 ISO 一起吞掉。
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            iso = to_iso(j, staging_dir())
+            for backend in cands:
+                check_cancel(should_cancel)
+                try:
+                    entries = backend.list(iso, None, None)
+                    validate_archive_entries(
+                        [(e.name, e.size, e.is_link) for e in entries if not e.is_dir],
+                        max_total_bytes=limit,
+                    )
+                    attempt = staging_dir() / backend.name
+                    attempt.mkdir()
+                    budget_dir = max((dest, attempt), key=lambda p: len(str(p)))
+                    names = plan_names([e.name for e in entries], str(budget_dir))
+                    backend.extract(iso, attempt, None, None, names=names)
+                except (PasswordRequired, SafetyError, JobCancelled):
+                    raise
+                except OSError as e:
+                    d = diag.from_os_error(e)
+                    if d.code in (
+                        "disk_full",
+                        "permission_denied",
+                        "antivirus_suspected",
+                        "path_too_long",
+                    ):
+                        return ExtractResult(
+                            archive, det.format, "none",
+                            degraded=d.text,
+                            diagnosis=d.as_dict(),
+                        )
+                    errors.append(f"{backend.name}: {type(e).__name__} {e}")
+                    continue
+                except Exception as e:
+                    errors.append(f"{backend.name}: {type(e).__name__} {e}")
+                    continue
+                check_cancel(should_cancel)
+                moved, product_plan = self._move_products(attempt, dest, limit)
+                warn_list = [{"code": "disc_converted", "message": "光盘镜像已剥扇区转 ISO 提取"}]
+                warn_list += [{"code": "disc_judge_warning", "message": w} for w in j.warnings]
+                return ExtractResult(
+                    archive, det.format, backend.name, moved,
+                    name_changes=names.changes or product_plan.changes,
+                    warnings=warn_list,
+                )
+            d = diag.diagnose(errors, fmt=det.format, volume=None, password_supplied=False)
+            return ExtractResult(
+                archive, det.format, "none",
+                degraded=d.text,
+                diagnosis=d.as_dict(),
+            )
+        finally:
+            if staging is not None and staging.exists():
+                from gg_agent.core.safety import recycle, remove_empty_tree
+                if not remove_empty_tree(staging):
+                    recycle(staging, dest.parent / ".quarantine")

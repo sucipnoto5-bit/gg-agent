@@ -218,6 +218,77 @@ def test_mdf_mds_with_subchannel_and_missing_mdf(tmp_path):
     assert not j.extractable and "MDF" in j.problems[0]
 
 
+# -- BIN/MDF 自动转换（#210）-----------------------------------------------
+
+
+class FakeIsoBackend:
+    """假 ISO 后端：list 回一条目，extract 在 dest 写文件。
+
+    签名与真后端协议一致（archive, password, det / names 关键字）。
+    """
+
+    name = "fake-iso"
+    formats = {"iso"}
+    available = True
+
+    def __init__(self):
+        self.extracted_from = None
+
+    def list(self, archive, password=None, det=None):
+        from gg_agent.m2_extractor.scheduler import Entry
+        return [Entry("SCRIPT.TXT", 400, is_dir=False)]
+
+    def extract(self, archive, dest, password=None, det=None, names=None, should_cancel=None):
+        from pathlib import Path
+        self.extracted_from = Path(archive)
+        (dest / "SCRIPT.TXT").write_bytes(("スクリプト" * 200).encode())
+
+
+def test_bin_cue_auto_convert_to_iso(tmp_path):
+    """#210：判定可剥的 BIN/CUE 自动剥扇区转 ISO 交给可用后端提取。"""
+    iso_path, _ = make_iso(tmp_path)
+    bin_path = tmp_path / "game.bin"
+    bin_path.write_bytes(wrap_mode1_2352(iso_path.read_bytes()))
+    (tmp_path / "game.cue").write_text(
+        'FILE "game.bin" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n'
+    )
+    backend = FakeIsoBackend()
+    r = Scheduler(backends=[backend]).extract(bin_path, tmp_path / "out")
+    assert r.backend == "fake-iso", r.degraded
+    assert (tmp_path / "out" / "SCRIPT.TXT").exists()
+    assert any(w["code"] == "disc_converted" for w in r.warnings)
+    # 喂给后端的是剥出来的 ISO（staging 在提取后会被清理，不直接断言文件存在）
+    assert backend.extracted_from.name == "data.iso"
+
+
+def test_mdf_mds_auto_convert_to_iso(tmp_path):
+    """#210：MDF/MDS 同样走自动转换。"""
+    iso_path, _ = make_iso(tmp_path)
+    mdf_bytes = wrap_mode1_2352(iso_path.read_bytes())
+    (tmp_path / "game.mdf").write_bytes(mdf_bytes)
+    mds = tmp_path / "game.mds"
+    mds.write_bytes(make_mds(len(mdf_bytes) // 2352))
+    backend = FakeIsoBackend()
+    r = Scheduler(backends=[backend]).extract(mds, tmp_path / "out")
+    assert r.backend == "fake-iso", r.degraded
+    assert (tmp_path / "out" / "SCRIPT.TXT").exists()
+    assert backend.extracted_from.name == "data.iso"
+
+
+def test_bin_no_iso_backend_degrades_with_guidance(tmp_path):
+    """#210：判定可剥但没有可用 ISO 后端时降级话术指明缺什么。"""
+    iso_path, _ = make_iso(tmp_path)
+    bin_path = tmp_path / "game.bin"
+    bin_path.write_bytes(wrap_mode1_2352(iso_path.read_bytes()))
+    (tmp_path / "game.cue").write_text(
+        'FILE "game.bin" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n'
+    )
+    r = Scheduler(backends=[]).extract(bin_path, tmp_path / "out")
+    assert r.backend == "none"
+    assert "判定可剥扇区转 ISO" in r.degraded
+    assert "7-Zip" in r.degraded
+
+
 # -- .rev 版本门 --------------------------------------------------------------
 
 
