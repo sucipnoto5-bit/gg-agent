@@ -30,7 +30,7 @@ jobs:
 
       # 侧车：PyInstaller onedir（入口 scripts/sidecar_entry.py → server:main）
       - name: Build sidecar (PyInstaller onedir)
-        run: uv run pyinstaller --noconfirm --clean --name gg-agent-sidecar --onedir --collect-submodules gg_agent.core.migrations --add-data "assets/pwd_dict;assets/pwd_dict" --add-data "skills;skills" --add-data "src/gg_agent/prompt_data;gg_agent/prompt_data" scripts/sidecar_entry.py
+        run: uv run pyinstaller --noconfirm --clean --name gg-agent-sidecar --onedir --collect-submodules gg_agent.core.migrations --add-data "assets/pwd_dict;assets/pwd_dict" --add-data "skills;skills" --add-data "src/gg_agent/prompt_data;gg_agent/prompt_data" --add-data "src/gg_agent/catalog_data;gg_agent/catalog_data" scripts/sidecar_entry.py
 
       - name: Stage sidecar for Tauri externalBin
         run: |

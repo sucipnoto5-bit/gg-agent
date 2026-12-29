@@ -21,6 +21,7 @@ import { AppShell } from "./shell/AppShell";
 import { downloadHandoffUrl, openDownloadHandoff } from "./shell/downloadHandoff";
 import { SplashOverlay, FirstRunGuide } from "./shell/SplashOverlay";
 import { TaskActions } from "./shell/Panels";
+import { CatalogPanel } from "./shell/CatalogPanel";
 import { combineJobs, clipboardConfirmLine, clipboardErrorText, clipboardScopeLabel,
   connectionGuide, glossaryLines, glossaryParse,
   isUserArea, lunaHookLabel, lunaStatusLine,
@@ -321,6 +322,7 @@ function DownloadPage({ jobs, onJob, refreshKey, status, initialText, privacy = 
         <ErrorBox error={error} />
         {found && <p className="muted">{found}</p>}
       </section>
+      <CatalogPanel />
       <PanHub onJob={onJob} initialText={initialText} status={status} refreshKey={refreshKey} />
       <section className="card">
         <h2>{t("任务")}</h2>

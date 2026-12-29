@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "note": "合法官方/社区索引入口：只提供元数据与跳转，不分发游戏本体。experimental=true 表示仅链接入口、尚未接入站内搜索。",
+  "sources": [
+    {
+      "id": "vndb",
+      "name": "VNDB",
+      "kind": "metadata",
+      "url": "https://vndb.org/",
+      "search_url": "https://vndb.org/v/all?sq={query}",
+      "description": "视觉小说数据库：条目、发行版、汉化补丁信息（已接入站内搜索 search_resources）",
+      "experimental": false
+    },
+    {
+      "id": "itchio",
+      "name": "itch.io",
+      "kind": "store",
+      "url": "https://itch.io/games/visual-novel",
+      "search_url": "https://itch.io/search?q={query}",
+      "description": "独立游戏商店：大量免费/付费视觉小说，作者直营下载",
+      "experimental": true
+    },
+    {
+      "id": "renpy",
+      "name": "Ren'Py 官方",
+      "kind": "engine",
+      "url": "https://www.renpy.org/",
+      "search_url": "https://itch.io/games/tag-renpy",
+      "description": "Ren'Py 引擎官方站；游戏索引见 itch.io Ren'Py 标签页",
+      "experimental": true
+    },
+    {
+      "id": "dlsite",
+      "name": "DLsite",
+      "kind": "store",
+      "url": "https://www.dlsite.com/",
+      "search_url": "https://www.dlsite.com/maniax/fsr/=/keyword/{query}",
+      "description": "同人/商业游戏商店（日区为主），购买后在站内下载",
+      "experimental": true
+    },
+    {
+      "id": "steam",
+      "name": "Steam",
+      "kind": "store",
+      "url": "https://store.steampowered.com/tags/en/Visual%20Novel/",
+      "search_url": "https://store.steampowered.com/search/?term={query}",
+      "description": "Steam 视觉小说标签页与商店搜索",
+      "experimental": true
+    }
+  ]
+}

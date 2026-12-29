@@ -117,6 +117,7 @@ class ToolRegistry:
             # #198 Skill 四件套：随包技能发现与全文读取（只读）。
             "list_skills": (self.list_skills, False),
             "read_skill": (self.read_skill, False),
+            "resource_catalog": (self.resource_catalog, False),
             "cleanup_plan": (self.cleanup_plan, False),
             "cleanup_execute": (self.cleanup_execute, True),
             # #101 扩充：只读为主，备份是新增文件不删东西，均非破坏性；
@@ -226,6 +227,11 @@ class ToolRegistry:
         from gg_agent.skills import read_skill
 
         return read_skill(skill_name, self.ws.root)
+
+    def resource_catalog(self, query: str = "") -> dict:
+        from gg_agent.catalog import list_sources
+
+        return list_sources(self.ws.root, query=query)
 
     def search(self, title: str, offline_results: list | None = None) -> list[dict]:
         return offline_results if offline_results is not None else search_vndb(title)

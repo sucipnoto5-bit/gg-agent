@@ -1146,4 +1146,7 @@ export const en: Messages = {
   "一切就绪": "All set",
   "解压、翻译、入库都在侧栏。有问题看「设置」里的诊断信息。": "Extraction, translation, and library are in the sidebar. See Settings for diagnostics.",
   "新手引导": "First-run guide",
+  "资源目录": "Resource catalog",
+  "搜索关键词": "Search keyword",
+  "实验": "Experimental",
 };
