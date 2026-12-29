@@ -334,7 +334,7 @@ class SevenZipBackend:
     needs_file = True  # 吃路径不吃流，大偏移要 _Source 物化
     formats = {
         "zip", "rar", "rar5", "7z", "tar", "gzip", "bzip2", "xz", "zstd",
-        "iso", "nsis", "cab",
+        "iso", "nsis", "cab", "lzh", "arj", "wim", "dmg",
     }  # fmt: skip
 
     _LOOKUP_NAMES = ("7z", "7zz", "7z.exe")
