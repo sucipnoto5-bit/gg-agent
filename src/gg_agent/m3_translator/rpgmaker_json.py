@@ -47,8 +47,9 @@ def _walk_json(obj, path: str, units: list[dict], key_hint: str) -> None:
     if isinstance(obj, dict):
         for k, v in obj.items():
             if k in _TEXT_FIELDS and isinstance(v, str) and v.strip():
-                units.append({"file": key_hint, "kind": "json", "id": f"{key_hint}:{path}/{k}",
-                             "text": v})
+                units.append(
+                    {"file": key_hint, "kind": "json", "id": f"{key_hint}:{path}/{k}", "text": v}
+                )
             _walk_json(v, f"{path}/{k}", units, key_hint)
     elif isinstance(obj, list):
         for i, v in enumerate(obj):

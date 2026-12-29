@@ -236,10 +236,12 @@ class FakeIsoBackend:
 
     def list(self, archive, password=None, det=None):
         from gg_agent.m2_extractor.scheduler import Entry
+
         return [Entry("SCRIPT.TXT", 400, is_dir=False)]
 
     def extract(self, archive, dest, password=None, det=None, names=None, should_cancel=None):
         from pathlib import Path
+
         self.extracted_from = Path(archive)
         (dest / "SCRIPT.TXT").write_bytes(("スクリプト" * 200).encode())
 

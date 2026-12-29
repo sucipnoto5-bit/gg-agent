@@ -16,9 +16,7 @@ from gg_agent.core.safety import guarded_write
 _PLACEHOLDER = re.compile(r"\{[^{}\n]*\}")
 _TAG = re.compile(r"</?[a-zA-Z][^<>\n]*>")
 # [iscript] ... [/iscript] 块：JS 里的字符串台词（单引号/双引号/模板串）
-_SCRIPT_BLOCK = re.compile(
-    r"\[iscript\](.*?)\[/iscript\]", re.S
-)
+_SCRIPT_BLOCK = re.compile(r"\[iscript\](.*?)\[/iscript\]", re.S)
 _JS_STRING = re.compile(r'("(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'|`(?:[^`\\]|\\.)*`)')
 # 普通对话行：cm/tag 标记后到行尾的裸文本（不含引号包裹的）
 _CMT_LINE = re.compile(r"^(\[cm[^\]]*\][ \t]*)(.*)$")
@@ -68,15 +66,17 @@ def extract(game_dir: str | Path) -> dict:
                 if not text.strip():
                     g_idx += 1  # 跳过空串也要占号，保持与 apply 一致
                     continue
-                units.append({"file": rel, "kind": "script", "id": f"{rel}:script:{g_idx}",
-                             "text": text})
+                units.append(
+                    {"file": rel, "kind": "script", "id": f"{rel}:script:{g_idx}", "text": text}
+                )
                 g_idx += 1
         # [cm] 对话行
         for i, line in enumerate(content.splitlines()):
             cm = _CMT_LINE.match(line)
             if cm and cm.group(2).strip():
-                units.append({"file": rel, "kind": "cm", "id": f"{rel}:cm:{i}",
-                             "text": cm.group(2).strip()})
+                units.append(
+                    {"file": rel, "kind": "cm", "id": f"{rel}:cm:{i}", "text": cm.group(2).strip()}
+                )
     return {"units": units, "engine": "tyrano"}
 
 
@@ -139,7 +139,7 @@ def _apply_deterministic(content: str, items: dict[str, str]) -> str:
     rebuilt_parts = []
     last_end = 0
     for m in _SCRIPT_BLOCK.finditer(content):
-        rebuilt_parts.append(content[last_end:m.start()])
+        rebuilt_parts.append(content[last_end : m.start()])
         inner = m.group(1)
         inner_new_parts = []
         inner_last = 0
@@ -147,13 +147,16 @@ def _apply_deterministic(content: str, items: dict[str, str]) -> str:
             if ("script", global_idx) in text_map:
                 new_text = text_map[("script", global_idx)]
                 validate_text(sm.group(0)[1:-1], new_text)
-                inner_new_parts.append(inner[inner_last:sm.start()])
+                inner_new_parts.append(inner[inner_last : sm.start()])
                 inner_new_parts.append(sm.group(0)[0] + new_text + sm.group(0)[-1])
                 inner_last = sm.end()
             global_idx += 1
         inner_new_parts.append(inner[inner_last:])
-        rebuilt_parts.append(m.group(0)[:m.group(0).index(inner)] + "".join(inner_new_parts)
-                         + m.group(0)[m.group(0).index(inner) + len(inner):])
+        rebuilt_parts.append(
+            m.group(0)[: m.group(0).index(inner)]
+            + "".join(inner_new_parts)
+            + m.group(0)[m.group(0).index(inner) + len(inner) :]
+        )
         last_end = m.end()
     rebuilt_parts.append(content[last_end:])
     new_content = "".join(rebuilt_parts)
@@ -167,7 +170,7 @@ def _apply_deterministic(content: str, items: dict[str, str]) -> str:
             new_text = text_map[key]
             validate_text(cm.group(2).strip(), new_text)
             prefix = cm.group(1)
-            suffix = line[len(line.rstrip("\n")):]
+            suffix = line[len(line.rstrip("\n")) :]
             result_lines.append(prefix + new_text + suffix)
         else:
             result_lines.append(line)
