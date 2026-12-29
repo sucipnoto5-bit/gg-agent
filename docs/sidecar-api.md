@@ -288,6 +288,16 @@ Agent 窗口优先走 ACP 内核（`codebuddy`、`atomcode`、`dsh`、`codex`、
 | `POST /api/agent/sessions/{id}/model` | `{model_id}` 会话内切模型（非 running 状态，模型须在列表内） |
 | `POST /api/agent/sessions/{id}/permission` | `{request_id, option_id?}` 回应权限卡（`option_id=null` 为拒绝） |
 | `POST /api/agent/sessions/{id}/cancel` / `close` | 取消当前轮 / 关闭并回收内核进程 |
+| `GET /api/agent/mcp-plans` | Agent 计划卡待确认清单（#179 两段式）：`{plans:[{plan_id,kind,summary,fields,warnings,needs_password,created,expires,confirmed}]}`，未执行/未取消/未过期才列出 |
+| `POST /api/agent/mcp-plans/confirm` | `{plan_id}` 用户确认：标记已确认并签发一次性确认码，返回 `{plan_id, confirmation_code}`（404 `plan_not_found` / 409 `plan_already_executed`） |
+| `POST /api/agent/mcp-plans/cancel` | `{plan_id}` 取消：作废未用确认码，零落盘，返回 `{plan_id, cancelled}` |
+
+MCP 工具 `download_plan/extract_plan/deploy_plan` 出卡（只读零落盘）→ 用户在
+Agent 页确认卡点「确认并下载/解压/入库」拿到一次性确认码 → 把码发给 Agent →
+`*_execute(plan_id, confirmation_code)` 执行；参数取自服务端存档（Agent 改不了），
+无码/错码/重放/过期/取消一律拒绝且零写入。状态存工作区 `.gg-agent/plans/`（文件制），
+HTTP 侧车与 MCP stdio 进程共享；`cleanup` 的确认码也落盘（`.gg-agent/cleanup-codes/`），
+修复了界面签发、MCP 进程执行时内存对不上的跨进程缺口。
 
 交接测试步骤与验收清单见 [agent-handoff-testing.md](agent-handoff-testing.md)。
 

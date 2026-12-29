@@ -19,6 +19,7 @@ import {
 import { Tasks } from "./Panels";
 import { McpPanel } from "./McpPanel";
 import { PromptPanel } from "./PromptPanel";
+import { AgentPlanCards } from "./AgentPlanCards";
 import { KernelInstallModal } from "./KernelInstallModal";
 import {
   inspectPackage, intentOf, isPackage, matchNames, planSteps, prelaunchOnce, submitPlan, titleOf, workflowError,
@@ -152,7 +153,7 @@ export function useAgentSession() {
     setHandoffHint("");
     if (sid) void api.agentClose(sid).catch(() => undefined);
   }
-  async function run(prompt: string, action: () => Promise<Answer>, source = "") {
+  async function run(prompt: string, action: () => Promise<Answer>, source = "", jumpTo?: Page) {
     if (pending.current) return;
     const current = generation.current;
     pending.current = true;
@@ -166,7 +167,7 @@ export function useAgentSession() {
     catch (error) {
       // 内核链路的失败如实说连的是谁、为什么，不带「前往解压」——那不是本地流水线出错
       if (error instanceof KernelFailure) answer = { text: kernelFailureText(error, kernels, kernelChoice, t) };
-      else answer = { text: workflowError(error, t), page: "解压" }; // i18n:ignore 页面 id
+      else answer = { text: workflowError(error, t), page: jumpTo ?? "解压" }; // i18n:ignore 页面 id
     }
     if (generation.current !== current) return;
     pending.current = false;
@@ -303,7 +304,7 @@ export function useAgentSession() {
     if (kernels?.available) {
       void run(safe, () => runAcp(text));
     } else {
-      void run(safe, () => answerLocal(text, last, t), intentOf(text) === "link" ? text : "");
+      void run(safe, () => answerLocal(text, last, t), intentOf(text) === "link" ? text : "", "解压"); // i18n:ignore 页面 id
     }
   }
   function cancel() {
@@ -518,6 +519,7 @@ export function AgentWorkspace({ session, jobs, onJob, navigate, visible, privac
           <Reply answer={turn.answer} session={session} current={i === turns.length - 1 && !busy} jobs={jobs} onJob={onJob} navigate={navigate} />
         </article>)}
       </div>}
+      <AgentPlanCards visible={visible} />
       <div className="agent-entry">
         {(probeMessage || (session.kernels && !session.kernels.available)) && <div className="agent-kernel-help">
           <p role="status"><strong>{probeMessage ?? t("未检测到可用内核")}</strong>{" "}

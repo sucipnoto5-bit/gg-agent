@@ -2,6 +2,7 @@ import type { Messages } from "../catalogs";
 
 /** 西班牙文。键是界面上的中文原文；{name} 是占位符，译文里原样保留。 */
 export const es: Messages = {
+  "ACP 内核": "núcleo ACP",
   "\n…（中间 {count} 字略）…\n": "\n… (se omiten {count} caracteres intermedios)…\n",
   "  已执行工具：{tools}": "  Herramientas usadas: {tools}",
   " · {bits} 位": " · {bits} bits",
@@ -208,6 +209,9 @@ export const es: Messages = {
   "当前工作区": "Carpeta de trabajo actual",
   "当前工作区：": "Carpeta de trabajo actual:",
   "当前连接：{title}（ACP 内核）": "Conectado a: {title} (núcleo ACP)",
+  "连接 {kernel} 失败：{reason}。{next}": "No se pudo conectar a {kernel}: {reason}. {next}",
+  "这个内核还没登录：登录一次再回来重试；装法与登录方式见内核下拉里的说明。": "Este núcleo aún no ha iniciado sesión: entra una vez y reintenta; la instalación y el inicio de sesión están descritos en el desplegable de núcleos.",
+  "确认内核还在本机、本地服务在运行，然后从内核下拉重试或点「新对话」。": "Asegúrate de que el núcleo sigue instalado y el servicio local está en marcha; luego reintenta desde el desplegable de núcleos o pulsa «Nuevo chat».",
   "当前内核：{title}，工具经 MCP 调用，破坏性操作需你确认": "Núcleo actual: {title}. Las herramientas se invocan por MCP; las operaciones destructivas requieren tu confirmación",
   "当前使用本地指令，还不能自由对话。可以让我找压缩包、查看游戏库、做启动前体检或查询任务。": "Por ahora solo comandos locales; la conversación libre aún no está disponible. Puedo buscar archivos comprimidos, ver la Biblioteca de juegos, hacer una verificación previa o consultar tareas.",
   "当前通道不支持直接下载": "Este canal no admite descargas directas",
@@ -1149,4 +1153,18 @@ export const es: Messages = {
   "资源目录": "Catálogo de recursos",
   "搜索关键词": "Palabra clave",
   "实验": "Experimental",
+  "Agent 想请你确认": "El Agent quiere tu confirmación",
+  "Agent 想下载，请确认": "El Agent quiere descargar: confirma",
+  "Agent 想解压，请确认": "El Agent quiere extraer: confirma",
+  "Agent 想入库，请确认": "El Agent quiere importar a la biblioteca: confirma",
+  "Agent 想执行操作，请确认": "El Agent quiere ejecutar una operación: confirma",
+  "确认并下载": "Confirmar y descargar",
+  "确认并解压": "Confirmar y extraer",
+  "确认并入库": "Confirmar e importar",
+  "复制": "Copiar",
+  "有效期：{time}": "Válido hasta {time}",
+  "已过期": "Caducado",
+  "已确认，等待发给 Agent": "Confirmado — esperando a que se envíe al Agent",
+  "把确认码发给 Agent，它会带着码完成执行；确认码一次性": "Envía el código de confirmación al Agent; completará la operación con él. El código sirve una sola vez.",
+  "已取消该计划": "Plan cancelado",
 };

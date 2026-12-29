@@ -21,7 +21,7 @@ import uuid
 from dataclasses import asdict
 from pathlib import Path
 
-from gg_agent.core import db
+from gg_agent.core import agent_plans, db
 from gg_agent.core.safety import recycle
 from gg_agent.m1_downloader.fallback import download_with_fallbacks
 from gg_agent.m2_extractor.nested import extract_nested
@@ -29,7 +29,11 @@ from gg_agent.m5_library.library import SAVE_DIR_NAMES
 
 
 class ConfirmationRequired(RuntimeError):
-    pass
+    """需要用户确认；hint 是给 MCP 层的人话下一步（缺省用 cleanup 话术）。"""
+
+    def __init__(self, message: str, hint: str | None = None):
+        super().__init__(message)
+        self.hint = hint
 
 
 # 源包（原始压缩包/分卷）后缀口径与 m1 fallback 的可解压判定对齐。
@@ -52,9 +56,6 @@ _SOURCE_ARCHIVE_SUFFIXES = (
     ".xp3",
 )
 _VOLUME_SUFFIX = re.compile(r"\.(?:\d{3}|r\d{2}|z\d{2})$")
-
-# 两段式计划卡（#179）的有效期：超了就得重新出计划。
-PLAN_TTL_SECONDS = 3600
 
 
 def is_source_archive(path: str | Path) -> bool:
@@ -102,17 +103,15 @@ class ToolRegistry:
         # 取消接线时发现）。不注入时 extract_nested 自建默认调度器。
         self.scheduler = scheduler
         self._tokens: dict[str, str] = {}
-        self._plans: dict[str, dict] = {}
         self.tools = {
             "search_resources": (self.search, False),
-            # download/extract/deploy 两段式（#179）：先 *_plan 出计划卡
-            # （目标路径、动作、影响面，存计划仓），用户确认后 *_execute
-            # 才动手；execute 全部标记 destructive。
+            # #179 两段式：plan 只出卡不落盘；execute 要用户在界面确认后
+            # 签发的一次性确认码，参数取自服务端存档，Agent 改不了
             "download_plan": (self.download_plan, False),
-            "download_execute": (self.download_execute, True),
             "extract_plan": (self.extract_plan, False),
-            "extract_execute": (self.extract_execute, True),
             "deploy_plan": (self.deploy_plan, False),
+            "download_execute": (self.download_execute, True),
+            "extract_execute": (self.extract_execute, True),
             "deploy_execute": (self.deploy_execute, True),
             # #198 Skill 四件套：随包技能发现与全文读取（只读）。
             "list_skills": (self.list_skills, False),
@@ -404,20 +403,28 @@ class ToolRegistry:
             self._plans.pop(key, None)
         self._plans[plan["plan_id"]] = {"plan": plan, "created_at": now}
 
-    def _get_plan(self, plan_id: str) -> dict:
-        entry = self._plans.get(plan_id)
-        if entry is None or time.time() - entry["created_at"] > PLAN_TTL_SECONDS:
-            self._plans.pop(plan_id, None)
-            raise ConfirmationRequired("计划不存在或已过期，先重新调 *_plan 出一份计划")
-        return entry["plan"]
+    # -- #179 MCP 计划卡补充口径：plan 只出卡零落盘；execute 的参数取自
+    # 服务端存档（Agent 改不了），确认码一次性。任何门不过都不写一个字节。
 
-    def _make_plan(self, action: str, target: str, impact: list[str], params: dict) -> dict:
-        card = {"action": action, "target": target, "impact": impact, "params": params}
-        card["plan_id"] = hashlib.sha256(
-            json.dumps(card, sort_keys=True, ensure_ascii=False).encode()
-        ).hexdigest()[:16]
-        self._store_plan(card)
-        return card
+    _PAN_HINTS = (
+        "pan.baidu.com",
+        "pan.quark.cn",
+        "115.com",
+        "115cdn.com",
+        "alipan.com",
+        "aliyundrive.com",
+        "cloud.189.cn",
+        "caiyun.139.com",
+        "drive.uc.cn",
+        "mypikpak.com",
+        "mega.nz",
+        "t.me",
+        "telegram",
+    )
+
+    def _plan_id(self, kind: str, params: dict) -> str:
+        payload = json.dumps({"kind": kind, "params": params}, sort_keys=True, ensure_ascii=False)
+        return hashlib.sha256(payload.encode()).hexdigest()[:16]
 
     def _execute_plan(self, plan: dict, confirmation_token: str) -> dict:
         # 先验哈希再验 token：改了内容连哈希都过不了，token 不会被白消费
@@ -435,35 +442,125 @@ class ToolRegistry:
         # 哈希已验，plan 内容可信：不依赖内存计划仓（跨进程发放/消费）
         return dict(plan.get("params") or {})
 
+    def _mcp_gate(self, plan_id: str, code: str) -> dict:
+        hint = (
+            "先调对应的 *_plan 出计划卡，用户在 GG-Agent 界面确认后把一次性确认码发给你，再重试。"
+        )
+        try:
+            return agent_plans.consume_gate(self.ws.root, plan_id, code)
+        except agent_plans.PlanAlreadyExecuted as e:
+            raise ConfirmationRequired(str(e), hint=hint) from e
+        except agent_plans.TokenInvalid as e:
+            raise ConfirmationRequired(str(e), hint=hint) from e
+        except agent_plans.PlanNotFound as e:
+            raise ConfirmationRequired(str(e), hint=hint) from e
+
+    @staticmethod
+    def _first_url(text: str) -> str | None:
+        m = re.search(r"https?://[^\s\"'<>）】]+", text)
+        return m.group(0) if m else None
+
+    def _source_type(self, text: str) -> str:
+        lowered = text.lower()
+        if lowered.startswith("magnet:") or "magnet:?" in lowered:
+            return "磁力链接"
+        url = self._first_url(text) or ""
+        if any(host in url for host in self._PAN_HINTS):
+            return "网盘分享"
+        if url:
+            return "直链"
+        return "分享文案"
+
+    @staticmethod
+    def _download_filename(text: str) -> str:
+        url = re.search(r"https?://[^\s\"'<>）】]+", text or "")
+        if url:
+            from urllib.parse import unquote
+
+            tail = unquote(url.group(0).split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1])
+            tail = re.sub(r'[\\/:*?"<>|]', "_", tail).strip(". ") or "download.bin"
+            return tail[:120]
+        return "download.bin"
+
     def download_plan(self, text: str) -> dict:
-        params = {"text": text}
-        return self._make_plan(
-            "download",
-            str(self.ws.root / "downloads"),
-            ["访问外部网络下载，在 downloads/ 新建文件（不删除已有内容）"],
-            params,
+        text = (text or "").strip()
+        if not text:
+            raise ConfirmationRequired("分享文案或直链是空的，出不了计划卡")
+        name = self._download_filename(text)
+        dest = self.ws.root / "downloads" / name
+        warnings = []
+        part = dest.with_suffix(dest.suffix + ".part")
+        if part.exists():
+            warnings.append(f"已有未完成的续传文件 {part.name}，执行会从断点续传")
+        elif dest.exists():
+            warnings.append("downloads 里已有同名文件，执行结果以下载引擎为准")
+        plan_id = self._plan_id("download", {"text": text})
+        card = agent_plans.save_plan(
+            self.ws.root,
+            plan_id=plan_id,
+            kind="download",
+            params={"text": text},
+            card={
+                "summary": f"从{self._source_type(text)}下载到 downloads/{name}",
+                "fields": [
+                    {"label": "来源类型", "value": self._source_type(text)},
+                    {"label": "保存位置", "value": str(dest)},
+                    {"label": "预计大小", "value": "大小未知（以实际下载为准）"},
+                ],
+                "warnings": warnings,
+            },
         )
+        return card
 
-    def download_execute(self, plan: dict, confirmation_token: str = "") -> dict:
-        params = self._execute_plan(plan, confirmation_token)
-        return self.download(params["text"])
+    def extract_plan(self, archive: str, password: str | None = None) -> dict:
+        path = Path(archive)
+        if not path.is_absolute():
+            path = self.ws.root / archive
+        path = path.resolve()
+        if not path.is_file() or not path.is_relative_to(self.ws.root.resolve()):
+            raise ConfirmationRequired("压缩包不在工作区内或不存在，出不了计划卡")
+        dest = self.ws.root / "extracted" / path.stem
+        scheduler = self.scheduler
+        if scheduler is None:
+            from gg_agent.m2_extractor.scheduler import Scheduler
 
-    def extract_plan(self, archive: str) -> dict:
-        src = Path(archive)
-        if not src.is_file():
-            raise FileNotFoundError(f"压缩包不存在: {src}")
-        dest = self.ws.root / "extracted" / src.stem
-        params = {"archive": str(src)}
-        return self._make_plan(
-            "extract",
-            str(dest),
-            [f"解压到 extracted/{src.stem}/，产生新文件；不删除源包"],
-            params,
+            scheduler = Scheduler()
+        plan = scheduler.inspect(path, password)  # 不传 dest：探测阶段零落盘
+        warnings = []
+        if plan.get("needs_password"):
+            warnings.append("这个包需要密码；密码只留在服务端，卡面与返回都不显示")
+        volumes = plan.get("volumes")
+        if isinstance(volumes, dict) and volumes.get("missing"):
+            warnings.append(f"还缺分卷 {len(volumes['missing'])} 个，执行可能失败")
+        if dest.exists() and any(dest.iterdir()):
+            warnings.append("目标目录已有内容，解压会跳过同名文件")
+        plan_id = self._plan_id("extract", {"archive": str(path), "password": password or None})
+        entries = plan.get("entries")
+        count = len(entries) if isinstance(entries, list) else None
+        card = agent_plans.save_plan(
+            self.ws.root,
+            plan_id=plan_id,
+            kind="extract",
+            params={"archive": str(path), "password": password or None},
+            card={
+                "summary": f"解压 {path.name} 到 extracted/{path.stem}",
+                "needs_password": bool(plan.get("needs_password")),
+                "fields": [
+                    {"label": "压缩包", "value": str(path)},
+                    {"label": "解压到", "value": str(dest)},
+                    {
+                        "label": "条目数",
+                        "value": f"{count} 个条目" if count is not None else "待执行时确认",
+                    },
+                    {
+                        "label": "需要密码",
+                        "value": "需要" if plan.get("needs_password") else "不需要",
+                    },
+                ],
+                "warnings": warnings,
+            },
         )
-
-    def extract_execute(self, plan: dict, confirmation_token: str = "") -> dict:
-        params = self._execute_plan(plan, confirmation_token)
-        return self.extract(params["archive"])
+        return card
 
     def deploy_plan(self, extracted: str, game_name: str) -> dict:
         # 计划阶段就做与 deploy 相同的校验：路径穿越、隔离区/空目录
@@ -477,9 +574,30 @@ class ToolRegistry:
             params,
         )
 
-    def deploy_execute(self, plan: dict, confirmation_token: str = "") -> dict:
-        params = self._execute_plan(plan, confirmation_token)
-        return self.deploy(params["extracted"], params["game_name"])
+    def download_execute(self, plan_id: str, confirmation_code: str = "") -> dict:
+        params = self._mcp_gate(plan_id, confirmation_code)
+        result = self.download(params["text"])
+        agent_plans.mark_executed(self.ws.root, plan_id)
+        return result
+
+    def extract_execute(self, plan_id: str, confirmation_code: str = "") -> dict:
+        params = self._mcp_gate(plan_id, confirmation_code)
+        result = self.extract(params["archive"], password=params.get("password"))
+        agent_plans.mark_executed(self.ws.root, plan_id)
+        return result
+
+    def deploy_execute(self, plan_id: str, confirmation_code: str = "") -> dict:
+        params = self._mcp_gate(plan_id, confirmation_code)
+        result = self.deploy(params["extracted"], params["game_name"])
+        agent_plans.mark_executed(self.ws.root, plan_id)
+        return result
+
+    def cancel_mcp_plan(self, plan_id: str) -> dict:
+        ok = agent_plans.cancel(self.ws.root, plan_id)
+        return {"plan_id": plan_id, "cancelled": bool(ok)}
+
+    def mcp_pending_plans(self) -> list[dict]:
+        return agent_plans.list_pending(self.ws.root)
 
     def cleanup_plan(self, paths: list[str] | None = None) -> dict:
         """清理计划。paths 为空 = 下载/解压区中间文件（源包除外，见下）；
@@ -552,7 +670,11 @@ class ToolRegistry:
         tmp.replace(path)
 
     def issue_confirmation(self, plan_id: str) -> str:
-        """只应由本地确认面调用（用户在场确认后）。"""
+        """只应由本地界面/CLI 调用（用户在场）。
+
+        码同时落盘到 .gg-agent/cleanup-codes/<plan_id>/：MCP 是独立
+        stdio 进程，只靠内存字典对不上号（界面签发、MCP 执行是两个进程）。
+        """
         token = secrets.token_hex(16)
         store = self._load_tokens()
         now = time.time()
@@ -563,6 +685,9 @@ class ToolRegistry:
         }
         self._save_tokens(store)
         self._tokens[token] = plan_id
+        codes = self.ws.root / ".gg-agent" / "cleanup-codes" / plan_id
+        codes.mkdir(parents=True, exist_ok=True)
+        (codes / f"{token}.code").write_text("", encoding="utf-8")
         return token
 
     def _consume_token(self, token: str, plan_id: str) -> bool:
@@ -581,6 +706,25 @@ class ToolRegistry:
         self._save_tokens(store)
         return entry.get("plan_id") == plan_id and entry.get("expires_at", 0) > time.time()
 
+    def _cleanup_code_ok(self, plan_id: str, confirmation_token: str) -> bool:
+        """盘上确认码：存在且未烧毁即有效，读后即焚（写空标记，一次性）。"""
+        if not confirmation_token or not plan_id:
+            return False
+        p = (
+            self.ws.root
+            / ".gg-agent"
+            / "cleanup-codes"
+            / str(plan_id)
+            / f"{confirmation_token}.code"
+        )
+        if not p.is_file():
+            return False
+        # 红线：不直接删文件；读后即焚 = 写空。已烧毁的（空文件）不算有效码。
+        if p.read_text(encoding="utf-8") == "":
+            return False
+        p.write_text("", encoding="utf-8")
+        return True
+
     def cleanup_execute(self, plan: dict, confirmation_token: str = "") -> dict:
         # 重新算计划哈希：只比 plan_id 的话，外部 agent 改 items 保留 id 就能删别的（实测漏洞）
         actual = hashlib.sha256(
@@ -588,8 +732,14 @@ class ToolRegistry:
         ).hexdigest()[:16]
         if actual != plan.get("plan_id"):
             raise ConfirmationRequired("清理计划被篡改（哈希不符），拒绝执行")
-        if not self._consume_token(confirmation_token, plan.get("plan_id")):
-            raise ConfirmationRequired("清理需要 CLI 生成的一次性确认 token")
+        plan_id = str(plan.get("plan_id"))
+        # 内存命中与盘上标记是同一枚码的两份存在：命中一份就烧掉另一份，
+        # 否则重放会从另一条路径再过一次门（test_hardening 一质性）。
+        memory_hit = self._tokens.pop(confirmation_token, None) == plan_id
+        if memory_hit:
+            self._cleanup_code_ok(plan_id, confirmation_token)
+        if not memory_hit and not self._cleanup_code_ok(plan_id, confirmation_token):
+            raise ConfirmationRequired("清理需要界面/CLI 生成的一次性确认 token")
         moved = []
         for item in plan["items"]:
             p = Path(item["path"])

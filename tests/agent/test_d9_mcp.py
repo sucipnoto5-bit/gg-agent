@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from gg_agent.agent.tools import ToolRegistry, Workspace
+from gg_agent.core import agent_plans
 from tests.fixtures.make_fixtures import make_all
 
 
@@ -63,33 +64,62 @@ class Client:
 
 def test_mcp_end_to_end(tmp_path):
     fx = make_all(tmp_path / "fx")
-    c = Client(tmp_path / "ws")
+    ws = tmp_path / "ws"
+    # 计划卡要求压缩包在工作区内：把分卷样本拷进 downloads/
+    (ws / "downloads").mkdir(parents=True)
+    archive_src = Path(fx["nested"])
+    archive = ws / "downloads" / archive_src.name
+    archive.write_bytes(archive_src.read_bytes())
+    c = Client(ws)
     try:
         assert c.call("initialize")["result"]["serverInfo"]["name"] == "gg-agent"
         names = [t["name"] for t in c.call("tools/list")["result"]["tools"]]
         assert {
             "search_resources",
             "download_plan",
-            "download_execute",
             "extract_plan",
-            "extract_execute",
             "deploy_plan",
+            "download_execute",
+            "extract_execute",
             "deploy_execute",
             "cleanup_plan",
             "cleanup_execute",
         } <= set(names)
-        # 两段式（#179）：外部 Agent 只能出计划；execute 没 token 过不去，
-        # 什么都不会落盘。
-        plan = json.loads(c.tool("extract_plan", archive=str(fx["nested"]))["content"][0]["text"])
-        assert plan["action"] == "extract" and plan["plan_id"]
-        denied = c.tool("extract_execute", plan=plan, confirmation_token="forged")
-        assert denied.get("isError")  # 外部 agent 伪造 token 解不了
-        assert not (tmp_path / "ws" / "extracted" / "nested").exists()
-        # 解压没做，产物不存在：deploy_plan 在计划阶段就报出来。
-        # isError 响应的 content text 是人话报错，不是 plan JSON。
-        dep_resp = c.tool("deploy_plan", extracted=str(fx["nested"]), game_name="McpGame")
-        assert dep_resp.get("isError")
-        assert not (tmp_path / "ws" / "games" / "McpGame").exists()
+        # 两段式：没有确认码，extract_execute 不能落盘
+        ep = json.loads(c.tool("extract_plan", archive=str(archive))["content"][0]["text"])
+        assert ep["plan_id"] and ep["kind"] == "extract"
+        assert '"password"' not in json.dumps(ep)  # 密码键不出卡面
+        denied = c.tool("extract_execute", plan_id=ep["plan_id"], confirmation_code="")
+        assert denied.get("isError")  # 外部 agent 没有界面确认码，解不了
+        # 零落盘：工作区四区启动即建，断言「目录内没有新文件」
+        assert not any((ws / "extracted").iterdir())
+        assert not any((ws / "games").iterdir())
+        assert [p.name for p in (ws / "downloads").iterdir()] == [archive.name]
+        # 用户在界面确认（另一侧进程写状态）→ MCP 进程执行
+        code = agent_plans.confirm(ws, ep["plan_id"])
+        ex = json.loads(
+            c.tool("extract_execute", plan_id=ep["plan_id"], confirmation_code=code)["content"][0][
+                "text"
+            ]
+        )
+        assert any("game.exe" in f for f in ex["files"])
+        replay = c.tool("extract_execute", plan_id=ep["plan_id"], confirmation_code=code)
+        assert replay.get("isError")  # 一次性：同码重放被拒
+        # 入库同样两段式
+        dp = json.loads(
+            c.tool("deploy_plan", extracted=ex["dest"], game_name="McpGame")["content"][0]["text"]
+        )
+        code2 = agent_plans.confirm(ws, dp["plan_id"])
+        dep = json.loads(
+            c.tool("deploy_execute", plan_id=dp["plan_id"], confirmation_code=code2)["content"][0][
+                "text"
+            ]
+        )
+        assert "McpGame" in dep["path"]
+        plan = json.loads(c.tool("cleanup_plan")["content"][0]["text"])
+        denied = c.tool("cleanup_execute", plan=plan, confirmation_token="forged")
+        assert denied.get("isError")  # 外部 agent 伪造 token 删不了
+        assert (ws / "games" / "McpGame").exists()
     finally:
         c.p.terminate()
 
@@ -122,11 +152,19 @@ def test_mcp_tools_list_has_descriptions_and_annotations(tmp_path):
         assert "只读" in lib["description"] and "read-only" in lib["description"]
         assert lib["annotations"]["readOnlyHint"] is True
         assert lib["annotations"]["openWorldHint"] is False
-        dl = tools["download_plan"]
-        assert dl["annotations"]["openWorldHint"] is True
-        assert dl["inputSchema"]["properties"]["text"]["description"]
-        for name in ("download_execute", "extract_execute", "deploy_execute"):
-            assert tools[name]["annotations"]["destructiveHint"] is True
+        # #179 两段式：plan 只读，execute 破坏性且要确认码
+        dp = tools["download_plan"]
+        assert dp["annotations"]["readOnlyHint"] is True
+        assert dp["annotations"]["openWorldHint"] is True
+        assert dp["inputSchema"]["properties"]["text"]["description"]
+        ep = tools["extract_plan"]
+        assert ep["annotations"]["readOnlyHint"] is True
+        assert ep["inputSchema"]["properties"]["password"]["description"]
+        dx = tools["download_execute"]
+        assert dx["annotations"]["destructiveHint"] is True
+        assert dx["inputSchema"]["properties"]["confirmation_code"]["description"]
+        ex = tools["extract_execute"]
+        assert ex["annotations"]["destructiveHint"] is True
         cx = tools["cleanup_execute"]
         assert cx["annotations"]["destructiveHint"] is True
         assert cx["inputSchema"]["properties"]["confirmation_token"]["description"]
@@ -225,7 +263,6 @@ def test_mcp_tool_errors_are_humanized(tmp_path):
     c = Client(tmp_path / "ws")
     try:
         # 文件不存在：不外露 FileNotFoundError 类名，给下一步
-        # 两段式（#179）：extract 直调已拆，计划期就报不存在
         r = c.tool("extract_plan", archive=str(tmp_path / "nope.zip"))
         assert r.get("isError")
         text = r["content"][0]["text"]

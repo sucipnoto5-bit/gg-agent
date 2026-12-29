@@ -98,3 +98,32 @@
 .kernel-modal-log { max-height: 190px; overflow: auto; padding: 10px 12px; border-radius: 10px; background: rgb(10 22 30 / .85); color: #cfe3ea; font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .kernel-modal-log .muted { color: #8aa2ad; }
 
+/* MCP 计划确认卡（issue #179）：Agent 破坏性动作先出卡请人核对，凭一次性确认码执行 */
+.agent-plan-cards { width: min(810px, 100%); margin-inline: auto; padding: 12px clamp(16px, 3vw, 40px) 0; display: grid; gap: 10px; }
+.agent-plan-cards h2 { margin: 0; font-size: 15px; letter-spacing: .01em; }
+.agent-plan-status { margin: 0; min-height: 1em; font-size: 12px; color: rgb(var(--muted)); }
+.agent-plan-card { display: grid; gap: 8px; padding: 14px 16px; background: var(--glass-bg); border: var(--hairline); border-radius: 16px; }
+.agent-plan-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.agent-plan-flag { font-size: 12px; padding: 2px 9px; border-radius: 999px; color: rgb(var(--needs-you)); background: rgb(var(--needs-you) / .14); }
+.agent-plan-summary { margin: 0; line-height: 1.6; }
+.agent-plan-fields { margin: 0; display: grid; gap: 3px; font-size: 13px; }
+.agent-plan-fields > div { display: flex; gap: 10px; }
+.agent-plan-fields dt { flex: none; min-width: 88px; color: rgb(var(--muted)); }
+.agent-plan-fields dd { margin: 0; overflow-wrap: anywhere; }
+.agent-plan-warnings { list-style: none; margin: 0; padding: 8px 12px; display: grid; gap: 4px; font-size: 13px; line-height: 1.6; color: rgb(var(--needs-you)); background: rgb(var(--needs-you) / .1); border-radius: 10px; }
+.agent-plan-detail { font-size: 12px; color: rgb(var(--muted)); }
+.agent-plan-detail summary { cursor: pointer; min-height: 22px; }
+.agent-plan-detail p { margin: 4px 0 0; }
+.agent-plan-detail code, .agent-plan-code-value { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+.agent-plan-error { margin: 0; font-size: 13px; }
+.agent-plan-code { display: grid; gap: 6px; padding: 10px 12px; font-size: 13px; background: rgb(var(--accent) / .08); border-radius: 12px; }
+.agent-plan-code p { margin: 0; }
+.agent-plan-code-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.agent-plan-code-value { font-size: 15px; letter-spacing: .08em; }
+.agent-plan-actions { margin: 4px 0 0; }
+@media (max-width: 759px) {
+  .agent-plan-cards { padding: 10px 12px 0; }
+  .agent-plan-card { padding: 12px; }
+  .agent-plan-fields dt { min-width: 72px; }
+}
+

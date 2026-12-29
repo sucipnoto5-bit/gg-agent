@@ -516,6 +516,13 @@ export const api = {
     post<"agentCancel">(`/api/agent/sessions/${encodeURIComponent(id)}/cancel`, { id }),
   agentClose: (id: string) =>
     post<"agentClose">(`/api/agent/sessions/${encodeURIComponent(id)}/close`, { id }),
+  // MCP 计划卡（issue #179）：确认发一次性确认码（404 plan_not_found / 409
+  // plan_already_executed 由调用方按 code 处理），取消只作废计划不执行。
+  agentMcpPlans: () => request<ApiResponse<"agentMcpPlans">>("GET", "/api/agent/mcp-plans"),
+  agentMcpPlanConfirm: (plan_id: string) =>
+    post<"agentMcpPlanConfirm">("/api/agent/mcp-plans/confirm", { plan_id }),
+  agentMcpPlanCancel: (plan_id: string) =>
+    post<"agentMcpPlanCancel">("/api/agent/mcp-plans/cancel", { plan_id }),
 };
 
 export type { PasswordEntry, VaultState } from "./types/api";
