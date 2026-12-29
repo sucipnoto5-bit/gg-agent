@@ -141,6 +141,7 @@ function post<K extends keyof ApiEndpoints>(path: string, body: ApiRequest<K>, s
   return request<ApiResponse<K>>("POST", path, body, signal);
 }
 
+
 // ── 外部导入壁纸仓库（磁盘存储 + Range 播放，支持 >1GB 视频）──────────────
 export type WallpaperItem = {
   id: string;
@@ -191,143 +192,6 @@ export function uploadWallpaperFile(
   onProgress?: (loaded: number, total: number) => void,
 ): Promise<{ item: WallpaperItem }> {
   const params = new URLSearchParams({ name, kind, width: String(width), height: String(height) });
-  return sidecarReady().then(() => new Promise<{ item: WallpaperItem }>((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open("POST", `${base}/api/wallpapers/upload?${params.toString()}`);
-    xhr.setRequestHeader("Content-Type", blob.type || "application/octet-stream");
-    const token = getToken();
-    if (token) xhr.setRequestHeader("X-GG-Token", token);
-    xhr.upload.onprogress = event => {
-      if (event.lengthComputable) onProgress?.(event.loaded, event.total);
-    };
-    xhr.onload = () => {
-      type UploadResp = { item?: WallpaperItem; error?: ApiErrorBody };
-      let data: UploadResp | null = null;
-      try { data = JSON.parse(xhr.responseText) as UploadResp | null; } catch { /* 非 JSON 响应按 HTTP 错误处理 */ }
-      if (xhr.status >= 200 && xhr.status < 300 && data?.item) {
-        resolve({ item: data.item });
-        return;
-      }
-      reject(new SidecarError(xhr.status || 500, data?.error ?? { code: "http_error", message: `HTTP ${xhr.status}` }));
-    };
-    xhr.onerror = () => reject(new SidecarUnreachable(t("上传请求失败")));
-    xhr.onabort = () => reject(new Error(t("上传已取消")));
-    try { xhr.send(blob); }
-    catch (e) { reject(new SidecarUnreachable(e instanceof Error ? e.message : String(e))); }
-  }));
-}
-
-export function saveWallpaperPoster(id: string, poster: string): Promise<{ item: WallpaperItem }> {
-  return request("POST", "/api/wallpapers/meta", { id, poster });
-}
-
-// ── 网页类 Wallpaper Engine 壁纸：整站目录导入（begin → 逐文件上传 → commit/abort）──
-export type WallpaperSiteSession = { id: string; site_key: string; name: string };
-
-export function beginWallpaperSite(name: string): Promise<WallpaperSiteSession> {
-  return request("POST", "/api/wallpapers/site/begin", { name });
-}
-
-/** 原始二进制上传站点里的单个文件；用 XHR upload.onprogress 报真实已发送字节。 */
-export function uploadWallpaperSiteFile(
-  id: string, key: string, relPath: string, blob: Blob,
-  onProgress?: (loaded: number, total: number) => void,
-): Promise<{ file: { path: string; size: number; files: number; bytes: number } }> {
-  const q = new URLSearchParams({ key, path: relPath });
-  return sidecarReady().then(() => new Promise<{ file: { path: string; size: number; files: number; bytes: number } }>((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open("POST", `${base}/api/wallpapers/site/${encodeURIComponent(id)}/file?${q.toString()}`);
-    xhr.setRequestHeader("Content-Type", blob.type || "application/octet-stream");
-    const token = getToken();
-    if (token) xhr.setRequestHeader("X-GG-Token", token);
-    xhr.upload.onprogress = event => {
-      if (event.lengthComputable) onProgress?.(event.loaded, event.total);
-    };
-    xhr.onload = () => {
-      type UploadResp = { file?: { path: string; size: number; files: number; bytes: number }; error?: ApiErrorBody };
-      let data: UploadResp | null = null;
-      try { data = JSON.parse(xhr.responseText) as UploadResp | null; } catch { /* 非 JSON 响应按 HTTP 错误处理 */ }
-      if (xhr.status >= 200 && xhr.status < 300 && data?.file) {
-        resolve({ file: data.file });
-        return;
-      }
-      reject(new SidecarError(xhr.status || 500, data?.error ?? { code: "http_error", message: `HTTP ${xhr.status}` }));
-    };
-    xhr.onerror = () => reject(new SidecarUnreachable(t("上传请求失败")));
-    xhr.onabort = () => reject(new Error(t("上传已取消")));
-    try { xhr.send(blob); }
-    catch (e) { reject(new SidecarUnreachable(e instanceof Error ? e.message : String(e))); }
-  }));
-}
-
-export function commitWallpaperSite(
-  id: string,
-  body: { key: string; name: string; entry: string; poster?: string; width?: number; height?: number },
-): Promise<{ item: WallpaperItem }> {
-  return request("POST", `/api/wallpapers/site/${encodeURIComponent(id)}/commit`, body);
-}
-
-export function abortWallpaperSite(id: string, key: string): Promise<{ ok: boolean }> {
-  return request("POST", `/api/wallpapers/site/${encodeURIComponent(id)}/abort`, { key });
-}
-
-export type WallpaperDeleteJob = {
-  id: string;
-  wallpaper_id: string;
-  name: string;
-  status: "queued" | "running" | "done" | "error";
-  progress: number;
-  stage: string;
-  error: string | null;
-  error_code: string | null;
-  created_at: number;
-  updated_at: number;
-};
-
-/** 提交后台卸载任务（幂等：同一壁纸重复提交返回同一个任务），立即返回可轮询的进度对象。 */
-export function startWallpaperDelete(id: string): Promise<{ job: WallpaperDeleteJob }> {
-  return request("POST", "/api/wallpapers/delete", { id });
-}
-
-export function getWallpaperJob(jobId: string): Promise<{ job: WallpaperDeleteJob }> {
-  return request("GET", `/api/wallpapers/jobs/${encodeURIComponent(jobId)}`);
-}
-
-export function listWallpaperJobs(): Promise<{ jobs: WallpaperDeleteJob[] }> {
-  return request("GET", "/api/wallpapers/jobs");
-}
-
-// ── 外部导入壁纸仓库（磁盘存储 + Range 播放，支持 >1GB 视频）──────────────
-export type WallpaperItem = {
-  id: string;
-  name: string;
-  kind: "image" | "animated" | "video";
-  ext: string;
-  mime: string;
-  size: number;
-  poster: string;
-  width: number;
-  height: number;
-  created_at: number;
-};
-
-/** 壁纸媒体 URL：<video src> / CSS url() 可直接加载；Tauri 直连侧车时附 token 参数。 */
-export function wallpaperMediaUrl(id: string): string {
-  const p = `${base}/api/wallpapers/${encodeURIComponent(id)}/file`;
-  return memoryToken ? `${p}?token=${encodeURIComponent(memoryToken)}` : p;
-}
-
-export function listWallpapers(): Promise<{ items: WallpaperItem[] }> {
-  return request("GET", "/api/wallpapers");
-}
-
-/** 原始二进制流式上传（不把文件转成 JSON/base64，几 GB 视频也能传）。
- *  用 XMLHttpRequest 而不是 fetch：只有 XHR 的 upload.onprogress 能给出真实已上传字节数。 */
-export function uploadWallpaperFile(
-  blob: Blob, name: string, kind: string, width = 0, height = 0,
-  onProgress?: (loaded: number, total: number) => void,
-): Promise<{ item: WallpaperItem }> {
-  const params = new URLSearchParams({ name, kind, width: String(width), height: String(height) });
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `${base}/api/wallpapers/upload?${params.toString()}`);
@@ -356,6 +220,56 @@ export function uploadWallpaperFile(
 
 export function saveWallpaperPoster(id: string, poster: string): Promise<{ item: WallpaperItem }> {
   return request("POST", "/api/wallpapers/meta", { id, poster });
+}
+
+// ── 网页类 Wallpaper Engine 壁纸：整站目录导入（begin → 逐文件上传 → commit/abort）──
+export type WallpaperSiteSession = { id: string; site_key: string; name: string };
+
+export function beginWallpaperSite(name: string): Promise<WallpaperSiteSession> {
+  return request("POST", "/api/wallpapers/site/begin", { name });
+}
+
+/** 原始二进制上传站点里的单个文件；用 XHR upload.onprogress 报真实已发送字节。 */
+export function uploadWallpaperSiteFile(
+  id: string, key: string, relPath: string, blob: Blob,
+  onProgress?: (loaded: number, total: number) => void,
+): Promise<{ file: { path: string; size: number; files: number; bytes: number } }> {
+  const q = new URLSearchParams({ key, path: relPath });
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${base}/api/wallpapers/site/${encodeURIComponent(id)}/file?${q.toString()}`);
+    xhr.setRequestHeader("Content-Type", blob.type || "application/octet-stream");
+    const token = getToken();
+    if (token) xhr.setRequestHeader("X-GG-Token", token);
+    xhr.upload.onprogress = event => {
+      if (event.lengthComputable) onProgress?.(event.loaded, event.total);
+    };
+    xhr.onload = () => {
+      type UploadResp = { file?: { path: string; size: number; files: number; bytes: number }; error?: ApiErrorBody };
+      let data: UploadResp | null = null;
+      try { data = JSON.parse(xhr.responseText) as UploadResp | null; } catch { /* 非 JSON 响应按 HTTP 错误处理 */ }
+      if (xhr.status >= 200 && xhr.status < 300 && data?.file) {
+        resolve({ file: data.file });
+        return;
+      }
+      reject(new SidecarError(xhr.status || 500, data?.error ?? { code: "http_error", message: `HTTP ${xhr.status}` }));
+    };
+    xhr.onerror = () => reject(new SidecarUnreachable("上传请求失败"));
+    xhr.onabort = () => reject(new Error("上传已取消"));
+    try { xhr.send(blob); }
+    catch (e) { reject(new SidecarUnreachable(e instanceof Error ? e.message : String(e))); }
+  });
+}
+
+export function commitWallpaperSite(
+  id: string,
+  body: { key: string; name: string; entry: string; poster?: string; width?: number; height?: number },
+): Promise<{ item: WallpaperItem }> {
+  return request("POST", `/api/wallpapers/site/${encodeURIComponent(id)}/commit`, body);
+}
+
+export function abortWallpaperSite(id: string, key: string): Promise<{ ok: boolean }> {
+  return request("POST", `/api/wallpapers/site/${encodeURIComponent(id)}/abort`, { key });
 }
 
 export type WallpaperDeleteJob = {

@@ -221,18 +221,12 @@ export function wallpaperUploadPercent(loaded: number, total: number): number | 
 // 直接展示在居中报错弹框里，不再在壁纸区底部堆提示文字。
 type ImportErrorLike = { message?: unknown; code?: unknown };
 
-<<<<<<< HEAD
 export function wallpaperImportErrorDetail(error: unknown, label: string, t: T = tZh): string {
   const target = label ? t("「{label}」", { label }) : t("这个文件");
-=======
-export function wallpaperImportErrorDetail(error: unknown, label: string): string {
-  const target = label ? `「${label}」` : "这个文件";
->>>>>>> origin/feat/wallpaper-repo-large-files
   const info = (error && typeof error === "object" ? error : {}) as ImportErrorLike;
   const message = typeof info.message === "string" ? info.message.trim() : "";
   const code = typeof info.code === "string" ? info.code.trim() : "";
   if (code === "disk_full") {
-<<<<<<< HEAD
     return t("{target}没能保存：{reason}。请清理工作区所在磁盘（壁纸保存在工作区的 .wallpapers 目录）的剩余空间后再导入。", {
       target, reason: message || t("磁盘剩余空间不足"),
     });
@@ -250,21 +244,4 @@ export function wallpaperImportErrorDetail(error: unknown, label: string): strin
     return t("{target}没能导入：{message}{code}", { target, message, code: code ? t("（错误码：{code}）", { code }) : "" });
   }
   return t("{target}没能导入：文件可能已损坏、不是支持的格式，或者磁盘剩余空间不足。请换一个文件或检查磁盘后再试。", { target });
-=======
-    return `${target}没能保存：${message || "磁盘剩余空间不足"}。请清理工作区所在磁盘（壁纸保存在工作区的 .wallpapers 目录）的剩余空间后再导入。`;
-  }
-  if (code === "body_too_large") {
-    return `${target}没能导入：${message || "文件太大"}。`;
-  }
-  if (code === "workspace_not_configured") {
-    return `${target}没能导入：${message || "侧车没配置工作区"}。请重新打开应用，或先在设置里确认工作区。`;
-  }
-  if (code === "wallpaper_deleting") {
-    return `${target}正在卸载中，等卸载完成后再导入同名壁纸。`;
-  }
-  if (message) {
-    return `${target}没能导入：${message}${code ? `（错误码：${code}）` : ""}`;
-  }
-  return `${target}没能导入：文件可能已损坏、不是支持的格式，或者磁盘剩余空间不足。请换一个文件或检查磁盘后再试。`;
->>>>>>> origin/feat/wallpaper-repo-large-files
 }
