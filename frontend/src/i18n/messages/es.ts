@@ -327,6 +327,7 @@ export const es: Messages = {
   "还没设置工作区，设置好就能用。": "Aún no hay carpeta de trabajo configurada; configúrala y todo funciona.",
   "还没有可切换的工作区记录。": "Todavía no hay carpetas de trabajo anteriores para cambiar.",
   "还没有启用的翻译后端：在下方配置里启用一个（本地 Ollama 或云端 API）。": "Todavía no hay ningún backend de traducción activado: activa uno en la configuración de abajo (Ollama local o una API en la nube).",
+  "一键启用微软免费端点并重试（非官方免费端点，可能被限流或失效）": "Activa el punto final gratuito de Microsoft y reintenta (punto final gratuito no oficial, puede tener límites o dejar de funcionar)",
   "还没有任务。": "Todavía no hay tareas.",
   "还没有事件。跑一个下载或解压任务，这里会实时滚。": "Todavía no hay eventos. Lanza una tarea de descarga o extracción y aquí se irá mostrando en tiempo real.",
   "还没有收录游戏": "Todavía no hay juegos en la colección",
