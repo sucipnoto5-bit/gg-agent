@@ -27,7 +27,8 @@ from gg_agent.m2_extractor.disc import (
     plan_disc_merge,
     strip_sectors,
 )
-from gg_agent.m2_extractor.scheduler import Scheduler, UnrarBackend
+from gg_agent.m2_extractor.nested import check_volumes
+from gg_agent.m2_extractor.scheduler import Scheduler, UnrarBackend, rebuild_missing_from_rev
 
 
 def make_iso(tmp_path):
@@ -344,3 +345,71 @@ def test_missing_volumes_rev_hard_gate_never_touches_rev(tmp_path):
     assert ".rev" not in calls  # 只许问 banner，不许拿 .rev 去跑
     assert not any(c.split()[:1] in (["x"], ["t"], ["lt"]) for c in calls.splitlines() if c)
     assert os.path.basename(exe) == "unrar"
+
+
+def _fake_rar(tmp_path, banner="RAR 7.30 freeware"):
+    """rar 桩：问版本答 banner；见到 rc 就把缺的 part2 写进 cwd。"""
+    log = tmp_path / "rar-calls.log"
+    script = tmp_path / "bin" / "rar"
+    script.parent.mkdir(exist_ok=True)
+    script.write_text(
+        "#!/bin/sh\n"
+        f'echo "$@" >> "{log}"\n'
+        'if [ "$1" = "rc" ]; then\n'
+        '  base="$(basename "${@: -1}" .part1.rar)"\n'
+        '  printf REBUILT > "${base}.part2.rar"\n'
+        "  echo Done\n"
+        "  exit 0\n"
+        "fi\n"
+        f'echo "{banner}"\n'
+        "exit 0\n"
+    )
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    return script, log
+
+
+def _rev_set(tmp_path):
+    """part1 + part3 + 恢复卷（内容无所谓，完整性只看文件名）。"""
+    d = tmp_path / "set"
+    d.mkdir()
+    (d / "game.part1.rar").write_bytes(b"\x00" * 100)
+    (d / "game.part3.rar").write_bytes(b"\x00" * 100)
+    (d / "game.part01.rev").write_bytes(b"\x00" * 100)
+    return d
+
+
+@pytest.mark.skipif(os.name == "nt", reason="sh 桩在 Windows 上执行不了")
+def test_rebuild_runs_rc_in_staging_copy(tmp_path, monkeypatch):
+    tool, log = _fake_rar(tmp_path)
+    monkeypatch.setattr("gg_agent.m2_extractor.scheduler.find_rar_tool", lambda: str(tool))
+    d = _rev_set(tmp_path)
+    vol = check_volumes(d / "game.part1.rar")
+    assert vol.missing == [2]
+    wd = tmp_path / "wd"
+    first = rebuild_missing_from_rev(d / "game.part1.rar", vol, wd)
+    assert first == wd / "game.part1.rar"
+    assert check_volumes(first).complete
+    assert "rc" in log.read_text().split()
+    # 源目录一个字节不碰：part2 只出现在副本里，恢复卷也拷进来了
+    assert not (d / "game.part2.rar").exists()
+    assert (wd / "game.part2.rar").read_bytes() == b"REBUILT"
+    assert (wd / "game.part01.rev").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="sh 桩在 Windows 上执行不了")
+def test_rebuild_respects_rev_version_gate(tmp_path, monkeypatch):
+    tool, log = _fake_rar(tmp_path, banner="RAR 7.22 freeware")
+    monkeypatch.setattr("gg_agent.m2_extractor.scheduler.find_rar_tool", lambda: str(tool))
+    d = _rev_set(tmp_path)
+    vol = check_volumes(d / "game.part1.rar")
+    assert rebuild_missing_from_rev(d / "game.part1.rar", vol, tmp_path / "wd") is None
+    assert "rc" not in log.read_text().split()  # 只许问 banner
+    assert not (tmp_path / "wd").exists()
+
+
+def test_missing_volume_no_full_rar_reports_honestly(tmp_path, monkeypatch):
+    monkeypatch.setattr("gg_agent.m2_extractor.scheduler.find_rar_tool", lambda: None)
+    d = _rev_set(tmp_path)
+    r = Scheduler(backends=[]).extract(d / "game.part1.rar", tmp_path / "out")
+    assert "缺第" in r.degraded and not r.files
+    assert not list(tmp_path.glob(".staging-*"))

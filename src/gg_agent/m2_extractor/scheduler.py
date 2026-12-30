@@ -41,6 +41,7 @@ from gg_agent.core.safety import SafetyError, validate_archive_entries
 from gg_agent.m2_extractor import diagnose as diag
 from gg_agent.m2_extractor.detect import Detection, probe
 from gg_agent.m2_extractor.disc import (
+    ToolVersion,
     disc_siblings,
     find_rev_files,
     judge_disc,
@@ -281,6 +282,15 @@ _UNRAR_DEFAULT_DIRS = (
     "/usr/local/bin",
     "/opt/homebrew/bin",
 )
+# .rev 缺卷重建要用完整版 rar 的 rc（unrar 没有这条命令），发现逻辑同款
+_RAR_DEFAULT_DIRS = (
+    r"%ProgramFiles%\WinRAR",
+    r"%ProgramFiles(x86)%\WinRAR",
+    r"%ProgramFiles%\RAR",
+    "/usr/local/bin",
+    "/opt/homebrew/bin",
+)
+_RAR_LOOKUP_NAMES = ("rar", "Rar.exe", "WinRAR.exe")
 
 
 def _bundled_dirs() -> tuple[str, ...]:
@@ -536,6 +546,94 @@ def _decode_console(data: bytes) -> str:
         return data.decode("gbk", errors="replace")
 
 
+def find_rar_tool() -> str | None:
+    """完整版 rar/WinRAR。.rev 缺卷重建是它的 rc 命令，unrar 没有这条。"""
+    return discover_exe("rar", _RAR_LOOKUP_NAMES, _RAR_DEFAULT_DIRS)
+
+
+def probe_rar_version(tool: str) -> ToolVersion | None:
+    """banner 自报版本；取不到回 None——未知不许碰 .rev，同 unrar 门。"""
+    try:
+        r = subprocess.run(
+            [tool],
+            capture_output=True,
+            timeout=10,
+            check=False,
+            stdin=subprocess.DEVNULL,
+        )
+        return parse_unrar_banner(_decode_console(r.stdout + r.stderr))
+    except Exception:
+        return None
+
+
+def rebuild_missing_from_rev(archive: Path, vol, workdir: Path, should_cancel=None) -> Path | None:
+    """#210：缺卷 × 有 .rev × 完整版 rar/WinRAR 且版本门过 → rc 重建。
+
+    现有卷和恢复卷先拷进暂存副本再重建，源目录一个字节不碰——
+    并发下载可能正在补同一卷。任何条件不满足都回 None，调用方按
+    原样出缺卷诊断，恢复卷一个字节不去碰；成功回副本里的第一卷。
+    """
+    revs = find_rev_files(archive)
+    if not revs or not vol.missing:
+        return None
+    tool = find_rar_tool()
+    if tool is None:
+        return None
+    j = judge_rev(
+        missing=len(vol.missing),
+        rev_count=len(revs),
+        total_volumes=max([*vol.present, *vol.missing]),
+        version=probe_rar_version(tool),
+    )
+    if not j.may_run_unrar:
+        return None
+    check_cancel(should_cancel)
+    workdir.mkdir(parents=True, exist_ok=True)
+    for f in [*vol.paths, *revs]:
+        shutil.copy2(f, workdir / f.name)
+    first_copy = workdir / vol.paths[0].name
+    argv = [tool, "rc", "-y", str(first_copy)]
+    if should_cancel is not None:
+        r = _run_cancellable(
+            argv,
+            timeout=600,
+            stdin_data=None,
+            should_cancel=should_cancel,
+            cwd=str(workdir),
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    else:
+        r = subprocess.run(
+            argv,
+            cwd=str(workdir),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=600,
+            check=False,
+            stdin=subprocess.DEVNULL,
+        )
+    if r.returncode != 0:
+        return None
+    rebuilt = check_volumes(first_copy)
+    if rebuilt is None or not rebuilt.complete:
+        return None
+    return first_copy
+
+
+def _discard_staging_copy(workdir: Path, dest: Path) -> None:
+    """修复副本收尾：空了删空目录，有残留进隔离区，绝不真删（红线1）。"""
+    from gg_agent.core.safety import recycle, remove_empty_tree
+
+    if not workdir.exists():
+        return
+    if not remove_empty_tree(workdir):
+        recycle(workdir, dest.parent / ".quarantine")
+
+
 class UnrarBackend:
     """unrar 外部进程（RAR5 加密/分卷）。Linux 已用官方 UnRAR 7.30 真包验过。"""
 
@@ -742,28 +840,6 @@ class UnrarBackend:
             )
         }
         return errored, text[-2000:]
-
-    def repair_rar(self, archive, dest_dir, password=None, should_cancel=None):
-        """#210：修复——用同目录 .rev 恢复卷重建损坏的 RAR（unrar r）。
-
-        与救援（extract_best_effort 留残文件）不同：修复是先把包本身
-        修好（产出 RESTORED.<原名> 或原地重建），再当正常包提取。
-        没有恢复卷或修复失败返回 (False, 输出)，调用方降级救援。
-        """
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        r = self._run(
-            ["r", "-y", str(archive), str(dest_dir) + os.sep],
-            stdin_text=f"{password}\n" if password else None,
-            should_cancel=should_cancel,
-        )
-        text = (r.stdout + r.stderr)[-2000:]
-        ok = r.returncode == 0 and (
-            "restored" in text.lower()
-            or "repaired" in text.lower()
-            or "修复" in text
-            or "重建" in text
-        )
-        return ok, text
 
     def test(self, archive, password=None, det=None):
         if not self.exe:
@@ -1006,6 +1082,8 @@ class Scheduler:
             version=version,
         )
         d.suggestion = j.message
+        if j.may_run_unrar and find_rar_tool() is None:
+            d.suggestion += "；这台机器只有 unrar，缺卷重建不了——装完整版 rar/WinRAR，或补下缺的卷"
         d.extra = {**d.extra, "rev": j.as_dict()}
         return d
 
@@ -1274,6 +1352,35 @@ class Scheduler:
         archive, det, vol, volume_error = self._resolve(archive)
         fmt = det.format
         if volume_error:
+            # #210：缺卷但有 .rev 恢复卷、这台机器有完整版 rar 且版本门
+            # 过——先在暂存副本里 rc 重建缺的卷，修好了当正常包继续
+            # （递归一次；副本卷齐不会再进这条）。修不动按原样报缺哪卷，
+            # 恢复卷一个字节不去碰。
+            first = None
+            workdir = dest.parent / f".staging-{uuid.uuid4().hex[:8]}"
+            try:
+                first = rebuild_missing_from_rev(archive, vol, workdir, should_cancel)
+            finally:
+                if first is None:
+                    _discard_staging_copy(workdir, dest)
+            if first is not None:
+                try:
+                    result = self.extract(
+                        first,
+                        dest,
+                        password=password,
+                        budget=budget,
+                        recover=recover,
+                        should_cancel=should_cancel,
+                    )
+                finally:
+                    _discard_staging_copy(workdir, dest)
+                if result.warnings is None:
+                    result.warnings = []
+                result.warnings.append(
+                    {"code": "rar_repaired", "message": "已用 .rev 恢复卷重建缺失的分卷"}
+                )
+                return result
             d = self._missing_volume_diagnosis(archive, vol)
             return ExtractResult(archive, fmt, "none", degraded=d.text, diagnosis=d.as_dict())
         # #210：BIN/MDF 判定可剥扇区时走自动转换（剥成 ISO 交给可用后端），
@@ -1429,54 +1536,9 @@ class Scheduler:
             )
             if backend_obj is None:
                 return None
-            # #210：RAR 修复优先——有 .rev 恢复卷先试 unrar r 重建，
-            # 修好了走正常提取；没恢复卷或修不动降级救援（下方原路）。
-            revs = find_rev_files(archive) if want == "unrar" else []
-            if revs and hasattr(backend_obj, "repair_rar"):
-                check_cancel(should_cancel)
-                repaired_dir = staging / "repaired"
-                repaired_dir.mkdir(parents=True, exist_ok=True)
-                ok, rtext = backend_obj.repair_rar(
-                    archive,
-                    repaired_dir,
-                    password,
-                    **self._cancel_kw(backend_obj.repair_rar, should_cancel),
-                )
-                if ok:
-                    fixed = next(repaired_dir.glob("*"), None)
-                    if fixed is not None:
-                        entries2, rc2, text2 = backend_obj.list_tolerant(fixed, password, det)
-                        if entries2:
-                            try:
-                                validate_archive_entries(
-                                    [(e.name, e.size, e.is_link) for e in entries2 if not e.is_dir],
-                                    max_total_bytes=limit,
-                                )
-                                budget_dir = max((dest, attempt), key=lambda p: len(str(p)))
-                                names = plan_names([e.name for e in entries2], str(budget_dir))
-                                backend_obj.extract(fixed, attempt, password, det, names=names)
-                                moved, plan = self._move_products(attempt, dest, limit)
-                                return ExtractResult(
-                                    archive,
-                                    det.format,
-                                    "unrar-repair",
-                                    moved,
-                                    container=det.container,
-                                    name_changes=plan.changes,
-                                    warnings=[
-                                        {
-                                            "code": "rar_repaired",
-                                            "message": "已用 .rev 恢复卷修复 RAR",
-                                        }
-                                    ],
-                                )
-                            except (
-                                PasswordRequired,
-                                SafetyError,
-                                JobCancelled,
-                                BackendUnavailable,
-                            ):
-                                pass  # 修复产物也解不了：降级救援
+            # #210：缺卷重建走 extract 入口的 rc 路径（完整版 rar +
+            # 版本门）；坏卷（卷在但数据坏）的恢复记录修复需要完整
+            # rar 的 r 命令，未接——这里只做如实救援。
             path = source.path(backend_obj)
             entries, rc, text = backend_obj.list_tolerant(path, password, det)
             if not entries:
