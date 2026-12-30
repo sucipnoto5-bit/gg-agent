@@ -1218,4 +1218,8 @@ export const en: Messages = {
   "百度、夸克、123 点图标扫码登录；其余网盘独立登录模块陆续接入，贴分享链接可先试。": "Baidu, Quark, and 123 Pan: click the icon for QR sign-in; standalone sign-in modules for other drives are rolling in — paste a share link to try them for now.",
   "点图标登录，凭证保存后下次免登。Mega 免登录，贴链接直接下。": "Click an icon to sign in; credentials are saved so the next time is instant. Mega needs no sign-in — paste a link and download directly.",
   "网盘与 Telegram 登录": "Cloud drives & Telegram sign-in",
+  "累计游玩": "Total playtime",
+  "不到 1 分钟": "Under a minute",
+  "{m} 分钟": "{m} min",
+  "{h} 小时 {m} 分": "{h} h {m} min",
 };

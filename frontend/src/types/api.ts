@@ -117,6 +117,8 @@ export type GameMetaPatch = Partial<GameMeta> & {
 export type Game = GameEntry & GameMeta & {
   version: string | null;
   exists: boolean;
+  // 时长记账（issue #184）：playtime_sessions 的累计秒；旧侧车无此字段
+  playtime_seconds?: number;
   cover: GameCover;
 };
 export type ScannedGame = GameEntry & { executables: string[] };
