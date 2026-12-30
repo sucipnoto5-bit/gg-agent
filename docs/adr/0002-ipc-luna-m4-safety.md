@@ -16,6 +16,8 @@
 
 ## 决策二：LunaTranslator 集成形态 = 外部进程 + 配置文件驱动
 
+> 状态更新（2026-12-29，#241，superseded-in-part 待 Owner 定性）：本节写的是 GG-Agent 自己的行为边界——GG-Agent 亲手不做注入，把 Luna 当黑盒外部进程这一点不变。LunaTranslator 自身作为独立工具对游戏进程的注入是 Luna 自己的行为（用户自行启用），与 GG-Agent 的集成方式（spawn/配置文件/网络服务）不构成代码链接。分工表与降级顺序见 [translation-boundary.md](../translation-boundary.md)。
+
 - **不注入 GPL DLL 进游戏进程**（许可证最说不清的路，Muse 指出的矛盾点）。
 - GG-Agent 把 LunaTranslator 当**黑盒外部进程**：写它的配置文件/命令行参数 → spawn → 监控。
 - 同理适用所有 GPL 组件（aria2/7-Zip 本来就是 CLI 黑盒，无新增成本）。
