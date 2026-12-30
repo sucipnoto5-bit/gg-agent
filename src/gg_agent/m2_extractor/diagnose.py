@@ -137,7 +137,21 @@ def diagnose(
             "装上 7-Zip 就能解，不用换包",
             text,
         )
-    if _hit(text, ("bcj2", "unsupported method", "unsupportedcompression", "不支持这个包的压缩")):
+    # 同一份 RAR 的不同条目可能同时报 CRC Failed 和 Unsupported Method。
+    # 明确的校验失败要交给下方损坏/救援分支，不能告诉用户「包没坏」。
+    rar_checksum_failed = fmt in ("rar", "rar5") and _hit(
+        text,
+        (
+            "checksum error",
+            "crc failed",
+            "校验和错误",
+            "unrar extract 失败 rc=3:",
+            "unrar list 失败 rc=3:",
+        ),
+    )
+    if not rar_checksum_failed and _hit(
+        text, ("bcj2", "unsupported method", "unsupportedcompression", "不支持这个包的压缩")
+    ):
         return Diagnosis(
             "unsupported_method",
             "包没坏，是压缩方法超出进程内后端的能力（多半是 BCJ2 滤镜）",
@@ -153,7 +167,7 @@ def diagnose(
         )
     if _hit(text, _CORRUPT) or text:
         # 走到这里的未知错误多半也是包的问题，但别说满：code 区分开
-        known = _hit(text, _CORRUPT)
+        known = rar_checksum_failed or _hit(text, _CORRUPT)
         if encrypted and not password_supplied:
             return Diagnosis(
                 "password_required",
