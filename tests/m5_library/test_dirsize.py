@@ -44,7 +44,10 @@ def test_native_path_prefixes_only_long_windows_paths():
         assert dirsize.native_path(long) == long
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Windows 的 chmod 不锁目录，权限跳过场景只在 Unix 可验")
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="Windows 的 chmod 不锁目录、root 无视权限位，权限跳过场景只在 Unix 非 root 可验",
+)
 def test_unreadable_subdir_is_skipped_not_fatal(tmp_path, backend):
     # 目录中途读不了（权限）只跳过那一层，不拖垮整个报告；跑完恢复权限
     locked = tmp_path / "locked"
@@ -59,7 +62,10 @@ def test_unreadable_subdir_is_skipped_not_fatal(tmp_path, backend):
         locked.chmod(0o755)
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Windows 的 chmod 不锁目录，权限跳过场景只在 Unix 可验")
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="Windows 的 chmod 不锁目录、root 无视权限位，权限跳过场景只在 Unix 非 root 可验",
+)
 def test_scan_library_skips_unreadable_game_dir(tmp_path, backend):
     # 单个游戏目录读不了只跳过它，其余照常登记
     ws = Workspace(tmp_path / "ws")
