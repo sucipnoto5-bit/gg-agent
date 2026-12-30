@@ -44,15 +44,16 @@ _MAGIC_MARKERS = [
     (".pfs", b"pf8", "artemis"),
     (".pack", b"PackFile", "qlie"),
     (".pack", b"FilePackVer", "qlie"),
+    (".ypf", b"YPF", "yuris"),
 ]
 
 
 def _has_magic(files: list[Path], suffix: str, magic: bytes) -> bool:
-    checked = 0
+    # 不设个数上限：detect_engine 已全量 rglob，候选文件各读 64 字节
+    # 成本远低于遍历本身；设上限会静默漏判（#199）。
     for f in files:
-        if f.suffix.lower() != suffix or checked >= 32:
+        if f.suffix.lower() != suffix:
             continue
-        checked += 1
         try:
             with f.open("rb") as fh:
                 if fh.read(64).startswith(magic):
@@ -75,7 +76,17 @@ def detect_engine(game_dir: str | Path) -> str:
     root = Path(game_dir)
     if not root.is_dir():
         return "unknown"
-    files = [f for f in root.rglob("*") if f.is_file()]
+    # backup 类目录与 .bak 文件是旧副本，不是当前游戏本体：不参与判定，
+    # 否则 backup/UnityPlayer.dll 会抢判主目录的 Ren'Py（#199）。
+    # patch 目录不排除——合法补丁资源常放那里。
+    files = [
+        f
+        for f in root.rglob("*")
+        if f.is_file()
+        and not f.name.lower().endswith(".bak")
+        and not {"backup", "backups", "bak", "old"}
+        & {part.lower() for part in f.relative_to(root).parts[:-1]}
+    ]
     rels = {f.relative_to(root).as_posix().lower() for f in files}
     names = {f.name.lower() for f in files}
 
@@ -104,19 +115,20 @@ def detect_engine(game_dir: str | Path) -> str:
         return "rpgmaker"
     if "siglusengine.exe" in names or {"scene.pck", "gameexe.dat"} <= names:
         return "siglus"
-    if "rio.arc" in names or "advhd.exe" in names or "advhd.dll" in names or any_suffix(".ws2"):
+    # 裸 .ws2 只是弱证据（脚本残留/同名文件都可能），不单独判 advhd
+    if "rio.arc" in names or "advhd.exe" in names or "advhd.dll" in names:
         return "advhd"
     if "bgi.exe" in names or any(n.startswith("sysprg") and n.endswith(".arc") for n in names):
         return "bgi"
     if "majiro.env" in names or any_suffix(".mjo"):
         return "majiro"
-    if any_suffix(".cst"):
-        return "catsystem"
-    if any(n.startswith("root.pfs") for n in names) or (
+    # .cst 靠 CatScene 魔数（见 _MAGIC_MARKERS），裸后缀不判
+    if any(n == "root.pfs" or (n.startswith("root.pfs.") and n[9:].isdigit()) for n in names) or (
         any_suffix(".ast") and "system.ini" in names
     ):
         return "artemis"
-    if any_suffix(".ypf", ".ybn"):
+    # .ypf 靠 YPF 魔数（见 _MAGIC_MARKERS），裸后缀不判
+    if any_suffix(".ybn"):
         return "yuris"
     if (
         "nscript.dat" in names

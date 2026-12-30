@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from gg_agent.m3_translator.realtime import build_luna_config, detect_engine
+from gg_agent.m3_translator.realtime import _has_magic, build_luna_config, detect_engine
 
 
 def make(tmp_path, name, files: dict[str, bytes]):
@@ -68,6 +68,14 @@ CASES = [
     ("bare_pack", {"game.exe": b"MZ", "data.pack": b"x"}, "unknown"),
     ("bare_int", {"game.exe": b"MZ", "scene.int": b"x"}, "unknown"),
     ("bare_pfs", {"game.exe": b"MZ", "data.pfs": b"x"}, "unknown"),
+    # #199 误判回归：裸后缀/备份残留不判
+    ("bare_ws2", {"game.exe": b"MZ", "dummy.ws2": b"hello"}, "unknown"),
+    ("bare_cst", {"game.exe": b"MZ", "dummy.cst": b"hello"}, "unknown"),
+    ("bare_ypf", {"game.exe": b"MZ", "dummy.ypf": b"hello"}, "unknown"),
+    ("root_pfs_bak_only", {"game.exe": b"MZ", "root.pfs.bak": b"pf8"}, "unknown"),
+    ("root_pfs_split", {"game.exe": b"MZ", "root.pfs.000": b"pf8"}, "artemis"),
+    ("backup_unity_renpy", {"game/archive.rpa": b"x", "backup/UnityPlayer.dll": b"x"}, "renpy"),
+    ("backup_cst_only", {"game.exe": b"MZ", "backup/scene.cst": b"CatScene"}, "unknown"),
 ]
 
 
@@ -86,3 +94,16 @@ def test_new_engines_fall_back_to_luna_auto_hook():
         cfg = build_luna_config(engine)
         assert cfg["engine"] == engine
         assert cfg["hook"] == {"mode": "hook", "special_code": "LUNA-AUTO"}
+
+
+def test_magic_scan_not_truncated_at_32(tmp_path):
+    # #199：魔数文件排在 32 个同后缀文件之后也必须被查到，不静默截断
+    files = []
+    for i in range(40):
+        p = tmp_path / f"a{i:02d}.cst"
+        p.write_bytes(b"hello")
+        files.append(p)
+    real = tmp_path / "z.cst"
+    real.write_bytes(b"CatScene")
+    files.append(real)
+    assert _has_magic(files, ".cst", b"CatScene")
