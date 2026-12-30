@@ -4,6 +4,7 @@ import {
   ShieldCheck, Sparkles, Stethoscope,
 } from "lucide-react";
 import { api, errorText, formatBytes } from "../api";
+import { launchPlanErrorText } from "./launchPlanError";
 import { FriendlyEmptyState, GameCoverCard, PrelaunchReportView, Skeleton } from "../components";
 import { useT } from "../i18n";
 import type {
@@ -181,7 +182,7 @@ export function GameDetails({ game, onManage, onUpdated }: {
     setLaunchError("");
     setLaunchResult(null);
     try { setPlan(await api.launchPlan({ game: game.path })); }
-    catch { setLaunchError(t("启动计划没有生成，请确认游戏目录还在本机后重试。")); }
+    catch (e) { setLaunchError(launchPlanErrorText(e, t("启动计划没有生成，请确认游戏目录还在本机后重试。"))); }
     finally { setLaunching(false); }
   }
   async function confirmLaunch() {
