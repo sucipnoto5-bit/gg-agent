@@ -633,6 +633,7 @@ class SidecarApp:
         SidecarApp 构造时）靠 _ACTIVE_JOB_IDS 豁免，不误杀。
         """
         with db.connect(self.ws.db_path) as conn:
+            playtime.reconcile(conn, self.ws.db_path)
             rows = conn.execute(
                 "SELECT id FROM jobs WHERE status IN ('queued','running')"
             ).fetchall()
@@ -1334,8 +1335,9 @@ class SidecarApp:
                     new_ws = Workspace(root)
                     new_ws.root = root
                     new_ws.db_path = root / "gg_agent.db"
-                    with db.connect(new_ws.db_path):
-                        pass
+                    with db.connect(new_ws.db_path) as conn:
+                        playtime.reconcile(conn, new_ws.db_path)
+                        conn.commit()
                 except (OSError, sqlite3.Error) as e:
                     raise ApiError(
                         422,
@@ -1411,9 +1413,6 @@ class SidecarApp:
 
     def games(self) -> list[dict]:
         with db.connect(self.ws.db_path) as conn:
-            # 时长记账（#184）：顺手对账遗留开放会话（侧车重启的自愈点）
-            playtime.reconcile(conn)
-            conn.commit()
             rows = conn.execute(
                 "SELECT id,name,path,size_mb,save_path,version,maker,title,release_date,"
                 "tags,memo,cover_path FROM installed_games ORDER BY name"
@@ -2297,12 +2296,25 @@ class SidecarApp:
     def launch(self, body: dict) -> dict:
         """按降级链真启动。工具非零退出自动降级下一环；全灭如实报，
         附系统区域提示（只提示不自动改）。成功方案记进每游戏记忆。"""
-        game, game_rel, plan = self._build_launch(body)
+        with self._switch_lock:
+            game, game_rel, plan = self._build_launch(body)
+            db_path = self.ws.db_path
         wait = body.get("wait_seconds", 1.0)
         if not isinstance(wait, (int, float)) or isinstance(wait, bool) or not 0 <= wait <= 10:
             raise _bad("invalid_wait_seconds", "wait_seconds 是 0–10 的数字")
-        result = execute_plan(plan, cwd=str(game), wait_seconds=float(wait))
-        with db.connect(self.ws.db_path) as conn:
+        started_at = playtime.timestamp()
+
+        def track(proc: subprocess.Popen) -> None:
+            try:
+                playtime.watch(db_path, game_rel, proc, started_at=started_at)
+            except (sqlite3.Error, OSError, RuntimeError) as e:
+                # 游戏已经启动，不要让记账失败诱导用户再启动一次。
+                print(f"gg-agent: 本次游玩未能记账（{e}）", file=sys.stderr, flush=True)
+
+        result = execute_plan(
+            plan, cwd=str(game), wait_seconds=float(wait), on_direct_running=track
+        )
+        with db.connect(db_path) as conn:
             if result["launched"]:
                 record_launch_outcome(conn, game_rel, result["tool"], "success")
                 conn.execute(
@@ -2312,13 +2324,6 @@ class SidecarApp:
                 conn.commit()
             elif result["tried"]:
                 record_launch_outcome(conn, game_rel, result["tried"][-1]["tool"], "failure")
-        # 时长记账（#184）：拿到 pid 的真启动开一行会话，探活线程收尾；
-        # 管理员启动器拿不到 pid（result["pid"] 为 None），这类先不记。
-        if result["launched"] and result.get("pid"):
-            with db.connect(self.ws.db_path) as conn:
-                session_id = playtime.open_session(conn, game_rel)
-                conn.commit()
-            playtime.watch(session_id, lambda: db.connect(self.ws.db_path), int(result["pid"]))
         publish_event(
             "launch", {"game": game_rel, "launched": result["launched"], "tool": result["tool"]}
         )
