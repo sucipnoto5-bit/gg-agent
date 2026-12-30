@@ -11,6 +11,7 @@
 
 import os
 import stat
+import sys
 
 import pytest
 
@@ -53,6 +54,39 @@ def test_explicit_exe_wins_over_discovery(tmp_path, monkeypatch):
     assert UnrarBackend(exe=exe).exe == exe
 
 
+# -- 随包内置最优先（零外置依赖，Sato 2026-12-30 拍板）----------------------
+
+
+def test_bundled_dir_wins_over_path_and_system(tmp_path, monkeypatch):
+    """assets/bin 里带了 7z.exe 就用它：系统装没装、PATH 有没有都不影响。"""
+    bundled = make_exe(tmp_path, "bundle/7z.exe")
+    bundle_dir = str(tmp_path / "bundle")
+    monkeypatch.setattr(sched, "_bundled_dirs", lambda: (bundle_dir,))
+    # PATH 与默认目录里都有别的副本：随包的必须赢
+    monkeypatch.setattr(sched.shutil, "which", lambda name: "C:/Program Files/7-Zip/7z.exe")
+    found = discover_exe("7zip-bundled", ("7z", "7zz", "7z.exe"), (r"%ProgramFiles%\7-Zip",))
+    assert found == bundled
+
+
+def test_unrar_bundled_dir_wins(tmp_path, monkeypatch):
+    bundled = make_exe(tmp_path, "bundle/UnRAR.exe")
+    monkeypatch.setattr(sched, "_bundled_dirs", lambda: (str(tmp_path / "bundle"),))
+    monkeypatch.setattr(sched.shutil, "which", lambda name: None)
+    monkeypatch.setattr(sched, "_UNRAR_DEFAULT_DIRS", ())
+    found = discover_exe("unrar-bundled", ("unrar", "UnRAR.exe"), ())
+    assert found == bundled
+
+
+def test_bundled_dirs_cover_frozen_and_dev_layouts():
+    """frozen（侧车同目录/_internal/MEIPASS）与开发态（仓库 assets/bin）都在候选里。"""
+    dirs = sched._bundled_dirs()
+    assert any(d.endswith(os.path.join("assets", "bin")) for d in dirs)
+    if getattr(sys, "frozen", False):
+        exe_dir = os.path.dirname(sys.executable)
+        assert exe_dir in dirs
+        assert os.path.join(exe_dir, "_internal") in dirs
+
+
 # -- 惰性发现：同一个实例，先缺后装 -----------------------------------------
 
 
@@ -60,6 +94,8 @@ def test_backend_recovers_without_reconstruction(tmp_path, monkeypatch):
     """侧车起来之后才装 7-Zip：同一个 Scheduler、同一个后端实例，下个任务就能发现。"""
     monkeypatch.setattr(sched.shutil, "which", lambda name: None)
     monkeypatch.setattr(sched, "_SEVENZIP_DEFAULT_DIRS", ())
+    # 本仓库 vendor 了真 7z.exe，「还没装」前提需打桩
+    monkeypatch.setattr(sched, "_bundled_dirs", lambda: ())
     sched._discovered["7zip"] = None
     sched._next_scan_at["7zip"] = 1 << 30  # 负缓存还在生效期
     backend = SevenZipBackend()
@@ -103,6 +139,7 @@ def test_retry_window_is_one_minute():
 
 def test_default_install_found_while_path_miss_cached(tmp_path, monkeypatch):
     monkeypatch.setattr(sched.shutil, "which", lambda name: None)
+    monkeypatch.setattr(sched, "_bundled_dirs", lambda: ())  # 同上：隔离随包副本
     monkeypatch.setenv("ProgramFiles", str(tmp_path))
     dirs = (sched._SEVENZIP_DEFAULT_DIRS[0],) if os.name == "nt" else ("$ProgramFiles/7-Zip",)
     monkeypatch.setattr(sched, "_SEVENZIP_DEFAULT_DIRS", dirs)
@@ -135,6 +172,7 @@ def test_relative_default_dir_is_ignored(tmp_path, monkeypatch):
     make_exe(tmp_path, "tools/7z.exe")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(sched.shutil, "which", lambda name: None)
+    monkeypatch.setattr(sched, "_bundled_dirs", lambda: ())  # 随包也不给：验证相对目录被拒
     assert discover_exe("k", ("7z.exe",), ("tools",)) is None
 
 
@@ -179,6 +217,8 @@ def test_positive_cache_goes_stale_when_the_file_disappears(tmp_path, monkeypatc
 
 def test_unrar_version_reprobes_when_exe_appears_later(tmp_path, monkeypatch):
     monkeypatch.setattr(sched, "_UNRAR_DEFAULT_DIRS", ())
+    # 本仓库 vendor 了真 UnRAR.exe，「还没装」前提需打桩
+    monkeypatch.setattr(sched, "_bundled_dirs", lambda: ())
     monkeypatch.setattr(sched.shutil, "which", lambda name: None)
     backend = UnrarBackend()
     assert backend.version() is None  # 还没装：按未知处理

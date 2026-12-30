@@ -26,6 +26,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -282,14 +283,38 @@ _UNRAR_DEFAULT_DIRS = (
 )
 
 
+def _bundled_dirs() -> tuple[str, ...]:
+    """随包内置的可执行目录：优先于 PATH 与系统安装目录。
+
+    打包后 7z.exe/UnRAR.exe 经 PyInstaller --add-binary 落在侧车
+    同目录或 _internal（PyInstaller 6 onedir 约定）；开发态用仓库
+    assets/bin/ 里 vendored 的一份。零外置依赖（Sato 2026-12-30
+    拍板）：优先用应用自带的一体化模块，系统装没装都不影响。
+    """
+    dirs: list[str] = []
+    if getattr(sys, "frozen", False):
+        exe_dir = os.path.dirname(sys.executable)
+        dirs.append(exe_dir)
+        dirs.append(os.path.join(exe_dir, "_internal"))
+        # onefile 模式：--add-binary 的文件运行时解到临时目录
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            dirs.append(meipass)
+    source = Path(__file__).resolve()
+    if len(source.parents) >= 4:
+        dirs.append(str(source.parents[3] / "assets" / "bin"))
+    return tuple(dirs)
+
+
 def discover_exe(
     key: str, names: tuple[str, ...], default_dirs: tuple[str, ...] = ()
 ) -> str | None:
-    """按 names 在 PATH 和 default_dirs 里找可执行文件，带缓存。
+    """按 names 找可执行文件：随包内置目录 → PATH → default_dirs，带缓存。
 
-    正缓存只在文件还在时有效（卸载了立刻重找）；负缓存 60 秒，让
-    「装完不用重启」成为事实的同时，不在没有 7-Zip 的机器上每个包
-    扫一遍 PATH。
+    随包目录最优先（每次都看，目录小命中即回，不受负缓存影响）——
+    应用自带的一体化模块，不依赖系统装没装 7-Zip/WinRAR。正缓存只在
+    文件还在时有效（卸载了立刻重找）；负缓存 60 秒，让「装完不用
+    重启」成为事实的同时，不在没有 7-Zip 的机器上每个包扫一遍 PATH。
     """
     cached = _discovered.get(key)
     if cached is not None and os.path.isfile(cached) and os.access(cached, os.X_OK):
@@ -298,7 +323,18 @@ def discover_exe(
     # 只缓存 PATH 未命中；官方安装器不一定改 PATH，默认目录每次都要看。
     scan_path = cached is not None or now >= _next_scan_at.get(key, 0.0)
     found: str | None = None
-    if scan_path:
+    for d in _bundled_dirs():
+        directory = Path(d)
+        if not directory.is_absolute() or not directory.is_dir():
+            continue
+        for name in names:
+            cand = directory / name
+            if cand.is_file() and os.access(cand, os.X_OK):
+                found = str(cand)
+                break
+        if found:
+            break
+    if not found and scan_path:
         for name in names:
             found = shutil.which(name)
             if found:

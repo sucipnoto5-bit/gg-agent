@@ -8,12 +8,12 @@
 - onefile 冷启动要解包到临时目录，慢几百毫秒级；换来的是单文件、
   安装包结构简单。真机若冷启动不可接受，再切 onedir+resources。
 
-py7zr 默认不进包（约 13MB 原生代码，进不进安装包等 Sato 拍板，
-见 pyproject 的 7z 可选组）；拍板要进时加 --with-py7zr 重新打包，
-代码侧本来就是装了才启用，不用改。
+py7zr 默认进包（约 13MB 原生代码）——零外置依赖（Sato 2026-12-30
+拍板），7z.exe/7z.dll/UnRAR.exe 也随包（assets/bin，--add-binary），
+系统装没装 7-Zip/WinRAR 都不影响。调试时可 --without-py7zr 排除。
 
 用法（仓库根目录）：
-    uv run --with pyinstaller python scripts/build_sidecar.py [--with-py7zr]
+    uv run --with pyinstaller python scripts/build_sidecar.py [--without-py7zr]
 产物：src-tauri/binaries/gg-agent-sidecar-<target-triple>[.exe]
 """
 
@@ -51,9 +51,9 @@ def target_triple() -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--with-py7zr",
+        "--without-py7zr",
         action="store_true",
-        help="把 py7zr 一并冻进侧车（默认不进，等 owner 拍板）",
+        help="不把 py7zr 冻进侧车（默认进包——零外置依赖，Sato 2026-12-30 拍板）",
     )
     parser.add_argument(
         "--add-data",
@@ -98,12 +98,18 @@ def main() -> int:
         "--add-data",
         f"{ROOT / 'assets' / 'pwd_dict'};assets/pwd_dict",
     ]
-    if args.with_py7zr:
-        cmd += ["--collect-all", "py7zr"]
-    else:
-        # 没拍板前明确排除，避免 dev 环境装了 py7zr 就被顺手冻进去，
-        # 产物口径随构建机器漂移。
+    if args.without_py7zr:
+        # 明确排除：产物口径随构建机器漂移只在调试时用，发版一律带。
         cmd += ["--exclude-module", "py7zr"]
+    else:
+        cmd += ["--collect-all", "py7zr"]
+    # 随包解压二进制（一体化模块，零外置依赖）：7z.exe+7z.dll+UnRAR.exe
+    # 与侧车同目录（dest=. → PyInstaller 6 onedir 落 _internal），后端
+    # 定位 discover_exe 随包目录最优先。
+    for bin_name in ("7z.exe", "7z.dll", "UnRAR.exe"):
+        src = ROOT / "assets" / "bin" / bin_name
+        if src.is_file():
+            cmd += ["--add-binary", f"{src};."]
     for data in args.add_data:
         cmd += ["--add-data", data]
     cmd.append(str(ROOT / "scripts" / "sidecar_entry.py"))

@@ -7,11 +7,6 @@ name: Release
 
 on:
   workflow_dispatch:
-    inputs:
-      with_py7zr:
-        description: "侧车冻入 py7zr（默认不进，等 owner 拍板）"
-        type: boolean
-        default: false
   push:
     tags: ["v*"]
 
@@ -34,21 +29,15 @@ jobs:
         run: uv python install 3.12
 
       - name: Sync Python deps
-        # py7zr 只在拍板冻入时才装；默认侧车不带它（见 build_sidecar.py）。
+        # 零外置依赖（Sato 2026-12-30 拍板）：py7zr 一律进包，7z.exe/
+        # 7z.dll/UnRAR.exe 从 assets/bin --add-binary 随包（见 build_sidecar.py）。
         shell: pwsh
-        run: |
-          if ("${{ inputs.with_py7zr }}" -eq "true") {
-            uv sync --extra 7z
-          } else {
-            uv sync
-          }
+        run: uv sync --extra 7z
 
       - name: Build sidecar (PyInstaller externalBin)
         shell: pwsh
         run: |
-          $extra = @()
-          if ("${{ inputs.with_py7zr }}" -eq "true") { $extra = @("--with-py7zr") }
-          uv run --with pyinstaller python scripts/build_sidecar.py @extra --add-data "skills;skills" --add-data "src/gg_agent/prompt_data;gg_agent/prompt_data" --add-data "src/gg_agent/catalog_data;gg_agent/catalog_data"
+          uv run --with pyinstaller python scripts/build_sidecar.py --add-data "skills;skills" --add-data "src/gg_agent/prompt_data;gg_agent/prompt_data" --add-data "src/gg_agent/catalog_data;gg_agent/catalog_data"
           Get-ChildItem src-tauri/binaries
 
       - name: Smoke sidecar artifact

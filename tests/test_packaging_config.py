@@ -41,7 +41,19 @@ def test_ci_builds_frontend() -> None:
     assert "npm ci" in ci and "npm run build" in ci and "npm test" in ci
 
 
-def test_sidecar_build_excludes_py7zr_by_default() -> None:
+def test_sidecar_bundles_py7zr_and_binaries_by_default() -> None:
+    # 零外置依赖（Sato 2026-12-30 拍板）：py7zr 与 7z.exe/7z.dll/UnRAR.exe
+    # 默认随包，--without-py7zr 只是调试退出阀。
     script = (ROOT / "scripts" / "build_sidecar.py").read_text(encoding="utf-8")
-    assert "--exclude-module" in script and "py7zr" in script
-    assert "--with-py7zr" in script
+    assert "--collect-all" in script and "py7zr" in script
+    assert "--without-py7zr" in script
+    assert "--add-binary" in script
+    for name in ("7z.exe", "7z.dll", "UnRAR.exe"):
+        assert name in script
+    # vendored 二进制本体在仓库里（构建不依赖构建机装没装 7-Zip）
+    for name in ("7z.exe", "7z.dll", "UnRAR.exe"):
+        assert (ROOT / "assets" / "bin" / name).is_file(), name
+    # 许可证随仓库（LGPL / unRAR 许可合规）
+    assert (ROOT / "assets" / "bin" / "README.md").is_file()
+    assert (ROOT / "docs" / "licenses" / "7-zip.txt").is_file()
+    assert (ROOT / "docs" / "licenses" / "unrar.txt").is_file()
