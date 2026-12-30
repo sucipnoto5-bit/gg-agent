@@ -64,7 +64,7 @@ from gg_agent import __version__
 from gg_agent.agent.acp import AcpError, AgentSessionManager
 from gg_agent.agent.kernel_setup import KernelSetup
 from gg_agent.agent.tools import ConfirmationRequired, ToolRegistry, Workspace
-from gg_agent.core import agent_plans, db, safety
+from gg_agent.core import agent_plans, db, playtime, safety
 from gg_agent.core.cancel import JobCancelled, check_cancel
 from gg_agent.core.crypto import CryptoUnavailable, default_crypto
 from gg_agent.core.safety import SafetyError, recycle, remove_empty_tree
@@ -1411,6 +1411,9 @@ class SidecarApp:
 
     def games(self) -> list[dict]:
         with db.connect(self.ws.db_path) as conn:
+            # 时长记账（#184）：顺手对账遗留开放会话（侧车重启的自愈点）
+            playtime.reconcile(conn)
+            conn.commit()
             rows = conn.execute(
                 "SELECT id,name,path,size_mb,save_path,version,maker,title,release_date,"
                 "tags,memo,cover_path FROM installed_games ORDER BY name"
@@ -1418,6 +1421,7 @@ class SidecarApp:
             locations: dict[int, list[str]] = {}
             for loc in conn.execute("SELECT game_id,path FROM save_locations ORDER BY game_id,id"):
                 locations.setdefault(loc["game_id"], []).append(loc["path"])
+            totals = self._playtime_totals(conn)
         return [
             {
                 "name": r["name"],
@@ -1427,6 +1431,7 @@ class SidecarApp:
                 "save_paths": [self.rel(p) or p for p in locations.get(r["id"], [])],
                 "version": r["version"],
                 "exists": Path(r["path"]).is_dir(),
+                "playtime_seconds": totals.get(self.rel(r["path"]) or r["path"], 0),
                 **self._meta_dict(r),
                 # 列表只报封面来源/尺寸不带图数据，图走单款 meta 接口，
                 # 不然每款游戏的 data URL 会把列表响应撑爆。
@@ -1434,6 +1439,16 @@ class SidecarApp:
             }
             for r in rows
         ]
+
+    # -- 游戏时长聚合（issue #184）------------------------------------------
+    @staticmethod
+    def _playtime_totals(conn) -> dict[str, int]:
+        totals: dict[str, int] = {}
+        for r in conn.execute(
+            "SELECT game_path,SUM(seconds) FROM playtime_sessions GROUP BY game_path"
+        ).fetchall():
+            totals[r[0]] = int(r[1] or 0)
+        return totals
 
     # -- 游戏资料与封面（issue #58）-----------------------------------------
     @staticmethod
@@ -2297,6 +2312,13 @@ class SidecarApp:
                 conn.commit()
             elif result["tried"]:
                 record_launch_outcome(conn, game_rel, result["tried"][-1]["tool"], "failure")
+        # 时长记账（#184）：拿到 pid 的真启动开一行会话，探活线程收尾；
+        # 管理员启动器拿不到 pid（result["pid"] 为 None），这类先不记。
+        if result["launched"] and result.get("pid"):
+            with db.connect(self.ws.db_path) as conn:
+                session_id = playtime.open_session(conn, game_rel)
+                conn.commit()
+            playtime.watch(session_id, lambda: db.connect(self.ws.db_path), int(result["pid"]))
         publish_event(
             "launch", {"game": game_rel, "launched": result["launched"], "tool": result["tool"]}
         )
