@@ -701,6 +701,37 @@ def test_diagnosis_classes(errors, code):
     assert d.message and d.suggestion and errors in d.detail
 
 
+@pytest.mark.parametrize("fmt", ["rar", "rar5"])
+@pytest.mark.parametrize(
+    "errors",
+    [
+        ["unrar: checksum error", "7zip: Unsupported Method"],
+        ["7zip: Unsupported Method", "unrar: checksum error"],
+        ["unrar: a.bin - 校验和错误", "7zip: Unsupported Method"],
+        ["unrar extract 失败 rc=3: 数据错误", "7zip: Unsupported Method"],
+        "ERROR: CRC Failed : b.bin\nERROR: Unsupported Method : c.txt",
+    ],
+)
+def test_rar_checksum_failure_beats_unsupported_method(fmt, errors):
+    result = diagnose.diagnose(errors, fmt=fmt)
+    assert result.code == "archive_corrupt" and result.recoverable
+    assert "BCJ2" not in result.text
+    assert "Unsupported Method" in result.detail
+
+
+def test_rar_mixed_errors_preserve_password_and_missing_volume_priority():
+    errors = "CRC Failed; Unsupported Method"
+    for reason, expected in [
+        ("Wrong password", "password_required"),
+        ("Cannot find volume", "volumes_incomplete"),
+    ]:
+        result = diagnose.diagnose([errors, reason], fmt="rar5")
+        assert result.code == expected and not result.recoverable
+    assert diagnose.diagnose(errors, fmt="rar5", encrypted=True).code == "password_required"
+    assert diagnose.diagnose("Unsupported Method", fmt="rar5").code == "unsupported_method"
+    assert diagnose.diagnose("py7zr: BCJ2", fmt="7z").code == "unsupported_method"
+
+
 def test_disk_full_preflight(tmp_path, monkeypatch):
     arc = tmp_path / "g.zip"
     arc.write_bytes(make_zip({"a.bin": os.urandom(100000)}))
