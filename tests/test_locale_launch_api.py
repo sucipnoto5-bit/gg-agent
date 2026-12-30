@@ -9,6 +9,8 @@ import threading
 
 import pytest
 
+from gg_agent import server
+from gg_agent.core import db, playtime
 from gg_agent.server import make_server
 from tests.fixtures.pe_factory import make_pe
 from tests.m5_library.test_locale_launch import LE_GUID_JA, LR_GUID_JA, make_le, make_lr
@@ -69,6 +71,53 @@ def test_launch_falls_back_and_remembers_success(api):
     assert code == 200 and plan["attempts"][0]["tool"] == "lr"
     assert plan["saved_profile"]["last_tool"] == "lr"
     assert plan["saved_profile"]["last_outcome"] == "success"
+    with db.connect(ws / "gg_agent.db") as conn:
+        assert conn.execute("SELECT COUNT(*) FROM playtime_sessions").fetchone()[0] == 0
+
+
+def test_direct_launch_keeps_counting_across_library_refresh(api, monkeypatch):
+    c, ws = api
+    game = _game(ws)
+    assert c.post("/api/library/scan")[0] == 200
+    build_plan = server.SidecarApp._build_launch
+    watch = playtime.watch
+    threads = []
+
+    def child_plan(app, body):
+        root, rel, plan = build_plan(app, body)
+        # PE 只供体检。用本机 Python 子进程代替游戏，收到结束标记后退出。
+        direct = plan["attempts"][0]
+        assert direct["tool"] == "direct"
+        direct["command"] = [
+            sys.executable,
+            "-I",
+            "-c",
+            "import os, time\nfor _ in range(500):\n"
+            "    if os.path.exists('finished'): break\n    time.sleep(0.02)",
+        ]
+        return root, rel, plan
+
+    def track(*args, **kw):
+        threads.append(watch(*args, **kw))
+
+    monkeypatch.setattr(server.SidecarApp, "_build_launch", child_plan)
+    monkeypatch.setattr(playtime, "watch", track)
+    monkeypatch.setattr(playtime, "timestamp", lambda: "2026-12-29T10:00:00+00:00")
+    try:
+        code, data = c.post(
+            "/api/library/launch", {"game": "games/my-game", "mode": "direct", "wait_seconds": 0}
+        )
+        assert code == 200 and data["result"]["launched"], data
+        assert len(threads) == 1
+        for _ in range(2):
+            assert c.get("/api/library/games")[1]["games"][0]["playtime_seconds"] == 0
+        monkeypatch.setattr(playtime, "timestamp", lambda: "2026-12-29T10:01:30+00:00")
+    finally:
+        (game / "finished").touch()
+        for thread in threads:
+            thread.join(timeout=5)
+    assert not threads[0].is_alive()
+    assert c.get("/api/library/games")[1]["games"][0]["playtime_seconds"] == 90
 
 
 def test_launch_profile_save_get_and_validation(api):

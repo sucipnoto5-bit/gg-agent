@@ -756,12 +756,13 @@ def execute_plan(
     popen=subprocess.Popen,
     platform: str | None = None,
     admin_launcher=None,
+    on_direct_running=None,
 ) -> dict:
     """按降级链依次真启动：工具进程在宽限期内非零退出就降级下一环。
 
     LEProc/LRProc 拉起游戏后自己会退出（退出码 0）；宽限期后还活着
-    也算已启动（不杀它）。游戏本体进程认领/时长是三期的事，这里
-    只报工具进程的 pid 与每一环的结果。
+    也算已启动（不杀它）。直启时可通过 on_direct_running 跟踪子进程；
+    转区工具只报工具本身的 pid，不推断游戏子进程。
     """
     platform = platform or sys.platform
     tried = []
@@ -803,6 +804,9 @@ def execute_plan(
         try:
             exit_code = proc.wait(timeout=wait_seconds)
         except subprocess.TimeoutExpired:
+            # 只把仍在运行的直启进程交给记账端，不把转区启动器当作游戏。
+            if attempt["tool"] == "direct" and on_direct_running is not None:
+                on_direct_running(proc)
             tried.append(
                 {
                     "tool": attempt["tool"],

@@ -11,7 +11,7 @@ import type {
   Game, GameMetaResult, LaunchPlan, LaunchResult, PatchCheckResponse, PatchEdition, PrelaunchReport, VndbMatch,
 } from "../types/api";
 import {
-  launchResultLine, launchToolName, patchAnnotationLine, patchCompatHeadline, unityXunityLine, vndbCandidateLine,
+  launchResultLine, launchToolName, patchAnnotationLine, patchCompatHeadline, playtimeText, unityXunityLine, vndbCandidateLine,
   vndbReleaseLine, vndbSourceNote, vndbStatusLabel, vndbStatusLine, type Page,
 } from "./model";
 
@@ -246,6 +246,7 @@ export function GameDetails({ game, onManage, onUpdated }: {
     <dl><dt>{t("本机状态")}</dt><dd>{game.exists ? t("已安装") : t("目录缺失")}</dd>
       <dt>{t("空间占用")}</dt><dd>{formatBytes(game.size_bytes)}</dd>
       <dt>{t("游戏目录")}</dt><dd>{game.path}</dd>
+      {playtimeText(game.playtime_seconds, t) && <><dt>{t("累计游玩")}</dt><dd>{playtimeText(game.playtime_seconds, t)}</dd></>}
       {game.version && <><dt>{t("版本")}</dt><dd>{game.version}</dd></>}
       {game.maker && <><dt>{t("厂商")}</dt><dd>{game.maker}</dd></>}
       {game.release_date && <><dt>{t("发售日")}</dt><dd>{game.release_date}</dd></>}

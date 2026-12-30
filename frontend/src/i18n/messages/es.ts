@@ -1219,4 +1219,8 @@ export const es: Messages = {
   "百度、夸克、123 点图标扫码登录；其余网盘独立登录模块陆续接入，贴分享链接可先试。": "Baidu, Quark y 123 Pan: pulsa el icono para iniciar sesión por QR; los módulos de inicio de sesión independientes del resto de unidades llegan poco a poco — pega un enlace de descarga para probarlos.",
   "点图标登录，凭证保存后下次免登。Mega 免登录，贴链接直接下。": "Pulsa un icono para iniciar sesión; las credenciales se guardan y la próxima vez será instantáneo. Mega no requiere inicio de sesión: pega un enlace y descarga directamente.",
   "网盘与 Telegram 登录": "Unidades en la nube y inicio de sesión por Telegram",
+  "累计游玩": "Tiempo total de juego",
+  "不到 1 分钟": "Menos de 1 minuto",
+  "{m} 分钟": "{m} min",
+  "{h} 小时 {m} 分": "{h} h {m} min",
 };

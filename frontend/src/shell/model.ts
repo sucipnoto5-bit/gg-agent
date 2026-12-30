@@ -445,6 +445,17 @@ export function translateErrorGuidance(code: string, t: T = tZh): string {
   return t("翻译后端暂时不可用：检查网络或后端配置，稍后重试，或换个后端。");
 }
 
+// 时长记账（issue #184）：秒 → 人话；无记录/0 秒回空串（界面不渲染该行）。
+export function playtimeText(seconds: number | undefined, t: T = tZh): string {
+  const s = Math.max(0, Math.floor(seconds ?? 0));
+  if (s <= 0) return "";
+  if (s < 60) return t("不到 1 分钟");
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (h === 0) return t("{m} 分钟", { m });
+  return t("{h} 小时 {m} 分", { h, m });
+}
+
 export function translateBackendName(kind: string, t: T = tZh): string {
   return {
     ollama: t("Ollama 本地模型"),

@@ -64,7 +64,7 @@ from gg_agent import __version__
 from gg_agent.agent.acp import AcpError, AgentSessionManager
 from gg_agent.agent.kernel_setup import KernelSetup
 from gg_agent.agent.tools import ConfirmationRequired, ToolRegistry, Workspace
-from gg_agent.core import agent_plans, db, safety
+from gg_agent.core import agent_plans, db, playtime, safety
 from gg_agent.core.cancel import JobCancelled, check_cancel
 from gg_agent.core.crypto import CryptoUnavailable, default_crypto
 from gg_agent.core.safety import SafetyError, recycle, remove_empty_tree
@@ -633,6 +633,7 @@ class SidecarApp:
         SidecarApp 构造时）靠 _ACTIVE_JOB_IDS 豁免，不误杀。
         """
         with db.connect(self.ws.db_path) as conn:
+            playtime.reconcile(conn, self.ws.db_path)
             rows = conn.execute(
                 "SELECT id FROM jobs WHERE status IN ('queued','running')"
             ).fetchall()
@@ -1334,8 +1335,9 @@ class SidecarApp:
                     new_ws = Workspace(root)
                     new_ws.root = root
                     new_ws.db_path = root / "gg_agent.db"
-                    with db.connect(new_ws.db_path):
-                        pass
+                    with db.connect(new_ws.db_path) as conn:
+                        playtime.reconcile(conn, new_ws.db_path)
+                        conn.commit()
                 except (OSError, sqlite3.Error) as e:
                     raise ApiError(
                         422,
@@ -1418,6 +1420,7 @@ class SidecarApp:
             locations: dict[int, list[str]] = {}
             for loc in conn.execute("SELECT game_id,path FROM save_locations ORDER BY game_id,id"):
                 locations.setdefault(loc["game_id"], []).append(loc["path"])
+            totals = self._playtime_totals(conn)
         return [
             {
                 "name": r["name"],
@@ -1427,6 +1430,7 @@ class SidecarApp:
                 "save_paths": [self.rel(p) or p for p in locations.get(r["id"], [])],
                 "version": r["version"],
                 "exists": Path(r["path"]).is_dir(),
+                "playtime_seconds": totals.get(self.rel(r["path"]) or r["path"], 0),
                 **self._meta_dict(r),
                 # 列表只报封面来源/尺寸不带图数据，图走单款 meta 接口，
                 # 不然每款游戏的 data URL 会把列表响应撑爆。
@@ -1434,6 +1438,16 @@ class SidecarApp:
             }
             for r in rows
         ]
+
+    # -- 游戏时长聚合（issue #184）------------------------------------------
+    @staticmethod
+    def _playtime_totals(conn) -> dict[str, int]:
+        totals: dict[str, int] = {}
+        for r in conn.execute(
+            "SELECT game_path,SUM(seconds) FROM playtime_sessions GROUP BY game_path"
+        ).fetchall():
+            totals[r[0]] = int(r[1] or 0)
+        return totals
 
     # -- 游戏资料与封面（issue #58）-----------------------------------------
     @staticmethod
@@ -2282,12 +2296,25 @@ class SidecarApp:
     def launch(self, body: dict) -> dict:
         """按降级链真启动。工具非零退出自动降级下一环；全灭如实报，
         附系统区域提示（只提示不自动改）。成功方案记进每游戏记忆。"""
-        game, game_rel, plan = self._build_launch(body)
+        with self._switch_lock:
+            game, game_rel, plan = self._build_launch(body)
+            db_path = self.ws.db_path
         wait = body.get("wait_seconds", 1.0)
         if not isinstance(wait, (int, float)) or isinstance(wait, bool) or not 0 <= wait <= 10:
             raise _bad("invalid_wait_seconds", "wait_seconds 是 0–10 的数字")
-        result = execute_plan(plan, cwd=str(game), wait_seconds=float(wait))
-        with db.connect(self.ws.db_path) as conn:
+        started_at = playtime.timestamp()
+
+        def track(proc: subprocess.Popen) -> None:
+            try:
+                playtime.watch(db_path, game_rel, proc, started_at=started_at)
+            except (sqlite3.Error, OSError, RuntimeError) as e:
+                # 游戏已经启动，不要让记账失败诱导用户再启动一次。
+                print(f"gg-agent: 本次游玩未能记账（{e}）", file=sys.stderr, flush=True)
+
+        result = execute_plan(
+            plan, cwd=str(game), wait_seconds=float(wait), on_direct_running=track
+        )
+        with db.connect(db_path) as conn:
             if result["launched"]:
                 record_launch_outcome(conn, game_rel, result["tool"], "success")
                 conn.execute(
