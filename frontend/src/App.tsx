@@ -1114,6 +1114,7 @@ function TranslatePage({ refreshKey }: { refreshKey: number }) {
   const [backend, setBackend] = useState("");
   const [result, setResult] = useState<TranslateResult | null>(null);
   const [trError, setTrError] = useState("");
+  const [trCode, setTrCode] = useState("");
   const [keyDraft, setKeyDraft] = useState<Partial<Record<TranslateBackendKind, string>>>({});
   const [testNote, setTestNote] = useState<Partial<Record<TranslateBackendKind, string>>>({});
   const [glossaryText, setGlossaryText] = useState("");
@@ -1219,9 +1220,26 @@ function TranslatePage({ refreshKey }: { refreshKey: number }) {
           backend: backend ? (backend as TranslateBackendKind) : undefined,
         }));
       } catch (e) {
+        setTrCode(e instanceof SidecarError ? e.code : "");
         setTrError(e instanceof SidecarError ? translateErrorGuidance(e.code, t) : errorText(e));
       }
     });
+  }
+  // #239 第 2 项：新手吃 409 时不甩裸码也不只给文字——知情后一步开通
+  // 微软免费端点（非官方）并自动重试。不动默认开关：风险在按钮文案里
+  // 明示，点了才算同意。
+  async function enableMicrosoftFreeAndRetry() {
+    setTrError("");
+    try {
+      const items = (info?.backends ?? []).map((b) =>
+        b.kind === "microsoft_free" ? { ...b, enabled: true } : { ...b },
+      );
+      setInfo(await api.translateSave({ backends: items }));
+      setTrCode("");
+      await translateNow();
+    } catch (e) {
+      setTrError(errorText(e));
+    }
   }
   function editBackend(kind: TranslateBackendKind, patch: Partial<TranslateBackendSaveItem>) {
     setInfo((prev) => prev
@@ -1342,7 +1360,17 @@ function TranslatePage({ refreshKey }: { refreshKey: number }) {
             onClick={() => void translateNow()}>
             {busy === "tr" ? t("翻译中…") : t("翻译")}</button>
         </div>
-        {trError && <p role="alert">{trError}</p>}
+        {trError && (
+          <p role="alert">
+            {trError}
+            {trCode === "no_backend_enabled" && (
+              <button className="primary" style={{ marginLeft: 8 }} disabled={busy === "tr"}
+                onClick={() => void enableMicrosoftFreeAndRetry()}>
+                {t("一键启用微软免费端点并重试（非官方免费端点，可能被限流或失效）")}
+              </button>
+            )}
+          </p>
+        )}
         {result && <div>
           <p>{result.translation}</p>
           <p className="muted">

@@ -327,6 +327,7 @@ export const en: Messages = {
   "还没设置工作区，设置好就能用。": "No workspace set yet. Set one and everything works.",
   "还没有可切换的工作区记录。": "No previous workspace to switch to yet.",
   "还没有启用的翻译后端：在下方配置里启用一个（本地 Ollama 或云端 API）。": "No translation backend enabled yet: enable one in the configuration below (local Ollama or a cloud API).",
+  "一键启用微软免费端点并重试（非官方免费端点，可能被限流或失效）": "Enable the Microsoft free endpoint and retry (unofficial free endpoint, may be rate-limited or stop working)",
   "还没有任务。": "No tasks yet.",
   "还没有事件。跑一个下载或解压任务，这里会实时滚。": "No events yet. Run a download or extraction task and it will scroll here live.",
   "还没有收录游戏": "No games collected yet",
