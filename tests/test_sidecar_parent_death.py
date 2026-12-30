@@ -66,8 +66,10 @@ for line in sidecar.stdout:
     if line.startswith("GG_AGENT_PORT="):
         port = int(line.strip().split("=", 1)[1])
         break
-with open(ready_path, "w", encoding="utf-8") as f:
+tmp_ready = ready_path + ".tmp"
+with open(tmp_ready, "w", encoding="utf-8") as f:
     json.dump({"parent_pid": os.getpid(), "sidecar_pid": sidecar.pid, "port": port}, f)
+os.replace(tmp_ready, ready_path)  # 原子落盘：测试见文件即见完整 JSON
 if mode == "watch-exit":
     raise SystemExit(0)
 time.sleep(120)
@@ -156,7 +158,13 @@ def spawn_parent(tmp_path):
         deadline = time.time() + 30
         while time.time() < deadline:
             if ready.exists():
-                info = json.loads(ready.read_text(encoding="utf-8"))
+                try:
+                    info = json.loads(ready.read_text(encoding="utf-8"))
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    # ready 文件可能还没写完（空/半截），等下一轮轮询，
+                    # 不能把写入竞态误报成侧车故障。
+                    time.sleep(0.05)
+                    continue
                 assert info["port"], f"侧车没报端口，看 {log.name}"
                 infos.append(info)
                 # watch-exit 父进程报完 ready 就退，侧车可能已自退，
