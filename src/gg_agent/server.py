@@ -50,6 +50,7 @@ import secrets
 import shlex
 import shutil
 import signal
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -6024,6 +6025,18 @@ def make_server(
             self._dispatch("PATCH")
 
     class SidecarHTTPServer(ThreadingHTTPServer):
+        def server_bind(self):
+            # 标准库 HTTPServer.server_bind 会 getfqdn(host) 反向解析来填
+            # server_name——DNS 劣化或被污染的机器上这一步能卡 30 秒以上
+            # （本机实测），侧车冷启动跟着挂。我们只监听数字回环地址，
+            # 名字没用：跳过反向解析直接绑，server_name 就写绑定的 IP。
+            if self.allow_reuse_address:
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            self.socket.bind(self.server_address)
+            self.server_address = self.socket.getsockname()
+            host, port = self.server_address[:2]
+            self.server_name, self.server_port = host, port
+
         def service_actions(self):
             super().service_actions()
             # 即使没有后续解压请求，事件循环也会回收过期的临时明文。
