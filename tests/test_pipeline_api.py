@@ -108,15 +108,20 @@ def wait_terminal(port, token, deadline=20.0):
     raise AssertionError(f"流水线没在期限内收尾：{last}")
 
 
-def wait_translated(port, token, count, deadline=10.0):
+def wait_batch_submitted(calls, count, deadline=10.0):
+    """等第一批真正提交进后端（calls 在 gate 等待前记录）。
+
+    只等 status=running 不够：那个状态在进循环前就写了，Windows runner
+    上线程调度慢时，「取消→放门」可能在 worker 进循环前就跑完，边界
+    检查直接看到取消标志，断言 (24, 0) 就挂成 (0, 0)。等 calls 满数才
+    证明 worker 已经卡在门里，三个平台时序都确定。
+    """
     end = time.time() + deadline
-    last = {}
     while time.time() < end:
-        code, last = call(port, token, "GET", "/api/translate/pipeline/status")
-        if code == 200 and last.get("translated") == count and last.get("status") == "running":
-            return last
-        time.sleep(0.05)
-    raise AssertionError(f"进度没到 {count}：{last}")
+        if len(calls) >= count:
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"第一批没在期限内提交进后端：{len(calls)}/{count}")
 
 
 def test_pipeline_lifecycle_over_http(tmp_path):
@@ -190,7 +195,7 @@ def test_pipeline_cancel_then_resume_over_http(tmp_path):
             port, token, "POST", "/api/translate/pipeline/start", {"game": "games/demo"}
         )
         assert code == 202, data
-        wait_translated(port, token, 0)  # 第一批正被测试门挡住，还没翻出任何一条
+        wait_batch_submitted(calls, 24)  # 第一批已提交并被测试门挡住，尚未记账
         code, err = call(
             port, token, "POST", "/api/translate/pipeline/start", {"game": "games/demo"}
         )
