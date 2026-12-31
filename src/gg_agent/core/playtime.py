@@ -53,9 +53,20 @@ def open_session(conn: sqlite3.Connection, game_path: str, started_at: str | Non
 
 
 def touch(conn: sqlite3.Connection, session_id: int) -> None:
+    """探活心跳：推进 last_seen 的同时写入 seconds——游戏列表 SUM(seconds)
+    才能反映玩的过程（不然界面上的「累计游玩」要等退出才出现）。"""
+    ts = timestamp()
+    row = conn.execute(
+        "SELECT started_at FROM playtime_sessions WHERE id=? AND ended_at IS NULL",
+        (session_id,),
+    ).fetchone()
+    if row is None:
+        return
+    duration = datetime.fromisoformat(ts) - datetime.fromisoformat(row["started_at"])
+    seconds = max(0, min(int(duration.total_seconds()), MAX_SESSION_SECONDS))
     conn.execute(
-        "UPDATE playtime_sessions SET last_seen=? WHERE id=? AND ended_at IS NULL",
-        (timestamp(), session_id),
+        "UPDATE playtime_sessions SET last_seen=?, seconds=? WHERE id=? AND ended_at IS NULL",
+        (ts, seconds, session_id),
     )
 
 
