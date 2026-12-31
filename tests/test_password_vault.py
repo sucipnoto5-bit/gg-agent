@@ -478,10 +478,15 @@ def test_real_process_default_crypto_path(tmp_path):
     )
     try:
         info = {}
-        for _ in range(3):
+        # 启动输出的行数会变（多工作区后多了两行），读到令牌为止，不按固定行数取
+        for _ in range(10):
             line = proc.stdout.readline().strip()
+            if not line:
+                break
             k, v = line.split("=", 1)
             info[k] = v
+            if "GG_AGENT_TOKEN" in info:
+                break
         c = Client(int(info["GG_AGENT_PORT"]), token=info["GG_AGENT_TOKEN"])
         assert c.get("/api/passwords")[1]["backend"] == {
             "name": "LinuxSecretServiceCrypto",

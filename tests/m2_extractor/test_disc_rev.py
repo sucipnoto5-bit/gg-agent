@@ -356,7 +356,9 @@ def _fake_rar(tmp_path, banner="RAR 7.30 freeware"):
         "#!/bin/sh\n"
         f'echo "$@" >> "{log}"\n'
         'if [ "$1" = "rc" ]; then\n'
-        '  base="$(basename "${@: -1}" .part1.rar)"\n'
+        # 最后一个参数用 for 取，不用 bash 专属的 ${@: -1}：Ubuntu 的 /bin/sh 是 dash
+        "  for last; do :; done\n"
+        '  base="$(basename "$last" .part1.rar)"\n'
         '  printf REBUILT > "${base}.part2.rar"\n'
         "  echo Done\n"
         "  exit 0\n"
