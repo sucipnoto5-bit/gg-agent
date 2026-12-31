@@ -97,6 +97,8 @@ function linkKind(text: string, t: T = tZh): string {
   const value = text.trim();
   if (!value) return "";
   if (/magnet:\?/i.test(value)) return t("识别为磁力链接，点下载即可");
+  if (/^https?:\/\/[^\s]+\.torrent(\?\S*)?$/i.test(value)) return t("识别为种子链接（.torrent），点下载即可");
+  if (/^[^\s"']+\.torrent$/i.test(value)) return t("识别为本地种子文件路径，点下载即可（文件需已存在）");
   if (/(t\.me|telegram\.me)\//i.test(value)) return t("识别为 Telegram 链接，公开频道点下载即可，私有频道需登录");
   if (/(pan\.quark\.cn|pan\.baidu\.com|123pan|123865|mega\.nz|alipan\.com|drive\.uc\.cn|cloud\.189\.cn|yun\.139\.com|115\.com|pan\.xunlei\.com|drive\.google\.com|onedrive\.live\.com|1drv\.ms|dropbox\.com|pikpak\.com)/i.test(value))
     return t("识别为网盘分享链接：可直接点「下载」，或用下方「解析分享」预览文件、转存到自己网盘");
@@ -356,7 +358,7 @@ function DownloadPage({ jobs, onJob, refreshKey, status, initialText, privacy = 
     <>
       <section className="card">
         <h2>{t("贴链接，点下载")}</h2>
-        <p className="muted">{t("磁力、直链、网盘分享、Telegram 链接都行，整段分享文案也可以直接贴。")}</p>
+        <p className="muted">{t("磁力、种子（.torrent）、直链、网盘分享、Telegram 链接都行，整段分享文案也可以直接贴。")}</p>
         {status?.user_notice && <p className="muted">{status.user_notice}</p>}
         <textarea
           rows={3}

@@ -77,11 +77,11 @@ Tauri 桌面壳不走这条路：token 由 Rust 侧车启动时生成，前端�
 | `POST /api/passwords/check` | 逐条试解密，只报哪几条读不了。显式的，因为解密可能弹钥匙串解锁 |
 | `GET /api/jobs` · `GET /api/jobs/<id>` | 任务表落 SQLite 持久化（重启后还在）：`status`/`kind`/`since`/`until` 筛选 + `limit`（默认 100、上限 500）/`offset` 分页，回 `{jobs,total,limit,offset}`；侧车重启时上个进程未跑完的 queued/running 标 `failed`/`interrupted` 可重试 |
 | `POST /api/jobs/<id>/cancel` | 协作式取消：queued 立即 `cancelled`（200），running 置取消事件等检查点停下（202，`cancel_requested=true`）；已 cancelled 幂等 200，done/failed 409。检查点覆盖下载逐块、解压逐成员/子进程 kill/层边界；py7zr 单包内、部署拷贝中途停不下，晚到的取消按 done+说明处理，不假装即时 |
-| `POST /api/jobs/<id>/retry` | 只重试 failed/cancelled，用原参数新建任务带 `retry_of`。密码/提取码不落库：extract 可在 body 带 `password`，网盘任务要把分享文案重新贴在 `text` 里；同步校验不过直接回那个错误，不造注定失败的任务行。社区密码库的开关（`pwd_library` / `share_typed_password`）同样不落库，重试时重新带 |
+| `POST /api/jobs/<id>/retry` | 只重试 failed/cancelled，用原参数新建任务带 `retry_of`。密码/提取码不落库：extract 可在 body 带 `password`，网盘任务要把分享文案重新贴在 `text` 里；磁力/种子任务（#185）链接本身落了 params，直接复用重试，#124 旧任务行没存链接的回 `retry_unsupported`；同步校验不过直接回那个错误，不造注定失败的任务行。社区密码库的开关（`pwd_library` / `share_typed_password`）同样不落库，重试时重新带 |
 | `POST /api/jobs/<id>/share-password` | 把这次解压用的密码分享到社区密码库，只收任务 id。密码取自解压成功时留在侧车内存里的 30 分钟短期凭据；没有凭据 409 `no_offer`，已分享 409 `already_shared`，没配端点 503 `not_configured`，端点在冷静期 503 `cooldown`（message 带冷静期时长，不发请求），服务端没收下 502 `share_failed`（被限速时 message 里带要等多久；其余原因写成人话，不透出内部状态词） |
 | `POST /api/jobs/<id>/remember-password` | 把这次解压用的密码存进本机密码库，站点模式先填压缩包名。已存过 409 `already_remembered`；没有凭证后端 503，不降级明文 |
-| `POST /api/downloads/detect` | 文案里识别直链和网盘链接+提取码 |
-| `POST /api/downloads` · `GET /api/downloads` | 直链下载任务（续传/校验/进度）、任务列表 |
+| `POST /api/downloads/detect` | 文案里识别直链、磁力、.torrent（URL/本机路径）和网盘链接+提取码 |
+| `POST /api/downloads` · `GET /api/downloads` | 直链下载任务（续传/校验/进度）、任务列表。`text` 里的 magnet: / .torrent URL / 本机 .torrent 路径走 aria2 BT 通道（#185）：route=magnet/torrent，元数据与内容合并为一个任务，seed-ratio=0/seed-time=0 下完即停播；只下用户自备链接，不内置资源站不做磁力搜索；没装 aria2c 回 501 `aria2_not_configured`（BT 无标准库回退）。链接本身落 params 供重试；冷门资源等 peers 属实情，任务消息里如实区分元数据/内容两阶段 |
 | `POST /api/downloads/qr/start` · `GET /api/downloads/qr/poll?provider=&qr_id=` | 网盘扫码登录（没配 pan-engine 回 501）：出码回 `{id,image,hint}`，`image` 是 PNG dataURL、可能为空；拿 `id` 轮询，`state` 是 `waiting/scanned/confirmed/expired/rejected`，只有 `confirmed` 算登录生效（带回 `account`，不含令牌） |
 | `GET /api/downloads/qr/status` | 验证码挂起列表 `{pending}`（下载途中网盘要验证码时用），不是扫码登录进度 |
 | `POST /api/cleanup/plan|confirm|execute` | 清理中间文件，可勾选子集，进隔离区 |
@@ -250,11 +250,10 @@ Windows DPAPI 的真存取、GNOME Keyring 的解锁提示和 `clear` 退出码�
 - **LunaTranslator**：引擎检测、配置预览、WebSocket 原文消费端（#87）是真的，一键启动与真游戏原文待 Windows 真机。
 - **在线搜汉化**：没有资源站 fetch 源，501。贴文案解析那半边是真的。
 - **M4 数据修改**：后端还没实现，这轮没放假页面。
-- **磁力/BT 下载**：`download_torrent` 只有库函数（aria2 addUri/addTorrent、
-  下完不播种），侧车端点和 GUI 还没接线；aria2 限速与队列也未实现。
-- **几个后端已接、GUI 入口还没接的**：任务取消/重试、多工作区切换、隔离区
+- **几个后端已接、GUI 入口还没接的**：多工作区切换、隔离区
   存储页卡片——API 都在上面端点表里，前端切片待做，不冒充界面上已有。
 - **Tauri spawn**：Rust 代码写了（见下），没在 Windows 上跑过。
+- **aria2 限速与队列**（#37 提的）：未实现。
 
 ## 多工作区（issue #60）
 
@@ -294,6 +293,11 @@ macOS arm64 上跑通过（2026-12-21，`cargo build --locked --features custom-
 出的调试包，`GG_AGENT_PYTHON` + `GG_AGENT_SRC` 指向仓库）：spawn 命令、读 stdout 三行、
 正常退出收子进程三处都正常。侧车只绑 `127.0.0.1` 随机端口；token 不出现在命令行和
 进程环境里；无 token、错 token 都是 401。Windows 还没有真机跑过。
+
+关窗即退出（#40「关窗回收」项）：正常退出收侧车挂在 `RunEvent::Exit` 与
+`ExitRequested` 两处；Windows 实测关窗（WM_CLOSE/SC_CLOSE）后壳进程可能不走
+Exit，最后一个窗口 `Destroyed` 时显式 `exit(0)` 兜底——三平台口径统一：
+关窗 = 壳退出 = 侧车被收。看门狗仍在壳被强杀（不走正常退出）时兜底。
 
 应用被强杀（崩溃、强制退出）时侧车靠父进程看门狗自退（issue #54）：
 壳 spawn 时设 `GG_AGENT_PARENT_PID=<壳 PID>` + `GG_AGENT_WATCH_STDIN=1`，

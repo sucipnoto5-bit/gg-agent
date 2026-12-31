@@ -71,10 +71,11 @@ describe("任务中心", () => {
     expect(taskActions({ ...example, status: "done" } as Job)).toEqual({ cancel: false, retry: false });
     expect(taskActions(example)).toEqual({ cancel: true, retry: false });
   });
-  it("磁力任务（链接不落库）不给重试按钮，回下载页重贴", () => {
+  it("磁力/种子任务链接已落库（#185）给重试按钮；与直链同规", () => {
     const magnet = { ...example, route: "magnet", status: "failed" } as Job;
-    expect(taskActions(magnet)).toEqual({ cancel: false, retry: false });
-    expect(taskDetail({ ...magnet, status: "cancelled" } as Job)).toContain("对应页面");
+    expect(taskActions(magnet)).toEqual({ cancel: false, retry: true });
+    expect(taskDetail({ ...magnet, status: "cancelled" } as Job)).toContain("可以重试");
+    expect(taskActions({ ...example, route: "torrent", status: "failed" } as Job).retry).toBe(true);
     expect(taskActions({ ...example, route: "direct", status: "failed" } as Job).retry).toBe(true);
     expect(taskActions({ ...example, route: null, status: "cancelled" } as Job).retry).toBe(true);
   });

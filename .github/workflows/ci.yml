@@ -56,6 +56,43 @@ jobs:
           path: htmlcov/
           if-no-files-found: ignore
 
+  lint-test-linux:
+    name: Lint + Test (Python, Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync --group dev
+
+      - name: Lint (ruff)
+        run: uv run ruff check src/ tests/ scripts/
+
+      - name: Format check (ruff)
+        run: uv run ruff format --check src/ tests/ scripts/
+
+      - name: Test (pytest + coverage)
+        shell: bash
+        run: |
+          # 同 Windows 那项：失败时把 FAILED/ERROR 行写成 annotation
+          set +e
+          set +o pipefail
+          uv run pytest tests/ -v --tb=line --cov=src/gg_agent --cov-report=term-missing 2>&1 | tee pytest.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" -ne 0 ]; then
+            grep -E '^(FAILED|ERROR) |^tests/.*:[0-9]+: ' pytest.log | sed 's/%/%25/g' |
+              while IFS= read -r line; do echo "::error::$line"; done
+          fi
+          exit "$code"
+
   frontend:
     name: Frontend (typecheck + vitest + build)
     runs-on: ubuntu-latest
