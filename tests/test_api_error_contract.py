@@ -42,6 +42,7 @@ API_ERROR_CODES = [
     "already_remembered",
     "already_shared",
     "archive_gone",
+    "aria2_not_configured",
     "body_too_large",
     "clipboard_cloud_confirm_required",
     "clipboard_no_backend_enabled",

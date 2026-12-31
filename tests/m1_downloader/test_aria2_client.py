@@ -2,10 +2,13 @@
 
 import shutil
 import threading
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from gg_agent.core.cancel import JobCancelled
 from gg_agent.m1_downloader import aria2_client
 from gg_agent.m1_downloader.aria2_client import Aria2Error, download_url
 
@@ -83,11 +86,94 @@ def test_download_via_aria2_rpc(tmp_path):
 
 @needs_aria2
 def test_download_torrent_smoke(tmp_path):
-    """magnet/种子入口存在且会启动会话；真种子数据流由 Muse Linux 真测。"""
+    """magnet/种子入口存在且会启动会话；真种子数据流由真机种子项验证。"""
+    phases = []
     with pytest.raises(Aria2Error):
         # 无效磁力链接：aria2 会一直等 DHT/peer，直到超时——这里用短超时验证链路
         aria2_client.download_torrent(
             "magnet:?xt=urn:btih:0000000000000000000000000000000000000000",
             tmp_path / "bt",
+            on_phase=phases.append,
             timeout=5,
         )
+    # magnet 的会话从元数据阶段开始（#185）：还没拿到 peers 就超时，
+    # 阶段停在 metadata，不会谎报成 content
+    assert phases and phases[0] == "metadata"
+
+
+def test_bt_options_stop_seeding():
+    """seed-ratio=0 / seed-time=0 双保险（#185）：下完即停播，不做种。"""
+    opts = aria2_client._bt_options()
+    assert opts["seed-ratio"] == "0"
+    assert opts["seed-time"] == "0"
+
+
+def test_download_torrent_rejects_bad_source(tmp_path, monkeypatch):
+    """三类坏输入（缺 btih / 非 .torrent URL / 本地文件不存在）入口即拒。"""
+    monkeypatch.setattr(aria2_client, "aria2_available", lambda: True)
+    with pytest.raises(Aria2Error, match="btih"):
+        aria2_client.download_torrent("magnet:?tr=no-hash-here", tmp_path)
+    with pytest.raises(Aria2Error, match=r"\.torrent"):
+        aria2_client.download_torrent("https://example.com/blob.zip", tmp_path)
+    with pytest.raises(Aria2Error, match="不存在"):
+        aria2_client.download_torrent(str(tmp_path / "missing.torrent"), tmp_path)
+
+
+class _FakeProc:
+    """Popen 替身：进程一直活着，wait 立刻返回。"""
+
+    def __init__(self):
+        self.returncode = None
+
+    def poll(self):
+        return None
+
+    def wait(self, timeout=None):
+        return 0
+
+    def terminate(self):
+        pass
+
+    def kill(self):
+        pass
+
+
+def test_rpc_call_bypasses_system_proxy():
+    """aria2 RPC 只打本机回环（真机 e2e 抓到代理环境变量把 127.0.0.1
+    送进系统代理回 502）：opener 里不许有任何代理 handler。"""
+    proxy_handlers = [
+        h
+        for h in aria2_client._LOOPBACK_OPENER.handlers
+        if isinstance(h, urllib.request.ProxyHandler)
+    ]
+    # 显式 ProxyHandler({}) 顶掉默认代理 handler 后，空表不注册任何
+    # 代理方法，add_handler 直接不收——opener 永远直连
+    assert proxy_handlers == []
+
+
+def test_rpc_add_honours_cancel_during_submit(tmp_path, monkeypatch):
+    """RPC 未就绪的重试窗口同样响应取消：抛 JobCancelled，不干等 30 秒
+    落成 failed（真机 e2e 抓到：种子任务取消卡到提交超时变 failed）。"""
+    monkeypatch.setattr(aria2_client, "aria2_available", lambda: True)
+    conf = tmp_path / "a.conf"
+    conf.write_text("rpc-secret=s\n", encoding="utf-8")
+    monkeypatch.setattr(
+        aria2_client, "_spawn", lambda dest_dir, extra_conf: (_FakeProc(), 1, "s", conf)
+    )
+    attempted = []
+
+    def refused(port, secret, method, params):
+        attempted.append(method)  # 第一轮提交动作先发生，第二轮才取消
+        raise urllib.error.URLError("connection refused")
+
+    monkeypatch.setattr(aria2_client, "_rpc_call", refused)
+    with pytest.raises(JobCancelled):
+        aria2_client.download_torrent(
+            "magnet:?xt=urn:btih:" + "0" * 40,
+            tmp_path / "bt",
+            should_cancel=lambda: len(attempted) >= 1,
+            timeout=60,
+        )
+    assert attempted[0] == "aria2.addUri"  # 提交动作先发生，第二轮被取消截停
+    assert "aria2.forceShutdown" in attempted  # 收尾也走了 RPC（异常被 suppress）
+    assert conf.read_text(encoding="utf-8") != "rpc-secret=s\n"  # 收尾抹了 secret
