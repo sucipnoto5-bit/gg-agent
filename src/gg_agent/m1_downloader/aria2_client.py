@@ -9,11 +9,12 @@ ps 读到；--conf-path 同时隔离用户 ~/.aria2 配置）。JSON-RPC addUri 
 轮询 tellStatus 直到完成/失败，结束后 shutdown 收进程（terminate →
 wait → kill 全链）。
 
-BT/磁力（第三项）：magnet: 与 .torrent URL 走 addUri（元数据 gid 的
-followedBy 会带出内容下载 gid，逐级跟进）；本地 .torrent 走 addTorrent
-（base64）。seed-time=0 下完即停播。注意：download_torrent 目前是库
-函数，侧车端点未接线（跟进 #39）；#37 提的限速与队列也未实现，验收
-口径不含。
+BT/磁力（第三项，#185 接线）：magnet: 与 .torrent URL 走 addUri（元数据
+gid 的 followedBy 会带出内容下载 gid，逐级跟进）；本地 .torrent 走
+addTorrent（base64）。seed-ratio=0 / seed-time=0 下完即停播。侧车
+POST /api/downloads 已接（magnet/.torrent URL/本地 .torrent 路径），
+入队/进度/取消/重试走 /api/jobs；元数据与内容两阶段在同一任务里，
+on_phase 回调如实区分。#37 提的限速与队列仍未实现，验收口径不含。
 """
 
 from __future__ import annotations
@@ -47,6 +48,11 @@ BT_MAX_PEERS = 100
 
 class Aria2Error(RuntimeError):
     """aria2 下载失败：errorMessage 如实透传，不吞不猜。"""
+
+
+# 本机 RPC 专用 opener：显式传 ProxyHandler({}) 会顶掉默认代理 handler
+# （空表不注册任何代理方法），请求永不读 http_proxy/https_proxy 环境变量
+_LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def aria2_available() -> bool:
@@ -134,7 +140,9 @@ def download(
 
     proc, port, secret, conf = _spawn(dest_dir, extra_conf=["--continue=true"])
     try:
-        gid = _rpc_add(proc, port, secret, url, part_name, connections, bt=False)
+        gid = _rpc_add(
+            proc, port, secret, url, part_name, connections, bt=False, should_cancel=should_cancel
+        )
         st = _wait_complete(proc, port, secret, gid, on_progress, timeout, should_cancel)
         part = Path(st["files"][0]["path"]) if st.get("files") else dest_dir / part_name
         if not part.exists():
@@ -153,13 +161,16 @@ def download_torrent(
     dest_dir: str | Path,
     *,
     on_progress=None,
+    on_phase=None,
     timeout: float | None = None,
     should_cancel=None,
 ) -> list[Path]:
     """BT/磁力下载：magnet:?xt=… / .torrent 的 URL / 本地 .torrent 路径。
 
-    aria2 内置 BT/DHT；seed-time=0 下完即停播。返回落盘的文件列表。
-    库函数：侧车端点未接线（#39 跟进）。
+    aria2 内置 BT/DHT；seed-ratio=0 / seed-time=0 下完即停播。返回落盘
+    的文件列表。on_phase("metadata"|"content")：magnet 先下元数据再进
+    内容（followedBy 换 gid），.torrent 直接进内容——两阶段在同一会话，
+    调用方据此在同一任务里如实展示阶段。
     """
     if not aria2_available():
         raise Aria2Error("aria2c 不在 PATH 上")
@@ -180,11 +191,31 @@ def download_torrent(
         torrent_b64 = base64.b64encode(local.read_bytes()).decode()
         torrent = ""  # 内容走 addTorrent，不再给 URL
 
-    proc, port, secret, conf = _spawn(dest_dir, extra_conf=["--seed-time=0"])
+    proc, port, secret, conf = _spawn(dest_dir, extra_conf=["--seed-ratio=0", "--seed-time=0"])
     try:
-        gid = _rpc_add(proc, port, secret, torrent, "", 0, bt=True, torrent_b64=torrent_b64)
+        gid = _rpc_add(
+            proc,
+            port,
+            secret,
+            torrent,
+            "",
+            0,
+            bt=True,
+            torrent_b64=torrent_b64,
+            should_cancel=should_cancel,
+        )
+        # magnet 的第一个 gid 是元数据下载，followedBy 带出的才是内容；
+        # .torrent（URL 或本地）addUri/addTorrent 直接就是内容下载。
         st = _wait_complete(
-            proc, port, secret, gid, on_progress, timeout, should_cancel=should_cancel
+            proc,
+            port,
+            secret,
+            gid,
+            on_progress,
+            timeout,
+            should_cancel=should_cancel,
+            on_phase=on_phase,
+            phase="metadata" if torrent.startswith("magnet:") else "content",
         )
         root = dest_dir.resolve()
         files = []
@@ -243,8 +274,12 @@ def _clamp_connections(connections: int) -> int:
 
 
 def _bt_options() -> dict:
-    """磁力/BT 同理提速：peer 上限放宽，web seed 走多连接分段。"""
+    """磁力/BT 同理提速：peer 上限放宽，web seed 走多连接分段。
+
+    seed-ratio=0 / seed-time=0：下完即停播，不在用户机器上做种。
+    """
     return {
+        "seed-ratio": "0",
         "seed-time": "0",
         "bt-max-peers": str(BT_MAX_PEERS),
         "max-connection-per-server": str(DEFAULT_CONNECTIONS),
@@ -253,11 +288,21 @@ def _bt_options() -> dict:
     }
 
 
-def _rpc_add(proc, port, secret, url, out, connections, bt=False, torrent_b64=None):
-    """等 RPC 就绪后提交下载，返回 gid。连接被拒等下一轮，进程死了如实报错。"""
+def _rpc_add(
+    proc, port, secret, url, out, connections, bt=False, torrent_b64=None, should_cancel=None
+):
+    """等 RPC 就绪后提交下载，返回 gid。连接被拒等下一轮，进程死了如实报错。
+
+    提交窗口（≤30s）同样响应取消：否则取消请求要干等超时，最后落成
+    failed 而不是 cancelled。
+    """
     deadline = time.time() + 30
     last = ""
     while time.time() < deadline:
+        if should_cancel is not None and should_cancel():
+            from gg_agent.core.cancel import JobCancelled
+
+            raise JobCancelled()
         if proc.poll() is not None:
             raise Aria2Error(f"aria2c 启动后立刻退出 rc={proc.returncode}")
         try:
@@ -287,15 +332,29 @@ def _rpc_add(proc, port, secret, url, out, connections, bt=False, torrent_b64=No
     raise Aria2Error(f"aria2 RPC 30 秒未就绪：{last}")
 
 
-def _wait_complete(proc, port, secret, gid, on_progress, timeout, should_cancel=None) -> dict:
+def _wait_complete(
+    proc,
+    port,
+    secret,
+    gid,
+    on_progress,
+    timeout,
+    should_cancel=None,
+    on_phase=None,
+    phase="content",
+) -> dict:
     """轮询 tellStatus 直到完成/失败/移除，返回最终状态。
 
     magnet/.torrent 的元数据 gid 完成时经 followedBy 带出内容下载 gid，
-    逐级跟进（可能多级）。RPC 业务错误（gid 失效/鉴权失败）当场抛，
-    不拖成超时。
+    逐级跟进（可能多级）。on_phase 在会话开始与元数据→内容切换时触发，
+    让调用方在同一任务里如实区分两个阶段。RPC 业务错误（gid 失效/
+    鉴权失败）当场抛，不拖成超时。
     """
     deadline = time.time() + timeout if timeout else None
     last_call = 0.0
+    if on_phase is not None:
+        with contextlib.suppress(Exception):  # 阶段回调不能杀正事
+            on_phase(phase)
     pending, seen = gid, {gid}
     while deadline is None or time.time() < deadline:
         if should_cancel is not None and should_cancel():
@@ -331,6 +390,10 @@ def _wait_complete(proc, port, secret, gid, on_progress, timeout, should_cancel=
                 return st
             seen.update(nxt)  # 元数据完 → 内容下载在后续 gid，切过去继续等
             pending = nxt[0]
+            if on_phase is not None and phase != "content":
+                phase = "content"
+                with contextlib.suppress(Exception):
+                    on_phase(phase)
         # 轮询别太密：tellStatus 在 aria2 单线程事件循环里处理，50ms 一次
         # 实测把 16 连接吞吐拖慢约 2.5 倍（#169）；250ms 取消仍够及时。
         time.sleep(0.25)
@@ -345,7 +408,10 @@ def _rpc_call(port: int, secret: str, method: str, params: list) -> dict | str:
         ).encode(),
         headers={"Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    # aria2 RPC 永远是本机回环，绝不走系统代理：代理环境变量（http_proxy
+    # 等）会把 127.0.0.1 的请求送进 Clash，真机 e2e 实测返回 502 让会话
+    # 卡「RPC 未就绪」30 秒（2026-12-31）。
+    with _LOOPBACK_OPENER.open(req, timeout=30) as resp:
         data = json.load(resp)
     if "error" in data:
         raise Aria2Error(data["error"].get("message", "aria2 RPC 错误"))
