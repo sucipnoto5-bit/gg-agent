@@ -20,6 +20,7 @@ py7zr 默认进包（约 13MB 原生代码）——零外置依赖（Sato 2026-1
 from __future__ import annotations
 
 import argparse
+import hashlib
 import platform
 import shutil
 import subprocess
@@ -29,6 +30,38 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BINARIES = ROOT / "src-tauri" / "binaries"
 NAME = "gg-agent-sidecar"
+BUNDLED_BIN_NAMES = ("7z.exe", "7z.dll", "UnRAR.exe")
+
+
+def verify_bin_manifest() -> None:
+    """构建前核对随包二进制的 SHA256（assets/bin/SHA256SUMS.txt）。
+
+    清单缺失或哈希不符直接失败——二进制被换过一个字节都不出包；
+    7z.exe 与 7z.dll 必须成对同版本（混版本解压会崩）。
+    """
+    bin_dir = ROOT / "assets" / "bin"
+    manifest = bin_dir / "SHA256SUMS.txt"
+    if not manifest.is_file():
+        raise SystemExit(f"缺 {manifest}：随包二进制必须有 SHA256 清单")
+    seen: set[str] = set()
+    for line in manifest.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        expected, sep, name = line.partition(" ")
+        name = name.strip()
+        if not sep or not expected or not name or len(expected) != 64:
+            raise SystemExit(f"{manifest} 格式不对：{line!r}（应为 SHA256<两个空格>文件名）")
+        src = bin_dir / name
+        if not src.is_file():
+            raise SystemExit(f"{manifest} 列了 {name}，但 {src} 不存在")
+        actual = hashlib.sha256(src.read_bytes()).hexdigest()
+        if actual != expected.lower():
+            raise SystemExit(f"{name} 哈希不符：清单 {expected}，实际 {actual}——出包前必须查清来源")
+        seen.add(name)
+    missing = [n for n in BUNDLED_BIN_NAMES if n not in seen]
+    if missing:
+        raise SystemExit(f"{manifest} 没覆盖随包必备文件：{', '.join(missing)}")
 
 
 def target_triple() -> str:
@@ -65,6 +98,10 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    # 随包二进制先过哈希清单再出包；许可证原文随包（LGPL-2.1 / unRAR
+    # 许可要求再分发时附带，落 _internal/docs/licenses）。
+    verify_bin_manifest()
+
     triple = target_triple()
     exe_suffix = ".exe" if sys.platform.startswith("win") else ""
     out_name = f"{NAME}-{triple}{exe_suffix}"
@@ -97,6 +134,8 @@ def main() -> int:
         "gg_agent.core.migrations",
         "--add-data",
         f"{ROOT / 'assets' / 'pwd_dict'};assets/pwd_dict",
+        "--add-data",
+        f"{ROOT / 'docs' / 'licenses'};docs/licenses",
     ]
     if args.without_py7zr:
         # 明确排除：产物口径随构建机器漂移只在调试时用，发版一律带。
@@ -106,7 +145,7 @@ def main() -> int:
     # 随包解压二进制（一体化模块，零外置依赖）：7z.exe+7z.dll+UnRAR.exe
     # 与侧车同目录（dest=. → PyInstaller 6 onedir 落 _internal），后端
     # 定位 discover_exe 随包目录最优先。
-    for bin_name in ("7z.exe", "7z.dll", "UnRAR.exe"):
+    for bin_name in BUNDLED_BIN_NAMES:
         src = ROOT / "assets" / "bin" / bin_name
         if src.is_file():
             cmd += ["--add-binary", f"{src};."]

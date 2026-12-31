@@ -8,7 +8,11 @@ Sato 2026-12-30 拍板：应用零外置依赖——这三个文件随安装包�
 |---|---|---|---|
 | 7z.exe | C:/Program Files/7-Zip（未修改原样分发） | 25.01 (x64) | BCJ2/图种/自解压/分卷等全格式兜底 |
 | 7z.dll | 同上 | 25.01 | 7z.exe 的编解码依赖，必须同目录 |
-| UnRAR.exe | C:/Program Files/WinRAR（未修改原样分发） | WinRAR 附带 | rar/rar5 解包与恢复记录修复 |
+| UnRAR.exe | C:/Program Files/WinRAR（未修改原样分发） | WinRAR 附带 | rar/rar5 解包（只读；不做恢复记录修复） |
+
+UnRAR.exe 是只读解压工具，做不了恢复记录修复（`r`）和 .rev 缺卷重建
+（`rc`）——那是完整版 Rar.exe/WinRAR 的能力，**不随包**。用户本机装了
+WinRAR 时缺卷重建才会启用（版本过 `judge_rev` 安全门）。
 
 ## 许可证合规
 
@@ -21,5 +25,8 @@ Sato 2026-12-30 拍板：应用零外置依赖——这三个文件随安装包�
 
 ## 升级方式
 
-从官方渠道取新版未修改二进制覆盖本目录，并在上表更新版本号；
-不许改动二进制本体（保持许可合规）。
+从官方渠道取新版未修改二进制覆盖本目录，重算 SHA256 并更新
+`SHA256SUMS.txt`（构建时逐个核对，不符直接拒绝出包；7z.exe 与
+7z.dll 必须成对同版本）；不许改动二进制本体（保持许可合规）。
+本地核对：`shasum -a 256 7z.exe 7z.dll UnRAR.exe`，或
+`sha256sum -c SHA256SUMS.txt`（GNU coreutils）。
