@@ -82,8 +82,33 @@ uv run gg-agent pipeline /path/to/workspace /path/to/game.zip demo \
 补丁只写入新建的 `game/tl/gga_zh_hans/localization.rpy`，不覆盖已有语言目录。
 引擎可用 `RENPY_LANGUAGE=gga_zh_hans` 选择该语言（游戏自己的 `config.language`
 可能有更高优先级）；若要撤销，在关闭游戏后把整个 `gga_zh_hans` 目录移到 `game/`
-之外，连同 Ren'Py 可能生成的 `.rpyc` 一起移走。当前不处理字体、图片内文字，
-也未接桌面任务队列、断点续跑或启动器自动选语言。
+之外，连同 Ren'Py 可能生成的 `.rpyc` 一起移走。当前不处理字体、图片内文字；
+CLI 本身是单次执行，断点续跑在下面的侧车整包流水线里；桌面任务队列与
+启动器自动选语言未接。
+
+## Ren'Py 整包机翻流水线（侧车，#240 T1）
+
+启动前批量出中文版：扫描游戏目录定位 `game/tl/<模板>/` 翻译模板，经翻译
+后端批量机翻，写回独立的 `gga_<目标>` 语言目录。与 Luna 实时线完全独立
+（见 `docs/translation-boundary.md`：整包机翻属内置层批量线）：只读模板、
+只新增文件，不启动游戏、不碰运行时文本。
+
+- 断点续翻：逐条进度落工作区库；侧车重启（上个进程留下的 running 会对账成
+  interrupted）、取消或部分失败后重新开始，只补没翻完的条目，已翻好的不重翻。
+- 部分失败如实计数：哪条失败记哪条，整包绝不带失败条目写回补丁。
+- 回滚：把游戏里的 `gga_<目标>` 目录整体移进工作区 `backups/translate-pipeline/`
+  （只移动不删除），游戏回到打补丁前状态；回滚后重新开始用已存译文直接重装。
+- 抽检：完成后随机抽 N 条原文/译文供人工核对；机器翻译质量要人看过才算数。
+
+侧车端点：`POST /api/translate/pipeline/start`（`game`=工作区相对路径、
+`target`=目标语言、`backend`=内置后端名、`template` 可省——只有一个模板时
+自动选定）、`GET /api/translate/pipeline/status`（阶段/已翻/总数/失败数，
+可轮询）、`POST .../cancel`（协作式：当前批次收尾后停）、`POST .../rollback`、
+`GET .../sample?count&seed`。进度同时经 SSE `translate_pipeline` 事件广播。
+
+翻译后端默认走内置翻译层，要先在翻译设置里启用并配置（未启用回 409 明说，
+不静默换后端）。当前不做：GUI 界面、RPG Maker 等其他引擎、字体/图片内文字。
+真游戏样本验证归后续（本机回归全部用假后端，不调网络）。
 
 Mac 无窗口回归：`uv run pytest tests/m3_translator/test_renpy_patch.py`。
 样例经过本地 HTTP 下载、解压入库及补丁生成，模型响应为测试替身；该回归不代替

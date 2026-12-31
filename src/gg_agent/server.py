@@ -102,6 +102,7 @@ from gg_agent.m2_extractor.passwords import (
 from gg_agent.m2_extractor.scheduler import PasswordRequired, Scheduler
 from gg_agent.m2_extractor.volume_hash import verify_checklist
 from gg_agent.m2_extractor.volumes import apply_volume_repair, archive_stem, plan_volume_repair
+from gg_agent.m3_translator import pipeline as renpy_pipeline
 from gg_agent.m3_translator.auto_enable import match_to_route
 from gg_agent.m3_translator.builtin import (
     BACKEND_KINDS,
@@ -217,6 +218,8 @@ JOB_KINDS = ("extract", "download")
 # 本进程真在跑的任务 id：启动对账时豁免，免得同进程第二个 SidecarApp
 # 把第一个正在跑的任务误标中断。跨进程靠状态本身（上个进程已死）。
 _ACTIVE_JOB_IDS: set[str] = set()
+# 整包机翻流水线（#240）同理：本进程真在跑的 run_id，对账时豁免。
+_ACTIVE_PIPELINE_IDS: set[str] = set()
 
 # SSE 订阅者：每个连接一个队列；publish_event 广播进度事件
 _SUBSCRIBERS: set[queue.Queue] = set()
@@ -402,6 +405,7 @@ class SidecarApp:
         locale_search_dirs: list | None = None,
         vndb_client=None,
         agent_env: dict | None = None,
+        pipeline_translator=None,
     ):
         workspace.root = workspace.root.resolve()  # DB 路径与四区校验要同一个基准
         workspace.db_path = workspace.root / "gg_agent.db"
@@ -483,6 +487,12 @@ class SidecarApp:
         self._translate_context_lock = threading.Lock()
         self._clipboard: ClipboardWatcher | None = None
         self._ocr = OcrSource()
+        # Ren'Py 整包机翻流水线（#240 T1）：批量译文函数生产默认从内置翻译层
+        # 构造；测试注入假后端（pipeline_translator），绝不真调网络。
+        self._pipeline_translator = pipeline_translator
+        self._pipeline = None
+        self._pipeline_thread: threading.Thread | None = None
+        self._pipeline_lock = threading.Lock()
         # ACP Agent 内核（issue #56）：会话管理器常驻，内核子进程按会话起。
         # agent_env 注入点给测试（指向 mock ACP agent）；生产读进程环境。
         self._agent = AgentSessionManager(workspace.root, publish=publish_event, env=agent_env)
@@ -684,6 +694,10 @@ class SidecarApp:
                     ),
                 )
             conn.commit()
+        # 整包机翻流水线（#240）的对账：上个进程留下的 running 标 interrupted，
+        # 表是迁移 012 建的；老库缺表不该拖垮上面的任务对账，单独兜住。
+        with contextlib.suppress(sqlite3.OperationalError):
+            renpy_pipeline.reconcile_interrupted(self.ws.db_path, active_ids=_ACTIVE_PIPELINE_IDS)
 
     def _new_job(
         self, kind: str, label: str, params: dict | None = None, retry_of: str | None = None
@@ -4825,6 +4839,195 @@ class SidecarApp:
             source="backend_test",
         )
 
+    # -- Ren'Py 整包机翻流水线（issue #240 T1） ---------------------------
+    # 启动前批量翻译 game/tl/<模板>/ 并写回独立 gga_<目标> 目录，与 Luna
+    # 实时线互不沾边（docs/translation-boundary.md）。进度轮询 status 即可。
+    _PIPELINE_PROMPT_LANGS = {
+        "zh_hans": "简体中文",
+        "zh_hant": "繁體中文",
+        "en": "英语",
+        "ja": "日语",
+        "ko": "韩语",
+        "ru": "俄语",
+    }
+
+    def _default_pipeline_translator(self, target: str, backend: str):
+        """生产默认的批量译文函数：走内置翻译层逐条翻，不经 Luna。
+
+        测试经 pipeline_translator 注入假后端，不会走到这里；这里也绝不
+        绕过内置层的配置（未启用就 409 明说，不静默换后端）。
+        """
+        if backend not in BACKEND_KINDS:
+            raise _bad("invalid_backend_kind", f"kind 必须是 {BACKEND_KINDS} 之一")
+        enabled = {c.kind for c in self._translate_configs() if c.enabled}
+        if backend not in enabled:
+            raise ApiError(
+                409,
+                "backend_disabled",
+                f"后端 {backend} 没有启用；先在翻译设置里启用并配置好，再跑整包翻译",
+            )
+        svc = self._translate_service()
+        lang = self._PIPELINE_PROMPT_LANGS.get(target, target)
+
+        def batch_fn(batch):
+            return {
+                unit.id: svc.translate(
+                    unit.text, target_lang=lang, backend=backend, use_context=False
+                ).translation
+                for unit in batch
+            }
+
+        return batch_fn
+
+    def pipeline_start(self, body: dict) -> dict:
+        game = self.zone_path(body.get("game"), ("games", "extracted"), field="game", kind="dir")
+        target = str(body.get("target") or "zh_hans").strip()
+        backend = str(body.get("backend") or "").strip()
+        template = str(body.get("template") or "").strip()
+        try:
+            renpy_pipeline.validate_target(target)
+        except renpy_pipeline.PipelineError as e:
+            raise ApiError(e.status, e.code, str(e)) from e
+        if not template:
+            templates = renpy_pipeline.list_templates(game)
+            if not templates:
+                raise ApiError(
+                    404,
+                    "no_translate_template",
+                    "这个游戏目录下没找到 Ren'Py 翻译模板（game/tl/<语言>/ 里有 .rpy）。"
+                    "先用 Ren'Py SDK 生成翻译模板，再跑整包翻译",
+                )
+            if len(templates) > 1:
+                raise _bad(
+                    "template_ambiguous",
+                    f"找到多个翻译模板（{'、'.join(templates)}），请用 template 参数指定一个",
+                )
+            template = templates[0]
+        with self._pipeline_lock:
+            if self._pipeline_thread is not None and self._pipeline_thread.is_alive():
+                raise ApiError(
+                    409, "pipeline_running", "已有一条整包翻译流水线在跑；等它完成或先取消"
+                )
+            run_id = renpy_pipeline.run_id_for(game, template, target)
+            existing = renpy_pipeline.load_status(self.ws.db_path, run_id)
+            if (
+                existing
+                and existing["status"] == "completed"
+                and existing["patch"]
+                and Path(existing["patch"]).is_file()
+            ):
+                raise ApiError(
+                    409,
+                    "pipeline_completed",
+                    "这个游戏的目标语言补丁已经生成且还在游戏里；要重做先回滚，或换个目标语言",
+                )
+            builder = self._pipeline_translator or self._default_pipeline_translator
+            try:
+                batch_fn = builder(target, backend)
+                pipe = renpy_pipeline.TranslatePipeline(
+                    game=game,
+                    template=template,
+                    target=target,
+                    translate_batch=batch_fn,
+                    db_path=self.ws.db_path,
+                    backups_dir=self.ws.root / "backups",
+                    backend=backend,
+                    game_name=self.rel(game) or game.name,
+                    on_event=lambda data: publish_event("translate_pipeline", data),
+                )
+            except renpy_pipeline.PipelineError as e:
+                raise ApiError(e.status, e.code, str(e)) from e
+            self._pipeline = pipe
+            _ACTIVE_PIPELINE_IDS.add(pipe.run_id)
+
+            def worker():
+                try:
+                    pipe.run()
+                finally:
+                    _ACTIVE_PIPELINE_IDS.discard(pipe.run_id)
+
+            self._pipeline_thread = threading.Thread(
+                target=worker, daemon=True, name="translate-pipeline"
+            )
+            self._pipeline_thread.start()
+        return pipe.status() | {"accepted": True}
+
+    def pipeline_status(self, query: dict) -> dict:
+        run_id = str((query.get("run_id") or [""])[0]).strip()
+        if not run_id:
+            latest = renpy_pipeline.latest_status(self.ws.db_path)
+            if latest is not None:
+                run_id = latest["run_id"]
+        status = renpy_pipeline.load_status(self.ws.db_path, run_id) if run_id else None
+        if status is None:
+            raise ApiError(
+                404,
+                "pipeline_not_found",
+                "还没有整包翻译流水线记录；先 POST /api/translate/pipeline/start",
+            )
+        return status
+
+    def pipeline_cancel(self, body: dict) -> dict:
+        run_id = str(body.get("run_id") or "").strip()
+        with self._pipeline_lock:
+            pipe = self._pipeline
+            thread = self._pipeline_thread
+        if pipe is None or thread is None or not thread.is_alive():
+            raise ApiError(
+                409,
+                "pipeline_not_running",
+                "当前没有在跑的整包翻译流水线；中断/取消/失败过的重新开始会自动续翻",
+            )
+        if run_id and pipe.run_id != run_id:
+            raise ApiError(409, "pipeline_not_running", f"在跑的流水线不是这条：{run_id}")
+        pipe.cancel()
+        # 协作式取消不等待：后端可能还卡在当前批次，请求立即返回，
+        # 状态由 status 轮询确认；翻好的进度已落库，不会丢。
+        status = renpy_pipeline.load_status(self.ws.db_path, pipe.run_id) or {}
+        if status.get("status") == "running":
+            status = status | {
+                "detail": "已请求取消，当前批次结束后停止；轮询 status 确认，进度不会丢"
+            }
+        return status | {"cancel_requested": True}
+
+    def pipeline_rollback(self, body: dict) -> dict:
+        with self._pipeline_lock:
+            pipe = self._pipeline
+            thread = self._pipeline_thread
+        if pipe is not None and thread is not None and thread.is_alive():
+            raise ApiError(409, "pipeline_running", "流水线还在跑；先取消或等它完成再回滚")
+        run_id = str(body.get("run_id") or "").strip()
+        if not run_id:
+            latest = renpy_pipeline.latest_status(self.ws.db_path)
+            if latest is None:
+                raise ApiError(404, "pipeline_not_found", "没有整包翻译流水线记录，没有东西可回滚")
+            run_id = latest["run_id"]
+        try:
+            return renpy_pipeline.rollback_patch(self.ws.db_path, run_id, self.ws.root / "backups")
+        except renpy_pipeline.PipelineError as e:
+            raise ApiError(e.status, e.code, str(e)) from e
+
+    def pipeline_sample(self, query: dict) -> dict:
+        run_id = str((query.get("run_id") or [""])[0]).strip()
+        if not run_id:
+            latest = renpy_pipeline.latest_status(self.ws.db_path)
+            if latest is None:
+                raise ApiError(
+                    404,
+                    "pipeline_not_found",
+                    "还没有整包翻译流水线记录，没有东西可抽检",
+                )
+            run_id = latest["run_id"]
+        try:
+            return renpy_pipeline.sample_units(
+                self.ws.db_path,
+                run_id,
+                (query.get("count") or ["10"])[0],
+                seed=(query.get("seed") or [""])[0] or None,
+            )
+        except renpy_pipeline.PipelineError as e:
+            raise ApiError(e.status, e.code, str(e)) from e
+
     def _on_source_text(self, text: str, source: str) -> None:
         publish_event("translate_source", {"text": text, "source": source})
         try:
@@ -5042,6 +5245,7 @@ def make_server(
     locale_search_dirs: list | None = None,
     vndb_client=None,
     agent_env: dict | None = None,
+    pipeline_translator=None,
 ) -> tuple[ThreadingHTTPServer, str]:
     """建服务，返回 (server, token)。port=0 随机端口，避免冲突。
 
@@ -5074,6 +5278,7 @@ def make_server(
             locale_search_dirs=locale_search_dirs,
             vndb_client=vndb_client,
             agent_env=agent_env,
+            pipeline_translator=pipeline_translator,
         )
 
     class Handler(BaseHTTPRequestHandler):
@@ -5756,6 +5961,26 @@ def make_server(
                     ("POST", "/api/translate/auto-enable"): lambda: (
                         200,
                         app.translate_auto_enable(body),
+                    ),
+                    ("POST", "/api/translate/pipeline/start"): lambda: (
+                        202,
+                        app.pipeline_start(body),
+                    ),
+                    ("GET", "/api/translate/pipeline/status"): lambda: (
+                        200,
+                        app.pipeline_status(query),
+                    ),
+                    ("POST", "/api/translate/pipeline/cancel"): lambda: (
+                        200,
+                        app.pipeline_cancel(body),
+                    ),
+                    ("POST", "/api/translate/pipeline/rollback"): lambda: (
+                        200,
+                        app.pipeline_rollback(body),
+                    ),
+                    ("GET", "/api/translate/pipeline/sample"): lambda: (
+                        200,
+                        app.pipeline_sample(query),
                     ),
                 }
                 if job_match:
