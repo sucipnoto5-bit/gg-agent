@@ -278,16 +278,35 @@ fn main() {
         .invoke_handler(tauri::generate_handler![sidecar_info])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
-    app.run(|handle, event| {
-        if let tauri::RunEvent::Exit = event {
-            if let Some(state) = handle.try_state::<SidecarState>() {
-                if let Ok(mut child) = state.child.lock() {
-                    if let Some(mut c) = child.take() {
-                        let _ = c.kill();
-                        let _ = c.wait();
-                    }
+    // 侧车回收：Exit / ExitRequested 两处都收（take 幂等，重复无害）。
+    // Windows 实测（#40 关窗回收项）关窗（WM_CLOSE/SC_CLOSE）后壳进程
+    // 可能不走 Exit，侧车看门狗等的是壳进程死亡，壳不死它就不退——
+    // 最后一个窗口 Destroyed 时显式 exit(0) 兜底，三平台口径统一：
+    // 关窗即退出并回收侧车。
+    fn kill_sidecar(handle: &tauri::AppHandle) {
+        if let Some(state) = handle.try_state::<SidecarState>() {
+            if let Ok(mut child) = state.child.lock() {
+                if let Some(mut c) = child.take() {
+                    let _ = c.kill();
+                    let _ = c.wait();
                 }
             }
         }
+    }
+    app.run(|handle, event| match event {
+        tauri::RunEvent::ExitRequested { .. } => kill_sidecar(handle),
+        tauri::RunEvent::WindowEvent {
+            event: tauri::WindowEvent::Destroyed,
+            ..
+        } => {
+            // 主窗口已经没了还不退（Windows 观察到的形状）：主动退出，
+            // Exit 路径再收一次侧车。手动建的窗口不受影响（只有 main）。
+            if handle.get_webview_window("main").is_none() {
+                kill_sidecar(handle);
+                handle.exit(0);
+            }
+        }
+        tauri::RunEvent::Exit => kill_sidecar(handle),
+        _ => {}
     });
 }

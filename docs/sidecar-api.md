@@ -294,6 +294,11 @@ macOS arm64 上跑通过（2026-12-21，`cargo build --locked --features custom-
 正常退出收子进程三处都正常。侧车只绑 `127.0.0.1` 随机端口；token 不出现在命令行和
 进程环境里；无 token、错 token 都是 401。Windows 还没有真机跑过。
 
+关窗即退出（#40「关窗回收」项）：正常退出收侧车挂在 `RunEvent::Exit` 与
+`ExitRequested` 两处；Windows 实测关窗（WM_CLOSE/SC_CLOSE）后壳进程可能不走
+Exit，最后一个窗口 `Destroyed` 时显式 `exit(0)` 兜底——三平台口径统一：
+关窗 = 壳退出 = 侧车被收。看门狗仍在壳被强杀（不走正常退出）时兜底。
+
 应用被强杀（崩溃、强制退出）时侧车靠父进程看门狗自退（issue #54）：
 壳 spawn 时设 `GG_AGENT_PARENT_PID=<壳 PID>` + `GG_AGENT_WATCH_STDIN=1`，
 并把侧车 stdin 接成管道、写端握在自己手里从不写入。壳无论怎么死，
