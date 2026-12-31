@@ -68,7 +68,7 @@ from gg_agent.core import agent_plans, db, playtime, safety
 from gg_agent.core.cancel import JobCancelled, check_cancel
 from gg_agent.core.crypto import CryptoUnavailable, default_crypto
 from gg_agent.core.safety import SafetyError, recycle, remove_empty_tree
-from gg_agent.m1_downloader.aria2_client import download_torrent, download_url
+from gg_agent.m1_downloader.aria2_client import aria2_available, download_torrent, download_url
 from gg_agent.m1_downloader.driver import USER_NOTICE, TaskQueue
 from gg_agent.m1_downloader.fallback import (
     DirectoryWatcher,
@@ -181,6 +181,34 @@ _PAN_HOST = re.compile(
     r"|onedrive\.live\.com|1drv\.ms|dropbox\.com|mypikpak\.com|pikpak\.com|pan\.xunlei\.com)"
 )
 _MAGNET = re.compile(r"magnet:\?[^\s\"'<>]+")
+# .torrent 来源（#185）：远程 URL 或本机已存在的文件路径，路由进 aria2 BT 通道，
+# 不再混进 direct（否则 aria2 会把 .torrent 本身当文件下下来）。
+_TORRENT_URL = re.compile(r"^https?://\S+\.torrent(\?\S*)?$", re.I)
+_LOCAL_TORRENT = re.compile(r"^[^\s\"'<>]+\.torrent$", re.I)
+
+
+def _local_torrent_file(text: str) -> Path | None:
+    """text 指向本机已存在的 .torrent 文件时返回该路径，否则 None。
+
+    magnet 链接的 xs=/ws= 参数可能以 .torrent 结尾，URI 一律不当本地
+    路径；超长字符串 stat 会抛 ENAMETOOLONG（is_file 不吞这个错），
+    也按不存在处理。
+    """
+    candidate = text.strip()
+    if not _LOCAL_TORRENT.match(candidate):
+        return None
+    if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", candidate) and not re.match(
+        r"^[a-zA-Z]:[\\/]", candidate
+    ):
+        return None  # 带协议头（magnet:/https:/...）；Windows 盘符 C:\ 除外
+    path = Path(candidate).expanduser()
+    try:
+        is_file = path.is_file()
+    except OSError:
+        return None
+    return path if is_file else None
+
+
 # 与 m5_library.prelaunch._SAVE_DIR_NAMES 同口径：吉里吉里 savedata 等不能漏，
 # 否则卸载保护认不出存档、整目录进隔离区。
 _SAVE_NAMES = ("save", "saves", "savedata", "savefile", "savefiles", "sav", "存档", "save_data")
@@ -959,12 +987,17 @@ class SidecarApp:
                 retry_of=job_id,
             )
         if kind == "download":
-            if params.get("route") == "magnet":
-                # 方案②：磁力链不落库也不暂存，重试拿不到链接；明说让用户回下载页重贴
-                raise _bad(
-                    "retry_unsupported",
-                    "磁力链接不落库，这个任务不能重试；请回下载页重新贴一次磁力链接。",
-                )
+            route = params.get("route")
+            if route in ("magnet", "torrent"):
+                # #185：链接本身不是凭证，落了库，重试直接复用原链接。
+                # 旧版本（#124）没存 source 的行重试不了，明说回下载页重贴。
+                source = params.get("source")
+                if not source:
+                    raise _bad(
+                        "retry_unsupported",
+                        "这个磁力/种子任务没存原链接（旧版本创建），请回下载页重新贴一次。",
+                    )
+                return self._bt_job(source, route=route, retry_of=job_id)
             if params.get("route") == "pan-engine":
                 text = body.get("text") or body.get("url")
                 if not text:
@@ -3040,6 +3073,10 @@ class SidecarApp:
             for u in _URL.findall(text)
             if not _PAN_HOST.search(u) and not re.search(r"(t\.me|telegram\.me)/", u, re.I)
         ]
+        # .torrent URL 单独归类（#185），避免被 direct 通道下成种子文件本身
+        torrent = [u for u in direct if _TORRENT_URL.match(u)]
+        direct = [u for u in direct if u not in torrent]
+        local_torrent = _local_torrent_file(text)
         return {
             "pan": [{"url": u, "pwd": pwd} for u in pan_urls],
             "telegram": (
@@ -3049,6 +3086,7 @@ class SidecarApp:
             ),
             "direct": direct,
             "magnet": _MAGNET.findall(text),
+            "torrent": torrent + ([str(local_torrent)] if local_torrent else []),
             "pan_engine_configured": bool(self._pan_cmd),
             "user_notice": USER_NOTICE,
         }
@@ -3382,7 +3420,11 @@ class SidecarApp:
         if found.get("telegram"):
             return self._telegram_job(text, retry_of=retry_of)
         if found.get("magnet"):
-            return self._magnet_job(found["magnet"][0], retry_of=retry_of)
+            return self._bt_job(found["magnet"][0], route="magnet", retry_of=retry_of)
+        if found.get("torrent"):
+            # .torrent URL / 本地 .torrent 路径走 BT 通道（#185），
+            # 不能混进 direct 把种子文件本身下下来
+            return self._bt_job(found["torrent"][0], route="torrent", retry_of=retry_of)
         if found["pan"] and not found["direct"]:
             # pan-engine 原生支持的 5 家走引擎队列；其余网盘（阿里/UC/天翼/115/GDrive/Dropbox 等）
             # 不能被引擎误判报 pan_no_share，交给统一网盘服务解析下载。
@@ -3520,16 +3562,38 @@ class SidecarApp:
         self._run_job(job, work, on_cancel=on_cancel)
         return {**job, "task_id": task_id}
 
-    def _magnet_job(self, magnet: str, retry_of: str | None = None) -> dict:
-        """磁力直下（#124）：贴链接点下载，aria2 BT 通道，不用用户懂哈希。"""
-        job = self._new_job("download", "磁力下载", params={"route": "magnet"}, retry_of=retry_of)
+    def _bt_job(self, source: str, route: str, retry_of: str | None = None) -> dict:
+        """磁力/种子直下（#124/#185）：贴链接点下载，aria2 BT 通道。
+
+        链接（magnet / .torrent URL / 本地 .torrent 路径）不是凭证，落进
+        params 供取消后重试；密码/提取码红线不涉及。magnet 的元数据与
+        内容两个 gid 阶段合并为同一个任务（followedBy 由 aria2_client
+        跟进），进度消息如实区分，元数据字节数不冒充内容进度。
+        """
+        if not aria2_available():
+            # BT 没有标准库回退路径，装了才接；不假装入队
+            raise ApiError(
+                501,
+                "aria2_not_configured",
+                "这台机器没装 aria2c，磁力/种子下载不可用。装好 aria2c 后重试，"
+                "或把文件手动放进 downloads 区再解压。",
+            )
+        label = "磁力下载" if route == "magnet" else "种子下载"
+        job = self._new_job(
+            "download", label, params={"route": route, "source": source}, retry_of=retry_of
+        )
         should_cancel = self._should_cancel(job)
 
         def work():
             last = [0.0]
+            # magnet：先元数据后内容；.torrent 直接是内容。元数据字节
+            # （几十 KB）不算内容进度，进度条只在内容阶段走。
+            phase_now = ["metadata" if route == "magnet" else "content"]
 
             def progress(done, total):
-                # 与直链（:2634）同节流：0.2s 一刷；done==total 那下必刷
+                if phase_now[0] == "metadata":
+                    return
+                # 与直链同节流：0.2s 一刷；done==total 那下必刷
                 now = time.time()
                 if now - last[0] < 0.2 and done != total:
                     return
@@ -3540,25 +3604,35 @@ class SidecarApp:
                     message=f"已下 {done} 字节" + (f" / {total}" if total else "（总长未知）"),
                 )
 
+            def phase(name):
+                phase_now[0] = name
+                message = (
+                    "正在获取种子元数据（从 peers 换取 .torrent 信息，可能要等一会）…"
+                    if name == "metadata"
+                    else "元数据就绪，开始下载内容"
+                )
+                self._update_job(job, message=message, progress=None)
+
             check_cancel(should_cancel)
             files = download_torrent(
-                magnet,
+                source,
                 self.ws.root / "downloads",
                 on_progress=progress,
+                on_phase=phase,
                 should_cancel=should_cancel,
             )
             return {
-                "route": "magnet",
+                "route": route,
                 "files": [self.rel(f) for f in files],
-                "detail": "磁力下载完成，文件在 downloads 区",
+                "detail": "下载完成，文件在 downloads 区",
             }
 
         self._run_job(
             job,
             work,
             on_cancel=lambda: {
-                "route": "magnet",
-                "message": "磁力任务已取消；要重试请回下载页重新贴一次磁力链接。",
+                "route": route,
+                "message": "任务已取消，已下内容保留在下载区；可点重试再次提交。",
             },
         )
         return job

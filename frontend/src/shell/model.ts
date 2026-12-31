@@ -217,11 +217,10 @@ export function taskFilterMatches(job: Job, filter: TaskFilter): boolean {
 const retryableKinds = ["extract", "download"];
 // 已请求取消的运行中任务不再给取消入口，等它落地；重试只对结束的任务开放。
 export function taskActions(job: Job): { cancel: boolean; retry: boolean } {
-  // 磁力链不落库也不暂存：失败/取消后重试拿不到链接，不给重试按钮，回下载页重贴。
-  const magnet = job.kind === "download" && job.route === "magnet";
+  // 磁力/种子任务（#185）链接已落库可重试；旧任务行没存链接时后端回 retry_unsupported。
   return {
     cancel: (job.status === "queued" || job.status === "running") && !job.cancel_requested,
-    retry: (job.status === "failed" || job.status === "cancelled") && retryableKinds.includes(job.kind) && !magnet,
+    retry: (job.status === "failed" || job.status === "cancelled") && retryableKinds.includes(job.kind),
   };
 }
 

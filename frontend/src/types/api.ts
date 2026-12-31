@@ -827,7 +827,7 @@ export type Job<Result extends Record<string, unknown> = Record<string, unknown>
   // 顶层回执不带这两个字段，所以可选。
   retry_of?: string | null;
   cancel_requested?: boolean;
-  /** 任务路线（后端只透出 params.route 这一项）：direct / magnet / pan-engine。 */
+  /** 任务路线（后端只透出 params.route 这一项）：direct / magnet / torrent / pan-engine。 */
   route?: string | null;
   created_at: number;
   updated_at: number;

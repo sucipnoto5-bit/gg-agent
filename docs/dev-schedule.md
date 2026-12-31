@@ -81,7 +81,7 @@
 ### Day 6：下载引擎（M1-a）——pan-engine 适配层主路 + 直链保底（ADR-0003，spike-5 通过后）
 - [x] **pan-engine 适配层**（主路）：stdin/stdout JSON 协议（protocol.json 52 方法）封装为 NetDiskDriver 实现；**锁版本**（单人维护+迭代快，协议变化挡在 M1 内部）
 - [x] 适配层对账：pan-engine 数据目录/任务格式 ↔ GG-Agent op_log/四区目录；下载完成事件 → M2 解压入口；进度事件 → CLI/GUI 推送
-- [x] aria2 集成（直链保底1：多线程/断点续传/进度回调） —— #63：RPC 多连接 + 标准库回退；磁力/BT 只有库函数，侧车未接线
+- [x] aria2 集成（直链保底1：多线程/断点续传/进度回调） —— #63：RPC 多连接 + 标准库回退；#185：磁力/种子端点+GUI 接线，seed-ratio/seed-time=0 下完即停
 - [x] 下载任务队列（SQLite：任务状态机 queued→downloading→done→failed） —— 后又升级为 jobs 持久化/取消/重试（#71）
 - [ ] 链接健康检测（HEAD 请求+小字节试探，失效报告） —— 未实现（只有 m1_downloader README 里的规划行）
 - **交付**：给定直链→aria2 下载→SHA256 校验→入游戏区；pan-engine 协议层单测通过（mock 进度事件）
