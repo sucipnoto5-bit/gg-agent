@@ -32,6 +32,22 @@ def test_open_close_seconds(conn, monkeypatch):
     assert playtime.total_seconds(conn, "games/a") == 5400
 
 
+def test_touch_writes_inflight_seconds(conn, monkeypatch):
+    """探活心跳同步写 seconds：游戏列表的累计游玩在玩的过程中就会走。"""
+    monkeypatch.setattr(playtime, "timestamp", lambda: T0)
+    sid = playtime.open_session(conn, "games/a")
+    conn.commit()
+    monkeypatch.setattr(playtime, "timestamp", lambda: T20)
+    playtime.touch(conn, sid)
+    conn.commit()
+    # 此前 seconds 到关闭才落，界面要等退出才动——真实计时验证抓的缺陷
+    assert playtime.total_seconds(conn, "games/a") == 1200
+    row = conn.execute(
+        "SELECT seconds, ended_at FROM playtime_sessions WHERE id=?", (sid,)
+    ).fetchone()
+    assert row["seconds"] == 1200 and row["ended_at"] is None
+
+
 def test_reconcile_closes_open_sessions_with_estimated_seconds(conn, monkeypatch, tmp_path):
     clock = iter([T0])
     monkeypatch.setattr(playtime, "timestamp", lambda: next(clock))
@@ -130,7 +146,12 @@ def test_watch_counts_overlapping_instances_once(tmp_path, monkeypatch):
         assert not t1.is_alive()
         SidecarApp(ws, pan_cmd=[]).games()
         with db.connect(ws.db_path) as c:
-            assert playtime.total_seconds(c, "games/a") == 0
+            # 刷新不结算：会话还开着；已玩的 20 分钟实时可见（in-flight seconds）
+            assert playtime.total_seconds(c, "games/a") == 1200
+            assert (
+                c.execute("SELECT 1 FROM playtime_sessions WHERE ended_at IS NULL").fetchone()
+                is not None
+            )
         monkeypatch.setattr(playtime, "timestamp", lambda: T90)
     finally:
         first.exited.set()
