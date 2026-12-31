@@ -103,7 +103,8 @@ def make_pipeline(game, translate, tmp_path, **kw):
 
 def snapshot(root):
     return {
-        str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
+        # 键统一正斜杠：Windows 的 rglob 给反斜杠，前缀断言在哪个平台都成立
+        str(p.relative_to(root)).replace("\\", "/"): hashlib.sha256(p.read_bytes()).hexdigest()
         for p in sorted(root.rglob("*"))
         if p.is_file()
     }
