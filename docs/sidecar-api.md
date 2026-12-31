@@ -99,6 +99,7 @@ Tauri 桌面壳不走这条路：token 由 Rust 侧车启动时生成，前端�
 | `POST /api/vndb/match` · `POST /api/translate/patch-check` | VNDB 数据源（#84）：Kana API 标题匹配（限流自律、缓存、匹配置信度，查不到/限流回 200+status 降级）；补丁类型标注（人工/AI 润色/纯机翻/未知）+ 版本与发行版双查 |
 | `GET /api/translate/luna-ws/status` · `POST .../luna-ws/probe|start|stop` | Luna WebSocket 原文消费端（#87）：探活/启动/停止/状态，清洗去重、HOOK 判定降级；mock 服务验过，Luna 真游戏原文待 Windows 真机 |
 | `POST /api/translate/luna-config-form` | Luna 配置表单数据（对齐上游真实 schema） |
+| `POST /api/translate/pipeline/start` · `GET .../status` · `POST .../cancel|rollback` · `GET .../sample` | Ren'Py 整包机翻流水线（#240 T1）：启动前批量翻 `game/tl/<模板>/` 并写回独立 `gga_<目标>` 目录，不经 Luna、不碰运行时文本；断点续翻（重启/取消/部分失败后只补没翻完的）、失败如实计数、回滚把补丁整体移进 `backups/translate-pipeline/`（只移动不删）、抽检随机列原文/译文。progress 轮询 status，SSE `translate_pipeline` 同步广播。只支持 Ren'Py（需先有翻译模板），GUI 未接 |
 | `GET /api/downloads/pan-providers` | 网盘清单（#162 各网盘独立登录，不走中转）：每家登录方式与可用状态 |
 | `POST /api/downloads/qr/start` · `GET .../qr/poll` · `GET .../qr/status` | 百度/夸克/123 扫码登录出码/进度/验证码挂起列表 |
 

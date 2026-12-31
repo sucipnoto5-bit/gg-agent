@@ -23,6 +23,7 @@ MIGRATIONS = (
     "009_translate_layer",
     "010_translate_auto",
     "011_playtime",
+    "012_translate_pipeline",
 )
 
 
