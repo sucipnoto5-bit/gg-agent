@@ -4828,6 +4828,80 @@ class SidecarApp:
             raise _bad("invalid_config", "config 必须是 Luna 配置对象（只读识别，不写回）")
         return detect_config_form(config)
 
+    # -- AI 代操作 Luna 启动（issue #238）：探测路径 → 注入配置 → 程序化启动 --
+    def _luna_paths(self) -> tuple[Path | None, Path | None]:
+        """探测 LunaTranslator 主程序与 userconfig 目录。
+
+        优先级：settings.json 的 luna_exe / luna_userconfig > 常见安装位。
+        找不到返回 (None, None)，调用方如实报「Luna 未配置」。
+        """
+        cfg = default_config_path().parent / "settings.json"
+        luna_exe: Path | None = None
+        userconfig: Path | None = None
+        if cfg.is_file():
+            try:
+                data = json.loads(cfg.read_text(encoding="utf-8"))
+                if str(data.get("luna_exe") or "").strip():
+                    luna_exe = Path(str(data["luna_exe"]).strip())
+                if str(data.get("luna_userconfig") or "").strip():
+                    userconfig = Path(str(data["luna_userconfig"]).strip())
+            except (OSError, ValueError):
+                pass
+        # 常见安装位兜底（D 盘自解压版 / 标准安装）
+        if luna_exe is None or not luna_exe.is_file():
+            for cand in (
+                Path("D:/LunaTranslator_v8.7.0.1_x64/LunaTranslator/LunaTranslator.exe"),
+                Path("C:/Program Files/LunaTranslator/LunaTranslator.exe"),
+            ):
+                if cand.is_file():
+                    luna_exe = cand
+                    if userconfig is None:
+                        userconfig = cand.parent / "userconfig"
+                    break
+        if userconfig is not None and not userconfig.is_dir():
+            userconfig = None
+        return luna_exe, userconfig
+
+    def luna_launch(self, body: dict) -> dict:
+        """AI 代操作 Luna 启动（#238）：注入配置 → 拉起游戏 → 拉起 Luna。
+
+        body: {game: 游戏名或路径, engine?: 覆盖引擎, start_game?: bool}
+        红线：只增不删 Luna 现有条目（apply_luna_config 保证）；进程分离启动。
+        """
+        from gg_agent.m3_translator.realtime import launch_oneclick
+
+        game = self.zone_path(body.get("game"), ("games", "extracted"), field="game", kind="exe")
+        luna_exe, userconfig = self._luna_paths()
+        if luna_exe is None:
+            raise _bad(
+                "luna_not_configured",
+                "找不到 LunaTranslator 主程序；在设置里配 luna_exe 或装到常见路径",
+            )
+        if userconfig is None:
+            raise _bad(
+                "luna_userconfig_missing",
+                "找不到 Luna 的 userconfig 目录，无法注入配置",
+            )
+        engine = body.get("engine") or detect_engine(game.parent)
+        start_game = bool(body.get("start_game", True))
+        config_dir = self.ws.root / "cache" / "luna-ggagent"
+        game_exe = game if start_game else None
+        if game_exe is None:
+            raise _bad("game_exe_missing", "start_game 为真但找不到游戏 exe")
+        game_proc, luna_proc, inject = launch_oneclick(
+            game_exe, luna_exe,
+            config_dir=config_dir,
+            luna_userconfig=userconfig,
+            engine=engine,
+        )
+        return {
+            "game": self.rel(game),
+            "engine": engine,
+            "injected": inject,
+            "launched": {"game": game_proc.pid, "luna": luna_proc.pid},
+            "detail": "配置已注入 Luna userconfig（.ggagent.bak 已备份），游戏与 Luna 已程序化启动",
+        }
+
     # -- 内置翻译层（issue #36）：后端配置/翻译/剪贴板 -------------------
     def _translate_configs(self) -> list[BackendConfig]:
         configs = {c.kind: c for c in default_configs()}
@@ -6176,6 +6250,10 @@ def make_server(
                     ("POST", "/api/translate/luna-config-form"): lambda: (
                         200,
                         app.luna_config_form(body),
+                    ),
+                    ("POST", "/api/translate/luna-launch"): lambda: (
+                        200,
+                        app.luna_launch(body),
                     ),
                     ("POST", "/api/translate/search"): _search_not_configured,
                     ("POST", "/api/translate"): lambda: (200, app.translate_text(body)),

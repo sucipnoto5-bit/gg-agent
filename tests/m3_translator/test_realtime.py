@@ -68,7 +68,7 @@ def test_launch_oneclick_spawns_both(tmp_path, monkeypatch):
             spawned.append(args)
             self.args = args
 
-    game, luna = launch_oneclick(
+    game, luna, _inject = launch_oneclick(
         game_dir / "Game.exe",
         tmp_path / "LunaTranslator.exe",
         config_dir=tmp_path,

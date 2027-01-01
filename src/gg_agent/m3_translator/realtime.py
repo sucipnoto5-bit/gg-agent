@@ -288,15 +288,101 @@ def ollama_translate(
     return out.get("response", "").strip()
 
 
+def apply_luna_config(luna_userconfig: str | Path, cfg: dict) -> dict:
+    """把 GG-Agent 生成的 Luna 配置真正注入 Luna 的 userconfig（#238）。
+
+    与 build_luna_config 的区别：后者只产出「配置片段预览」，本函数把
+    片段写进 Luna 真实读取的文件——config.json 的 fanyi[uid] 与
+    translatorsetting.json[uid]，并复制 translator 模块文件（copyfrom
+    机制要求，否则 Luna 加载不到实例）。
+
+    红线：只增不删——不动 Luna 现有条目，只新增 ggagent-ollama 一个
+    实例；重复调用幂等（覆盖同 uid）。写入前备份原文件（.ggagent.bak）。
+    """
+    usercfg = Path(luna_userconfig)
+    if not usercfg.is_dir():
+        raise FileNotFoundError(f"Luna userconfig 目录不存在: {usercfg}")
+    cfg_path = usercfg / "config.json"
+    ts_path = usercfg / "translatorsetting.json"
+    if not cfg_path.is_file():
+        raise FileNotFoundError(f"Luna config.json 不存在: {cfg_path}")
+    uid = cfg["fanyi_uid"]
+    report: dict = {"injected": uid, "files": [], "backup": [], "errors": []}
+
+    # 1) 备份
+    for p in (cfg_path, ts_path):
+        if p.is_file():
+            bak = p.with_suffix(p.suffix + ".ggagent.bak")
+            bak.write_bytes(p.read_bytes())
+            report["backup"].append(str(bak))
+
+    # 2) config.json 的 fanyi[uid]（use=True 让它成为当前激活引擎）
+    try:
+        config = json.loads(cfg_path.read_text(encoding="utf-8"))
+        fanyi = config.setdefault("fanyi", {})
+        entry = dict(cfg["fanyi_entry"])
+        entry["use"] = True  # 激活：GG-Agent 实例成为当前翻译引擎
+        fanyi[uid] = entry
+        # 顶层指针：让 Luna 用这个实例（对齐上游 fix_translate_rank 语义）
+        config["fix_translate_rank"] = True
+        config["fix_translate_rank_rank"] = [uid]
+        cfg_path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
+        report["files"].append(str(cfg_path))
+    except Exception as e:  # noqa: BLE001
+        report["errors"].append(f"config.json: {type(e).__name__} {e}")
+
+    # 3) translatorsetting.json[uid]（argstype 从现有 chatgpt-3rd-party 深拷贝）
+    try:
+        ts = json.loads(ts_path.read_text(encoding="utf-8")) if ts_path.is_file() else {}
+        template = ts.get("chatgpt-3rd-party", {})
+        entry = dict(cfg["translatorsetting_entry"])
+        # argstype 合并：上游 UI 元数据从模板深拷贝，不在我们这边复制（GPL 且漂移）
+        if "argstype" in template:
+            entry.setdefault("argstype", {})
+            merged = dict(template["argstype"])
+            merged.update(entry.get("argstype", {}))
+            entry["argstype"] = merged
+        ts[uid] = entry
+        ts_path.write_text(json.dumps(ts, ensure_ascii=False, indent=2), encoding="utf-8")
+        report["files"].append(str(ts_path))
+    except Exception as e:  # noqa: BLE001
+        report["errors"].append(f"translatorsetting.json: {type(e).__name__} {e}")
+
+    # 4) 复制 translator 模块文件（copyfrom 机制要求：Luna 加载实例靠
+    #    copyed/<uid>.py 存在，JSON 本身不够——上游 myutils/config.py copyllmapi）
+    translator_src = usercfg.parent / "translator" / "chatgpt-3rd-party.py"
+    copyed_dir = usercfg.parent / "copyed"
+    try:
+        if translator_src.is_file():
+            copyed_dir.mkdir(parents=True, exist_ok=True)
+            dst = copyed_dir / f"{uid}.py"
+            dst.write_bytes(translator_src.read_bytes())
+            report["files"].append(str(dst))
+        else:
+            report["errors"].append(
+                f"translator 模块源不存在: {translator_src}（Luna 可能加载不到实例）"
+            )
+    except Exception as e:  # noqa: BLE001
+        report["errors"].append(f"copyed: {type(e).__name__} {e}")
+
+    return report
+
+
 def launch_oneclick(
     game_exe: str | Path,
     luna_exe: str | Path,
     *,
     config_dir: str | Path,
+    luna_userconfig: str | Path | None = None,
     engine: str | None = None,
     spawner=subprocess.Popen,
-) -> tuple[subprocess.Popen, subprocess.Popen]:
-    """一键启动：先拉起游戏，再拉起 LunaTranslator（外部进程，分离进程组）。"""
+) -> tuple[subprocess.Popen, subprocess.Popen, dict]:
+    """一键启动（#238 AI 代操作）：注入 Luna 配置 → 拉起游戏 → 拉起 Luna。
+
+    luna_userconfig 给了就把配置真正注入 Luna userconfig（AI 代操作路径），
+    否则只写独立 luna_ggagent.json（旧路径，Luna 不读）。
+    返回 (game, luna, inject_report)。
+    """
     for exe, what in ((game_exe, "游戏"), (luna_exe, "LunaTranslator")):
         if not Path(exe).exists():
             raise FileNotFoundError(f"{what} 程序不存在: {exe}")
@@ -306,6 +392,12 @@ def launch_oneclick(
     (Path(config_dir) / "luna_ggagent.json").write_text(
         json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8"
     )
+    inject_report: dict = {"injected": None, "note": "未注入（无 luna_userconfig）"}
+    if luna_userconfig:
+        try:
+            inject_report = apply_luna_config(luna_userconfig, cfg)
+        except Exception as e:  # noqa: BLE001
+            inject_report = {"injected": None, "errors": [f"{type(e).__name__} {e}"]}
     game = spawner([str(game_exe)], cwd=str(Path(game_exe).parent))
-    luna = spawner([str(luna_exe), str(Path(config_dir) / "luna_ggagent.json")])
-    return game, luna
+    luna = spawner([str(luna_exe)], cwd=str(Path(luna_exe).parent))
+    return game, luna, inject_report
