@@ -4865,12 +4865,13 @@ class SidecarApp:
     def luna_launch(self, body: dict) -> dict:
         """AI 代操作 Luna 启动（#238）：注入配置 → 拉起游戏 → 拉起 Luna。
 
-        body: {game: 游戏名或路径, engine?: 覆盖引擎, start_game?: bool}
+        body: {game: games 区目录路径, engine?: 覆盖引擎, start_game?: bool}
         红线：只增不删 Luna 现有条目（apply_luna_config 保证）；进程分离启动。
+        game 传 games 区目录（如 games/xxx），exe 在目录内自动找。
         """
-        from gg_agent.m3_translator.realtime import launch_oneclick
+        from gg_agent.m3_translator.realtime import apply_luna_config, launch_oneclick
 
-        game = self.zone_path(body.get("game"), ("games", "extracted"), field="game", kind="exe")
+        game_dir = self.zone_path(body.get("game"), ("games", "extracted"), field="game", kind="dir")
         luna_exe, userconfig = self._luna_paths()
         if luna_exe is None:
             raise _bad(
@@ -4882,12 +4883,32 @@ class SidecarApp:
                 "luna_userconfig_missing",
                 "找不到 Luna 的 userconfig 目录，无法注入配置",
             )
-        engine = body.get("engine") or detect_engine(game.parent)
         start_game = bool(body.get("start_game", True))
+        # exe 在目录内自动找：顶层 exe 优先，排除卸载器/崩溃报告器
+        game_exe: Path | None = None
+        if start_game:
+            candidates = sorted(
+                p for p in game_dir.glob("*.exe")
+                if "uninstall" not in p.name.lower() and "crash" not in p.name.lower()
+            )
+            if not candidates:
+                raise _bad("game_exe_missing", f"目录里找不到游戏 exe: {self.rel(game_dir)}")
+            game_exe = candidates[0]
+        engine = body.get("engine") or detect_engine(game_dir)
         config_dir = self.ws.root / "cache" / "luna-ggagent"
-        game_exe = game if start_game else None
         if game_exe is None:
-            raise _bad("game_exe_missing", "start_game 为真但找不到游戏 exe")
+            # 只注入配置不拉起游戏：Luna 路径探测通过即返回注入报告
+            from gg_agent.m3_translator.realtime import build_luna_config
+
+            cfg = build_luna_config(engine)
+            inject = apply_luna_config(userconfig, cfg)
+            return {
+                "game": self.rel(game_dir),
+                "engine": engine,
+                "injected": inject,
+                "launched": None,
+                "detail": "配置已注入 Luna userconfig（.ggagent.bak 已备份），start_game=false 未拉起进程",
+            }
         game_proc, luna_proc, inject = launch_oneclick(
             game_exe, luna_exe,
             config_dir=config_dir,
@@ -4895,7 +4916,7 @@ class SidecarApp:
             engine=engine,
         )
         return {
-            "game": self.rel(game),
+            "game": self.rel(game_dir),
             "engine": engine,
             "injected": inject,
             "launched": {"game": game_proc.pid, "luna": luna_proc.pid},

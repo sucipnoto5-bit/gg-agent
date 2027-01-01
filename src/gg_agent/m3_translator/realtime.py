@@ -349,18 +349,26 @@ def apply_luna_config(luna_userconfig: str | Path, cfg: dict) -> dict:
         report["errors"].append(f"translatorsetting.json: {type(e).__name__} {e}")
 
     # 4) 复制 translator 模块文件（copyfrom 机制要求：Luna 加载实例靠
-    #    copyed/<uid>.py 存在，JSON 本身不够——上游 myutils/config.py copyllmapi）
-    translator_src = usercfg.parent / "translator" / "chatgpt-3rd-party.py"
+    #    copyed/<uid>.py 存在，JSON 本身不够——上游 myutils/config.py copyllmapi）。
+    #    自解压版 Luna 的 translator 在 LunaTranslator/ 子目录下，多探一层。
+    translator_src = None
+    for cand in (
+        usercfg.parent / "translator" / "chatgpt-3rd-party.py",
+        usercfg.parent / "LunaTranslator" / "translator" / "chatgpt-3rd-party.py",
+    ):
+        if cand.is_file():
+            translator_src = cand
+            break
     copyed_dir = usercfg.parent / "copyed"
     try:
-        if translator_src.is_file():
+        if translator_src is not None:
             copyed_dir.mkdir(parents=True, exist_ok=True)
             dst = copyed_dir / f"{uid}.py"
             dst.write_bytes(translator_src.read_bytes())
             report["files"].append(str(dst))
         else:
             report["errors"].append(
-                f"translator 模块源不存在: {translator_src}（Luna 可能加载不到实例）"
+                "translator 模块源不存在（Luna 可能加载不到实例）"
             )
     except Exception as e:  # noqa: BLE001
         report["errors"].append(f"copyed: {type(e).__name__} {e}")
