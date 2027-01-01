@@ -15,6 +15,7 @@ import json
 import sys
 
 from gg_agent.agent.tools import ConfirmationRequired, ToolRegistry
+from gg_agent.m3_translator.pipeline import PipelineError
 
 # 服务端能应答的协议版本：客户端 initialize 给了且认识就回同一个，
 # 不认识（或没给）就回自己实现所依据的版本。
@@ -499,6 +500,177 @@ _TOOL_SPECS: dict[str, dict] = {
             "required": ["project", "locale", "table", "translations"],
         },
     },
+    "translate_pipeline_preview": {
+        "description": (
+            "整包翻译前的只读盘点：Ren'Py 引擎识别、翻译模板列表、条目数、预计批次、"
+            "翻译后端配置现状，不写任何东西。Read-only inventory before a full-game"
+            " translation: engine, templates, unit counts, estimated batches, backend"
+            " status (writes nothing)."
+        ),
+        "annotations": _annotations(ro=True, destr=False, idem=True, world=False),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "game": {
+                    "type": "string",
+                    "description": (
+                        "工作区内 games/ 或 extracted/ 下的游戏相对路径，如 games/某游戏 / "
+                        "Game directory relative to the workspace (games/ or extracted/)"
+                    ),
+                },
+            },
+            "required": ["game"],
+        },
+    },
+    "translate_pipeline_start": {
+        "description": (
+            "启动整包翻译流水线（长任务，后台跑）：先 action_plan 出计划卡，用户确认拿到"
+            "一次性 token 再调用；立即返回 run_id，用 translate_pipeline_status 汇报进度。"
+            "只新增 game/tl/gga_<目标>/ 补丁目录，不改原脚本。Start the full-game"
+            " translation pipeline in the background after plan card + one-time token;"
+            " returns run_id immediately, never touches original scripts."
+        ),
+        "annotations": _annotations(ro=False, destr=True, idem=False, world=False),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "game": {
+                    "type": "string",
+                    "description": (
+                        "工作区内 games/ 或 extracted/ 下的游戏相对路径 / Game directory"
+                        " relative to the workspace"
+                    ),
+                },
+                "template": {
+                    "type": "string",
+                    "description": (
+                        "翻译模板语言标识（game/tl/<template> 的目录名）；只有一个模板时可留空"
+                        " / Template language id; leave empty when there is exactly one"
+                    ),
+                },
+                "target": {
+                    "type": "string",
+                    "description": (
+                        "目标语言标识，如 zh_hans（默认）/ Target language id, e.g. zh_hans"
+                    ),
+                },
+                "backend": {
+                    "type": "string",
+                    "description": (
+                        "翻译后端 kind（translate_pipeline_preview 里看到的已启用项之一）/ "
+                        "Backend kind, one of the enabled entries in translate_pipeline_preview"
+                    ),
+                },
+                "plan": {
+                    "type": "object",
+                    "description": (
+                        "action_plan 出的计划卡，原样传入 / Plan card from action_plan"
+                    ),
+                },
+                "confirmation_token": {
+                    "type": "string",
+                    "description": (
+                        "本地签发的一次性确认 token / One-time token from the local GUI/CLI"
+                    ),
+                },
+            },
+            "required": [
+                "game",
+                "template",
+                "target",
+                "backend",
+                "plan",
+                "confirmation_token",
+            ],
+        },
+    },
+    "translate_pipeline_status": {
+        "description": (
+            "查整包翻译流水线进度：状态/阶段/已翻/失败/警告与随机抽检样本，只读，"
+            "供在对话里汇报。Report pipeline progress and spot-check samples"
+            " (read-only)."
+        ),
+        "annotations": _annotations(ro=True, destr=False, idem=True, world=False),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "run_id": {
+                    "type": "string",
+                    "description": (
+                        "流水线 run_id（translate_pipeline_start 返回的）；不传默认最新一条 / "
+                        "Run id from translate_pipeline_start; defaults to the latest run"
+                    ),
+                },
+            },
+        },
+    },
+    "translate_pipeline_cancel": {
+        "description": (
+            "取消在跑的整包翻译流水线（协作式，当前批次翻完就停，进度不丢）：先 action_plan"
+            " 出计划卡、拿一次性 token 再调用。Cancel a running pipeline (cooperative,"
+            " finished progress is kept); requires plan card + one-time token."
+        ),
+        "annotations": _annotations(ro=False, destr=True, idem=False, world=False),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "run_id": {
+                    "type": "string",
+                    "description": (
+                        "要取消的 run_id；不传默认当前在跑的那条 / Run id to cancel;"
+                        " defaults to the currently running one"
+                    ),
+                },
+                "plan": {
+                    "type": "object",
+                    "description": (
+                        "action_plan 出的计划卡，原样传入 / Plan card from action_plan"
+                    ),
+                },
+                "confirmation_token": {
+                    "type": "string",
+                    "description": (
+                        "本地签发的一次性确认 token / One-time token from the local GUI/CLI"
+                    ),
+                },
+            },
+            "required": ["run_id", "plan", "confirmation_token"],
+        },
+    },
+    "translate_pipeline_rollback": {
+        "description": (
+            "回滚整包翻译补丁：把游戏里的 gga_<目标> 目录整体移进工作区备份区（不真删），"
+            "游戏回到打补丁前状态；先 action_plan 出计划卡、拿一次性 token 再调用。"
+            "Roll a pipeline patch back by moving it into the workspace backup area;"
+            " requires plan card + one-time token."
+        ),
+        "annotations": _annotations(ro=False, destr=True, idem=False, world=False),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "run_id": {
+                    "type": "string",
+                    "description": (
+                        "要回滚的 run_id；不传默认最新一条 / Run id to roll back;"
+                        " defaults to the latest run"
+                    ),
+                },
+                "plan": {
+                    "type": "object",
+                    "description": (
+                        "action_plan 出的计划卡，原样传入 / Plan card from action_plan"
+                    ),
+                },
+                "confirmation_token": {
+                    "type": "string",
+                    "description": (
+                        "本地签发的一次性确认 token / One-time token from the local GUI/CLI"
+                    ),
+                },
+            },
+            "required": ["run_id", "plan", "confirmation_token"],
+        },
+    },
 }
 
 
@@ -509,6 +681,9 @@ def _humanize_tool_error(e: Exception) -> str:
             "先调 cleanup_plan 出计划，再由用户在存储与清理页确认后拿确认 token，才可重试。"
         )
         return f"需要用户确认：{e}。{hint}"
+    if isinstance(e, PipelineError):
+        # 整包流水线的可预期错误：message 本来就是给人看的，带上错误码方便对账
+        return f"{e}（错误码 {e.code}）"
     if isinstance(e, FileNotFoundError):
         return f"文件或目录不存在：{e}。先用 library_games 确认路径，再重试。"
     if isinstance(e, PermissionError):
