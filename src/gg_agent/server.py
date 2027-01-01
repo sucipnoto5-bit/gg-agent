@@ -4892,7 +4892,8 @@ class SidecarApp:
         game_exe: Path | None = None
         if start_game:
             candidates = sorted(
-                p for p in game_dir.glob("*.exe")
+                p
+                for p in game_dir.glob("*.exe")
                 if "uninstall" not in p.name.lower() and "crash" not in p.name.lower()
             )
             if not candidates:
@@ -4912,12 +4913,12 @@ class SidecarApp:
                 "injected": inject,
                 "launched": None,
                 "detail": (
-                    "配置已注入 Luna userconfig（.ggagent.bak 已备份），"
-                    "start_game=false 未拉起进程"
+                    "配置已注入 Luna userconfig（.ggagent.bak 已备份），start_game=false 未拉起进程"
                 ),
             }
         game_proc, luna_proc, inject = launch_oneclick(
-            game_exe, luna_exe,
+            game_exe,
+            luna_exe,
             config_dir=config_dir,
             luna_userconfig=userconfig,
             engine=engine,
@@ -5063,9 +5064,10 @@ class SidecarApp:
                 f"未知模型 {model_id!r}；推荐清单: {sorted(known)}",
             )
         info = known[model_id]
-        if info["id"] in set(recommended_models_with_status()["ollama_reachable"] and [
-            m["id"] for m in recommended_models_with_status()["models"] if m["installed"]
-        ]):
+        if info["id"] in set(
+            recommended_models_with_status()["ollama_reachable"]
+            and [m["id"] for m in recommended_models_with_status()["models"] if m["installed"]]
+        ):
             raise ApiError(409, "model_already_installed", f"{info['id']} 已安装，无需重复下载")
         probe = recommended_models_with_status()
         if not probe["ollama_reachable"]:
@@ -5113,7 +5115,11 @@ class SidecarApp:
         try:
             proc = subprocess.run(
                 ["ollama", "pull", plan["model"]],
-                capture_output=True, text=True, timeout=1800, encoding="utf-8", errors="replace",
+                capture_output=True,
+                text=True,
+                timeout=1800,
+                encoding="utf-8",
+                errors="replace",
             )
         except FileNotFoundError as e:
             raise _bad("ollama_not_installed", "ollama 命令不存在；先安装 Ollama") from e
@@ -5155,8 +5161,9 @@ class SidecarApp:
             raise ApiError(502, "test_failed", f"测试翻译失败: {type(e).__name__} {e}") from e
 
         # Quality evaluation: ja→zh completeness (small models may retain original text)
-        ja_chars = sum(1 for c in translation
-                         if "\u3040" <= c <= "\u309f" or "\u4e00" <= c <= "\u9fff")
+        ja_chars = sum(
+            1 for c in translation if "\u3040" <= c <= "\u309f" or "\u4e00" <= c <= "\u9fff"
+        )
         zh_chars = sum(1 for c in translation if "\u4e00" <= c <= "\u9fff")
         quality_note = ""
         if ja_chars > 5 and zh_chars < ja_chars // 2:
@@ -5194,9 +5201,9 @@ class SidecarApp:
             "active_model": active_model,
             "recommended": [m for m in probe["models"] if m["recommended"]],
             "detail": (
-                "翻译链路就绪" if ready
-                else "翻译链路未就绪：Ollama 服务未启动或没装模型；"
-                     "去翻译设置页确认安装推荐模型"
+                "翻译链路就绪"
+                if ready
+                else "翻译链路未就绪：Ollama 服务未启动或没装模型；去翻译设置页确认安装推荐模型"
                 if not probe["ollama_reachable"]
                 else "Ollama 在跑但没装模型；去翻译设置页确认安装推荐模型"
             ),
