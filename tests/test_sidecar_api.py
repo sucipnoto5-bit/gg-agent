@@ -712,3 +712,18 @@ def test_windows_names_in_plan(api):
     assert code == 200 and not plan["safety_error"]
     assert {e["mapped_name"] for e in plan["entries"]} == {"标题：副标题？.txt", "CON_.txt"}
     assert plan["name_changes"]
+
+
+def test_server_binds_loopback_without_reverse_dns(tmp_path):
+    """server_name 是绑定的 IP 本身：启动不做反向解析。
+
+    标准库 server_bind 的 getfqdn 在 DNS 劣化/被污染的机器上能卡 30 秒
+    以上，侧车冷启动跟着挂（#40 打包项的冷启动秒数也受它影响）。
+    谁把 server_bind 改回标准库行为，这条就红。
+    """
+    srv, _ = make_server(token=TOK, workspace=tmp_path / "ws", pan_cmd=[])
+    try:
+        assert srv.server_name == "127.0.0.1"
+        assert isinstance(srv.server_port, int) and srv.server_port > 0
+    finally:
+        srv.server_close()
