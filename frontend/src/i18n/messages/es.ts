@@ -1225,4 +1225,38 @@ export const es: Messages = {
   "不到 1 分钟": "Menos de 1 minuto",
   "{m} 分钟": "{m} min",
   "{h} 小时 {m} 分": "{h} h {m} min",
+
+  // 翻译模型安装（#238/#240）
+  "翻译模型": "Modelos de traducción",
+  "怎么选模型？": "¿Cómo elegir el modelo?",
+  "确认安装": "Confirmar instalación",
+  "出卡中…": "Preparando tarjeta…",
+  "下载中…": "Descargando…",
+  "✅ 已装": "✅ Instalado",
+  "未装": "No instalado",
+  "已装": "Instalado",
+  "安装": "Instalar",
+  "原文": "Original",
+  "译文": "Traducción",
+  "体积": "Tamaño",
+  "显存": "VRAM",
+  "质量": "Calidad",
+  "操作": "Acciones",
+  "模型": "Modelo",
+  "模型选择说明": "Guía de selección de modelo",
+  "模型测试": "Prueba del modelo",
+  "本地 Ollama 服务不可达（127.0.0.1:11434）；先启动 Ollama 再安装模型":
+    "El servicio local de Ollama no está accesible (127.0.0.1:11434); inicia Ollama antes de instalar el modelo",
+  "显存 6GB 及以上：选 Qwen2.5 7B（推荐）——日→中质量最好":
+    "VRAM 6 GB o más: elige Qwen2.5 7B (recomendado) — la mejor calidad de japonés a chino",
+  "显存 4–6GB：选 Qwen2.5 3B（轻量）——质量略低但显存友好":
+    "VRAM 4–6 GB: elige Qwen2.5 3B (ligero) — calidad algo menor, más amable con la VRAM",
+  "英文源文本多：Llama3.1 8B——英文强、日文尚可":
+    "Mucho texto fuente en inglés: Llama3.1 8B — fuerte en inglés, japonés aceptable",
+  "换风格对照：Gemma3 4B——多语质量好":
+    "Para comparar estilos: Gemma3 4B — buena calidad multilingüe",
+  "显存不足时 ollama 会降级 CPU 推理（更慢）或报错；测试按钮可先验证质量再启用。":
+    "Si falta VRAM, ollama recurre a la CPU (más lento) o da error; usa el botón de prueba para verificar la calidad antes de activarlo.",
+  "不自带模型文件；推荐清单内置，选定后确认安装（下载量如实标注）。Ollama 服务需本机运行。":
+    "No incluye archivos de modelos; la lista recomendada está integrada y tras elegir se confirma la instalación (el tamaño de descarga se muestra fielmente). El servicio de Ollama debe correr en local.",
 };

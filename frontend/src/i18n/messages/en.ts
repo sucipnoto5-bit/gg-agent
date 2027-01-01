@@ -1231,6 +1231,8 @@ export const en: Messages = {
   "确认安装": "Confirm install",
   "出卡中…": "Preparing…",
   "下载中…": "Downloading…",
+  "✅ 已装": "✅ Installed",
+  "未装": "Not installed",
   "已装": "Installed",
   "安装": "Install",
   "原文": "Source",
