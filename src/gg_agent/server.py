@@ -4871,7 +4871,9 @@ class SidecarApp:
         """
         from gg_agent.m3_translator.realtime import apply_luna_config, launch_oneclick
 
-        game_dir = self.zone_path(body.get("game"), ("games", "extracted"), field="game", kind="dir")
+        game_dir = self.zone_path(
+            body.get("game"), ("games", "extracted"), field="game", kind="dir"
+        )
         luna_exe, userconfig = self._luna_paths()
         if luna_exe is None:
             raise _bad(
@@ -4888,7 +4890,8 @@ class SidecarApp:
         game_exe: Path | None = None
         if start_game:
             candidates = sorted(
-                p for p in game_dir.glob("*.exe")
+                p
+                for p in game_dir.glob("*.exe")
                 if "uninstall" not in p.name.lower() and "crash" not in p.name.lower()
             )
             if not candidates:
@@ -4902,15 +4905,22 @@ class SidecarApp:
 
             cfg = build_luna_config(engine)
             inject = apply_luna_config(userconfig, cfg)
+            # fmt: off
+            detail = (
+                "配置已注入 Luna userconfig（.ggagent.bak 已备份），"
+                "start_game=false 未拉起进程"
+            )
+            # fmt: on
             return {
                 "game": self.rel(game_dir),
                 "engine": engine,
                 "injected": inject,
                 "launched": None,
-                "detail": "配置已注入 Luna userconfig（.ggagent.bak 已备份），start_game=false 未拉起进程",
+                "detail": detail,
             }
         game_proc, luna_proc, inject = launch_oneclick(
-            game_exe, luna_exe,
+            game_exe,
+            luna_exe,
             config_dir=config_dir,
             luna_userconfig=userconfig,
             engine=engine,
