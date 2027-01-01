@@ -93,6 +93,10 @@ Tauri 桌面壳不走这条路：token 由 Rust 侧车启动时生成，前端�
 | `POST /api/library/games/<name>/saves/locations` | 手选登记存档位置（`{path}` 四区相对或绝对路径，穿越/链接/区根拒绝） |
 | `POST /api/library/games/<name>/saves/backup` · `GET .../saves/backups` | 多位置全收打 zip 到 `backups/<游戏>/`（manifest.json 带版本/时间/每位置来源/逐文件 SHA256，拷走即导出）；列表标每包是否有效 |
 | `POST /api/library/games/<name>/saves/restore/plan|confirm` + `POST .../saves/restore` | 三段式恢复：计划步验包哈希、默认只恢复到已登记/探测位置（导入包须 `targets` 显式 remap，不按 manifest 路径直写）；一次性 token 绑定计划哈希；执行前再验哈希、先打 pre-restore 快照、旧目标整棵进隔离区、写后逐文件复验。哈希不符 409、包内穿越 422 |
+| `GET /api/values/inspect?path=` | 存档只读解析（#260 D1，复用 save_inspect）：格式识别 / 字段提取 / SHA256，路径收工作区四区相对路径，目录或单文件都行 |
+| `POST /api/values/preview` | 数值修改计划卡（只读，不落盘）：`{spec 或 spec_path, save 或 save_dir（配解读说明的 save_file）, changes 或 template}`。按解读说明（显示标签→真实存储路径→类型/换算）逐条定位校验，找不到键 / 类型不符 / 出范围 / 换算不整除就 422 把问题一次说全，绝不猜、绝不静默跳过。计划存 `.gg-agent/plans/`，界面确认后走 `/api/agent/mcp-plans/confirm` 签发一次性确认码 |
+| `POST /api/values/apply` | 带确认码执行（`{plan_id, confirmation_code}`）：备份到 `backups/value-engine/` → 原子写入 → SHA256 前后校验 → 失败自动回滚 → 写完重读逐字段复验，对不上自动还原。执行参数取自服务端计划存档（确认码只开门不带参数），一次性、不能重放；全程 op_log。只支持明文 JSON 存档（RPG Maker `.rpgsave` / 通用 JSON），二进制格式如实拒改 |
+| `POST /api/values/rollback` | 按备份还原（`{save, backup, sha256_before}`，都是四区相对路径）：备份 SHA256 与申请时记录对得上才覆盖，还原后逐字节一致；对不上 422 拒绝、不动文件 |
 | `POST /api/translate/parse-share` | 路线A 文案解析 + 候选质量排序 |
 | `POST /api/translate/engine` | 引擎检测 + Luna 配置预览 |
 | `POST /api/translate/search` | 501：在线搜汉化还没有资源站源 |
