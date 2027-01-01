@@ -374,10 +374,12 @@ def recommended_models_with_status(
     installed = set(probe["installed"])
     items = []
     for m in RECOMMENDED_TRANSLATION_MODELS:
-        items.append({
-            **m,
-            "installed": m["id"] in installed,
-        })
+        items.append(
+            {
+                **m,
+                "installed": m["id"] in installed,
+            }
+        )
     return {
         "models": items,
         "ollama_reachable": probe["reachable"],

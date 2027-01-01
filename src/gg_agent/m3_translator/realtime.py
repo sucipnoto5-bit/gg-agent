@@ -376,9 +376,7 @@ def apply_luna_config(luna_userconfig: str | Path, cfg: dict) -> dict:
             dst.write_bytes(translator_src.read_bytes())
             report["files"].append(str(dst))
         else:
-            report["errors"].append(
-                "translator 模块源不存在（Luna 可能加载不到实例）"
-            )
+            report["errors"].append("translator 模块源不存在（Luna 可能加载不到实例）")
     except Exception as e:  # noqa: BLE001
         report["errors"].append(f"copyed: {type(e).__name__} {e}")
 

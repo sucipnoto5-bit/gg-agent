@@ -26,8 +26,14 @@ def luna_userconfig(tmp_path):
         encoding="utf-8",
     )
     (cfg_dir / "translatorsetting.json").write_text(
-        json.dumps({"chatgpt-3rd-party": {"args": {"model": "gpt-4o-mini"},
-                                          "argstype": {"model": {"name": "模型"}}}}),
+        json.dumps(
+            {
+                "chatgpt-3rd-party": {
+                    "args": {"model": "gpt-4o-mini"},
+                    "argstype": {"model": {"name": "模型"}},
+                }
+            }
+        ),
         encoding="utf-8",
     )
     # translator 模块源（copyfrom 机制要求 copyed/<uid>.py 存在）
@@ -112,7 +118,8 @@ def test_launch_oneclick_injects_then_spawns(tmp_path, luna_userconfig, monkeypa
         return FakeProc(len(spawned) * 1000)
 
     game, luna, inject = launch_oneclick(
-        game_exe, luna_exe,
+        game_exe,
+        luna_exe,
         config_dir=tmp_path / "cache" / "luna-ggagent",
         luna_userconfig=luna_userconfig,
         spawner=fake_spawner,
@@ -136,12 +143,14 @@ def test_launch_oneclick_without_userconfig_still_spawns(tmp_path, monkeypatch):
     luna_exe.write_bytes(b"MZ" + b"\x00" * 100)
 
     spawned = []
+
     def fake_spawner(cmd, cwd=None):
         spawned.append(cmd)
         return FakeProc(1)
 
     game, luna, inject = launch_oneclick(
-        game_exe, luna_exe,
+        game_exe,
+        luna_exe,
         config_dir=tmp_path / "cache",
         spawner=fake_spawner,
     )
