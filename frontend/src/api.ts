@@ -474,6 +474,17 @@ export const api = {
   translateTest: (kind: ApiRequest<"translateTest">["kind"]) =>
     post<"translateTest">("/api/translate/backends/test", { kind }),
   translateText: (req: ApiRequest<"translateText">) => post<"translateText">("/api/translate", req),
+  // 翻译模型安装（#238/#240）：不自带模型，用户确认安装。
+  modelsRecommended: () =>
+    request<ApiResponse<"modelsRecommended">>("GET", "/api/translate/models/recommended"),
+  modelPullPlan: (model: string) =>
+    post<"modelPullPlan">("/api/translate/models/pull", { model }),
+  modelPullExecute: (plan_id: string) =>
+    post<"modelPullExecute">("/api/translate/models/pull/execute", { plan_id, confirmed: true }),
+  modelTest: (model?: string, sample?: string) =>
+    post<"modelTest">("/api/translate/models/test", { model, sample }),
+  translateStartupCheck: () =>
+    request<ApiResponse<"translateStartupCheck">>("GET", "/api/translate/startup-check"),
   clipboardStatus: () =>
     request<ApiResponse<"clipboardStatus">>("GET", "/api/translate/clipboard/status"),
   clipboardStart: (confirm?: boolean) =>

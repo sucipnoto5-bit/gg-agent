@@ -460,6 +460,57 @@ export interface TranslateBackendSaveItem {
   priority?: number;
   api_key?: string;
 }
+/** 推荐翻译模型（#238/#240：不自带模型，用户确认安装）。 */
+export interface RecommendedModel {
+  id: string;
+  label: string;
+  vram: string;
+  size_mb: number;
+  quality: string;
+  license: string;
+  recommended: boolean;
+  note: string;
+  installed: boolean;
+}
+export interface ModelsRecommended {
+  models: RecommendedModel[];
+  ollama_reachable: boolean;
+  note: string;
+}
+export interface ModelPullPlan {
+  plan_id: string;
+  model: string;
+  label: string;
+  size_mb: number;
+  vram: string;
+  quality: string;
+  license: string;
+  warnings: string[];
+  summary: string;
+  fields: { label: string; value: string }[];
+  detail: string;
+}
+export interface ModelPullResult {
+  ok: boolean;
+  model: string;
+  detail: string;
+}
+export interface ModelTestResult {
+  model: string;
+  sample: string;
+  translation: string;
+  ok: boolean;
+  quality_note?: string;
+  detail: string;
+}
+export interface TranslateStartupCheck {
+  ready: boolean;
+  ollama_reachable: boolean;
+  installed_models: string[];
+  active_model: string | null;
+  recommended: RecommendedModel[];
+  detail: string;
+}
 export interface TranslateSaveRequest {
   backends: TranslateBackendSaveItem[];
   glossary?: Record<string, string>;
@@ -1246,6 +1297,12 @@ export interface ApiEndpoints {
   clipboardStart: Endpoint<{ confirm?: boolean }, ClipboardStatus>;
   clipboardStop: Endpoint<void, ClipboardStatus>;
   search: Endpoint<Record<string, unknown>, never>; // POST /api/translate/search 固定返回 501。
+  // 翻译模型安装（#238/#240）：不自带模型，用户确认安装。
+  modelsRecommended: Endpoint<void, ModelsRecommended>;
+  modelPullPlan: Endpoint<{ model: string }, ModelPullPlan>;
+  modelPullExecute: Endpoint<{ plan_id: string; confirmed: true }, ModelPullResult>;
+  modelTest: Endpoint<{ model?: string; sample?: string }, ModelTestResult>;
+  translateStartupCheck: Endpoint<void, TranslateStartupCheck>;
   // 密码库：列表不解密，明文只从 reveal 出，且只走 POST 请求体。
   passwords: Endpoint<void, VaultState>;
   addPassword: Endpoint<{ site_pattern: string; password: string; note?: string }, { entry: PasswordEntry }>;

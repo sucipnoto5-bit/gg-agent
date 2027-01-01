@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -283,8 +284,16 @@ def ollama_translate(
         ).encode(),
         headers={"Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        out = json.load(r)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            out = json.load(r)
+    except urllib.error.HTTPError as e:
+        # 错误体带完整响应（CUDA 分配失败等关键词在 body 里，str(e) 只有状态码）
+        try:
+            body = e.read().decode("utf-8", "replace")[:300]
+        except Exception:  # noqa: BLE001
+            body = ""
+        raise RuntimeError(f"ollama {e.code}: {body}") from e
     return out.get("response", "").strip()
 
 

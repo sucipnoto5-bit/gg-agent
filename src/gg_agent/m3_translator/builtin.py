@@ -304,6 +304,87 @@ def cache_key(text, source_lang, target_lang, backend_kind, glossary):
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+# -- 推荐翻译模型清单（#238/#240：不自带模型，用户确认安装） ------------------
+# 不自带模型文件（安装包只带应用本体）；推荐清单内置，用户选定后走
+# ollama pull 安装（两段式确认），装完可测试。评级维度：日→中翻译质量、
+# 显存需求、下载体积、许可证。
+RECOMMENDED_TRANSLATION_MODELS = [
+    {
+        "id": "qwen2.5:7b",
+        "label": "Qwen2.5 7B（推荐）",
+        "vram": "6GB+",
+        "size_mb": 4700,
+        "quality": "日→中质量最好，中文语料强，社区验证充分",
+        "license": "Apache-2.0（Qwen 许可）",
+        "recommended": True,
+        "note": "本机 RTX 4050 6GB 可全量 GPU 推理，首选",
+    },
+    {
+        "id": "qwen2.5:3b",
+        "label": "Qwen2.5 3B（轻量）",
+        "vram": "4GB+",
+        "size_mb": 1900,
+        "quality": "质量略低于 7B，显存友好，低配机首选",
+        "license": "Apache-2.0（Qwen 许可）",
+        "recommended": False,
+        "note": "4GB 显存或想快装快测用这个",
+    },
+    {
+        "id": "gemma3:4b",
+        "label": "Gemma3 4B（备选）",
+        "vram": "5GB+",
+        "size_mb": 3300,
+        "quality": "多语质量好，日→中略逊于 Qwen",
+        "license": "Gemma 许可",
+        "recommended": False,
+        "note": "换风格对照用",
+    },
+    {
+        "id": "llama3.1:8b",
+        "label": "Llama3.1 8B（英文强备选）",
+        "vram": "6GB+",
+        "size_mb": 4900,
+        "quality": "英文强、日文尚可，中文弱于 Qwen",
+        "license": "Llama 3 社区许可",
+        "recommended": False,
+        "note": "英文源文本多的用这个",
+    },
+]
+
+
+def probe_ollama_local(base_url: str = "http://127.0.0.1:11434/v1", *, timeout=4) -> dict:
+    """探测本地 Ollama：服务活不活、已装哪些模型。
+
+    返回 {reachable, installed[]}；服务没起 reachable=False 不抛错
+    （调用方据此提示「先启动 Ollama」）。
+    """
+    base = (base_url or "").strip().rstrip("/")
+    try:
+        models = list_models(base, timeout=timeout)
+        return {"reachable": True, "installed": models}
+    except Exception:  # noqa: BLE001
+        return {"reachable": False, "installed": []}
+
+
+def recommended_models_with_status(
+    base_url: str = "http://127.0.0.1:11434/v1",
+) -> dict:
+    """推荐清单 + 本机状态（服务可达性 + 每个模型装没装）。"""
+    probe = probe_ollama_local(base_url)
+    installed = set(probe["installed"])
+    items = []
+    for m in RECOMMENDED_TRANSLATION_MODELS:
+        items.append({
+            **m,
+            "installed": m["id"] in installed,
+        })
+    return {
+        "models": items,
+        "ollama_reachable": probe["reachable"],
+        "note": "不自带模型文件；选定后走确认安装（ollama pull），装完可测试",
+    }
+
+
 @dataclass
 class TranslateResult:
     text: str
