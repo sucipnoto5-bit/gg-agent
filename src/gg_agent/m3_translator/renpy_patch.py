@@ -333,8 +333,28 @@ def patch_destination(plan: Plan, language: str) -> Path:
     return dest
 
 
-def install(plan: Plan, language: str, translations: dict[str, str]) -> Path:
-    """只能安装到全新的语言目录；已存在的语言包一律不覆盖。"""
+# 启动即中文（M2）：补丁目录里附带的语言开关，文件名 000 前缀让 Ren'Py
+# 尽早加载。只随 install 在全新目录里新增，不可能覆盖任何已有文件。
+_AUTOLANG_NAME = "000gga_autolang.rpy"
+
+
+def _autolang_data(language: str) -> bytes:
+    target = f"gga_{language}"
+    return (
+        f'# GG-Agent auto language switch\n\ninit python:\n    config.language = "{target}"\n'
+    ).encode()
+
+
+def install(
+    plan: Plan, language: str, translations: dict[str, str], auto_language: bool = True
+) -> Path:
+    """只能安装到全新的语言目录；已存在的语言包一律不覆盖。
+
+    auto_language（默认开）时附带写 000gga_autolang.rpy，把启动默认语言
+    设成补丁语言；补丁目录本身必须全新（patch_destination 拒绝已存在的
+    目录），所以这个附带文件同样是只新增、零覆盖。用户不要自动切语言时
+    传 auto_language=False，不生成。
+    """
     data = render(plan, language, translations)
     if load_template(plan.game, plan.template) != plan:
         raise LocalizationError("模板在翻译过程中发生变化，未安装补丁")
@@ -345,4 +365,6 @@ def install(plan: Plan, language: str, translations: dict[str, str]) -> Path:
         raise LocalizationError("目标语言目录已存在，拒绝覆盖") from exc
     output = dest / "localization.rpy"
     guarded_write(output, data, dest)
+    if auto_language:
+        guarded_write(dest / _AUTOLANG_NAME, _autolang_data(language), dest)
     return output
