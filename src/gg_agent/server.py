@@ -115,6 +115,7 @@ from gg_agent.m3_translator.builtin import (
     backend_scope,
     chain_scope,
     default_configs,
+    recommended_models_with_status,
 )
 from gg_agent.m3_translator.find_cn import (
     PatchResource,
@@ -473,6 +474,7 @@ class SidecarApp:
         self._uninstall_plans: dict[str, dict] = {}
         self._quarantine_restore_plans: dict[str, dict] = {}
         self._quarantine_purge_plans: dict[str, dict] = {}
+        self._model_pull_plans: dict[str, dict] = {}
         # token -> {kind, plan_id, plan_hash, expires_at}，一次性且过期
         self._quarantine_tokens: dict[str, dict] = {}
         self._save_restore_plans: dict[str, dict] = {}
@@ -4871,7 +4873,9 @@ class SidecarApp:
         """
         from gg_agent.m3_translator.realtime import apply_luna_config, launch_oneclick
 
-        game_dir = self.zone_path(body.get("game"), ("games", "extracted"), field="game", kind="dir")
+        game_dir = self.zone_path(
+            body.get("game"), ("games", "extracted"), field="game", kind="dir"
+        )
         luna_exe, userconfig = self._luna_paths()
         if luna_exe is None:
             raise _bad(
@@ -4907,7 +4911,10 @@ class SidecarApp:
                 "engine": engine,
                 "injected": inject,
                 "launched": None,
-                "detail": "配置已注入 Luna userconfig（.ggagent.bak 已备份），start_game=false 未拉起进程",
+                "detail": (
+                    "配置已注入 Luna userconfig（.ggagent.bak 已备份），"
+                    "start_game=false 未拉起进程"
+                ),
             }
         game_proc, luna_proc, inject = launch_oneclick(
             game_exe, luna_exe,
@@ -5034,6 +5041,166 @@ class SidecarApp:
         ):
             self._clipboard.stop()
         return self.translate_backends()
+
+    # -- 翻译模型安装（#238/#240：不自带模型，用户确认安装） ------------------
+    def translate_models_recommended(self, body: dict) -> dict:
+        """推荐模型清单 + 本机 Ollama 状态（服务可达性、各模型装没装）。"""
+        return recommended_models_with_status()
+
+    def translate_model_pull_plan(self, body: dict) -> dict:
+        """模型安装计划（两段式第一步）：出卡，用户确认后才执行 pull。
+
+        安装是增量的、可逆的（ollama rm 即卸载），不走破坏性门，
+        但必须过确认：下载体积与耗时如实写在卡上。
+        """
+        from gg_agent.m3_translator.builtin import RECOMMENDED_TRANSLATION_MODELS
+
+        model_id = str(body.get("model") or "").strip()
+        known = {m["id"]: m for m in RECOMMENDED_TRANSLATION_MODELS}
+        if model_id not in known:
+            raise _bad(
+                "unknown_model",
+                f"未知模型 {model_id!r}；推荐清单: {sorted(known)}",
+            )
+        info = known[model_id]
+        if info["id"] in set(recommended_models_with_status()["ollama_reachable"] and [
+            m["id"] for m in recommended_models_with_status()["models"] if m["installed"]
+        ]):
+            raise ApiError(409, "model_already_installed", f"{info['id']} 已安装，无需重复下载")
+        probe = recommended_models_with_status()
+        if not probe["ollama_reachable"]:
+            raise _bad(
+                "ollama_unreachable",
+                "本地 Ollama 服务不可达（127.0.0.1:11434）；先启动 Ollama 再安装模型",
+            )
+        plan_id = f"mp-{uuid.uuid4().hex[:12]}"
+        plan = {
+            "plan_id": plan_id,
+            "model": info["id"],
+            "label": info["label"],
+            "size_mb": info["size_mb"],
+            "vram": info["vram"],
+            "quality": info["quality"],
+            "license": info["license"],
+            "warnings": [
+                f"将下载约 {info['size_mb'] / 1000:.1f} GB 到本机（ollama pull），耗时视带宽",
+                f"显存需求 {info['vram']}；不足时自动降级 CPU 推理（更慢）",
+                "卸载用 ollama rm " + info["id"] + " 即可，不留残余",
+            ],
+        }
+        self._store_plan(self._model_pull_plans, plan_id, plan)
+        return {
+            **plan,
+            "summary": f"安装翻译模型 {info['label']}",
+            "fields": [
+                {"label": "模型", "value": info["id"]},
+                {"label": "体积", "value": f"约 {info['size_mb'] / 1000:.1f} GB"},
+                {"label": "显存", "value": info["vram"]},
+                {"label": "质量", "value": info["quality"]},
+                {"label": "许可证", "value": info["license"]},
+            ],
+            "detail": "确认后执行 ollama pull 安装；不自带模型，下载量如实标注",
+        }
+
+    def translate_model_pull_execute(self, body: dict) -> dict:
+        """模型安装执行（两段式第二步）：confirmed=true 才跑 ollama pull。"""
+        entry = self._get_plan(self._model_pull_plans, body.get("plan_id"), "模型安装")
+        self._require_confirmed(body, entry)
+        if entry["executed"]:
+            raise ApiError(409, "plan_already_executed", "这份计划已经执行过了，确认不能重放")
+        plan = entry["plan"]
+        publish_event("translate_model", {"stage": "started", "model": plan["model"]})
+        try:
+            proc = subprocess.run(
+                ["ollama", "pull", plan["model"]],
+                capture_output=True, text=True, timeout=1800, encoding="utf-8", errors="replace",
+            )
+        except FileNotFoundError as e:
+            raise _bad("ollama_not_installed", "ollama 命令不存在；先安装 Ollama") from e
+        except subprocess.TimeoutExpired as e:
+            raise ApiError(504, "pull_timeout", "模型下载超时（30 分钟）；网络慢请重试") from e
+        if proc.returncode != 0:
+            raise ApiError(
+                502,
+                "pull_failed",
+                f"ollama pull 失败（exit {proc.returncode}）: "
+                f"{(proc.stderr or proc.stdout or '')[:200]}",
+            )
+        entry["executed"] = True
+        publish_event("translate_model", {"stage": "done", "model": plan["model"]})
+        return {
+            "ok": True,
+            "model": plan["model"],
+            "detail": f"{plan['label']} 安装完成；可回设置页测试翻译验证",
+        }
+
+    def translate_model_test(self, body: dict) -> dict:
+        """模型测试：用装好的模型翻一句样例，用户亲眼验证质量。
+
+        质量评估维度（#238/#240）：日→中翻译完整性、术语保留、流畅度。
+        小模型（3B）可能保留原文，如实报告质量提示。
+        """
+        from gg_agent.m3_translator.realtime import ollama_translate
+
+        model_id = str(body.get("model") or "qwen2.5:7b").strip()
+        sample = str(body.get("sample") or "").strip() or "こんにちは、世界！今日は良い天気ですね。"
+        try:
+            translation = ollama_translate(sample, model=model_id, timeout=180)
+        except Exception as e:  # noqa: BLE001
+            msg = str(e)
+            # 显存不足时给降级提示（CUDA 分配失败 / VRAM 不足 / 模型加载失败）
+            if any(kw in msg for kw in ("CUDA", "allocate", "VRAM", "llama runner", "GPU", "buf")):
+                hint = "显存不足；尝试轻量模型（如 qwen2.5:3b）或降低上下文长度"
+                raise ApiError(507, "insufficient_vram", f"{msg[:120]}；{hint}") from e
+            raise ApiError(502, "test_failed", f"测试翻译失败: {type(e).__name__} {e}") from e
+
+        # Quality evaluation: ja→zh completeness (small models may retain original text)
+        ja_chars = sum(1 for c in translation
+                         if "\u3040" <= c <= "\u309f" or "\u4e00" <= c <= "\u9fff")
+        zh_chars = sum(1 for c in translation if "\u4e00" <= c <= "\u9fff")
+        quality_note = ""
+        if ja_chars > 5 and zh_chars < ja_chars // 2:
+            quality_note = (
+                "(Note: The model retained a lot of Japanese original text, "
+                "which may affect translation quality; 7B and above models are more stable)"
+            )
+
+        return {
+            "model": model_id,
+            "sample": sample,
+            "translation": translation,
+            "ok": bool(translation.strip()),
+            "quality_note": quality_note,
+            "detail": "译文由本机模型产出（文本不出本机）；质量满意即可启用该模型" + quality_note,
+        }
+
+    def translate_startup_check(self, body: dict) -> dict:
+        """翻译链路启动检测（#238 配套）：Ollama 服务、已装模型、可用性。
+
+        Agent 启动/翻译页打开时调这个，缺什么如实报，用户据此确认安装。
+        """
+        probe = recommended_models_with_status()
+        installed = [m["id"] for m in probe["models"] if m["installed"]]
+        active_model = None
+        for cfg in self._translate_configs():
+            if cfg.kind == "ollama" and cfg.enabled and cfg.model:
+                active_model = cfg.model
+                break
+        ready = bool(probe["ollama_reachable"] and installed)
+        return {
+            "ready": ready,
+            "ollama_reachable": probe["ollama_reachable"],
+            "installed_models": installed,
+            "active_model": active_model,
+            "recommended": [m for m in probe["models"] if m["recommended"]],
+            "detail": (
+                "翻译链路就绪" if ready
+                else "翻译链路未就绪：Ollama 服务未启动或没装模型；"
+                     "去翻译设置页确认安装推荐模型"
+                if not probe["ollama_reachable"]
+                else "Ollama 在跑但没装模型；去翻译设置页确认安装推荐模型"
+            ),
+        }
 
     def _translate_service(self) -> TranslatorService:
         app = self
@@ -6275,6 +6442,26 @@ def make_server(
                     ("POST", "/api/translate/luna-launch"): lambda: (
                         200,
                         app.luna_launch(body),
+                    ),
+                    ("GET", "/api/translate/models/recommended"): lambda: (
+                        200,
+                        app.translate_models_recommended(body),
+                    ),
+                    ("POST", "/api/translate/models/pull"): lambda: (
+                        200,
+                        app.translate_model_pull_plan(body),
+                    ),
+                    ("POST", "/api/translate/models/pull/execute"): lambda: (
+                        200,
+                        app.translate_model_pull_execute(body),
+                    ),
+                    ("POST", "/api/translate/models/test"): lambda: (
+                        200,
+                        app.translate_model_test(body),
+                    ),
+                    ("GET", "/api/translate/startup-check"): lambda: (
+                        200,
+                        app.translate_startup_check(body),
                     ),
                     ("POST", "/api/translate/search"): _search_not_configured,
                     ("POST", "/api/translate"): lambda: (200, app.translate_text(body)),

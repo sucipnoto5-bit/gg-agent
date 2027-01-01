@@ -53,6 +53,9 @@ import type {
   VolumeVerifyEntry,
   VolumeVerifyJob,
   VolumeVerifyRowStatus,
+  RecommendedModel,
+  ModelPullPlan,
+  ModelTestResult,
 } from "./types/api";
 import "./App.css";
 import "./PanLogin.css";
@@ -1131,6 +1134,15 @@ function TranslatePage({ refreshKey }: { refreshKey: number }) {
   const [version, setVersion] = useState("");
   const [parsed, setParsed] = useState<ParsedShare | null>(null);
   const [shareError, setShareError] = useState("");
+  // 翻译模型安装（#238/#240）：推荐清单 + 安装确认 + 测试。
+  const [models, setModels] = useState<RecommendedModel[] | null>(null);
+  const [ollamaReachable, setOllamaReachable] = useState(false);
+  const [pullPlan, setPullPlan] = useState<ModelPullPlan | null>(null);
+  const [pullNote, setPullNote] = useState("");
+  const [pullError, setPullError] = useState("");
+  const [testResult, setTestResult] = useState<ModelTestResult | null>(null);
+  const [testError, setTestError] = useState("");
+  const [modelHelp, setModelHelp] = useState(false);
   const t = useT();
 
   useEffect(() => {
@@ -1144,6 +1156,14 @@ function TranslatePage({ refreshKey }: { refreshKey: number }) {
     api.lunaWsStatus().then((d) => { if (active) setLuna(d); }).catch(() => { /* 状态位留空 */ });
     api.games().then((d) => { if (active) setGames(d.games.filter((g) => g.exists)); })
       .catch((e) => { if (active) setEngineError(errorText(e)); });
+    void (async () => {
+      try {
+        const d = await api.modelsRecommended();
+        if (!active) return;
+        setModels(d.models);
+        setOllamaReachable(d.ollama_reachable);
+      } catch { /* 清单加载失败不阻塞页面 */ }
+    })();
     return () => { active = false; };
   }, [refreshKey]);
 
@@ -1292,6 +1312,47 @@ function TranslatePage({ refreshKey }: { refreshKey: number }) {
   }
   const clip = info?.clipboard;
   const enabledBackends = info?.backends.filter((b) => b.enabled) ?? [];
+
+  // -- 翻译模型安装（#238/#240）：推荐清单加载、安装确认、测试 --
+  async function loadModels() {
+    try {
+      const d = await api.modelsRecommended();
+      setModels(d.models);
+      setOllamaReachable(d.ollama_reachable);
+    } catch { /* 清单加载失败不阻塞页面，模型区留空 */ }
+  }
+  async function planPull(modelId: string) {
+    await run("pull", async () => {
+      try {
+        setPullError(""); setPullNote(""); setPullPlan(null);
+        setPullPlan(await api.modelPullPlan(modelId));
+      } catch (e) { setPullError(errorText(e)); }
+    });
+  }
+  async function executePull() {
+    if (!pullPlan) return;
+    await run("pull", async () => {
+      try {
+        setPullError("");
+        const r = await api.modelPullExecute(pullPlan.plan_id);
+        setPullNote(r.detail);
+        setPullPlan(null);
+        void loadModels(); // 刷新已装状态
+      } catch (e) { setPullError(errorText(e)); }
+    });
+  }
+  async function testModel(modelId: string) {
+    await run("mtest", async () => {
+      try {
+        setTestError(""); setTestResult(null);
+        setTestResult(await api.modelTest(modelId));
+      } catch (e) {
+        // 显存不足（507）如实展示降级建议
+        setTestError(e instanceof SidecarError && e.code === "insufficient_vram"
+          ? errorText(e) : errorText(e));
+      }
+    });
+  }
   // 未监听时不透出后端的常驻 detail（它写的是「监听中」，会自相矛盾）。
   const clipLine = clip
     ? clip.running
@@ -1433,6 +1494,81 @@ function TranslatePage({ refreshKey }: { refreshKey: number }) {
         <label>{t("术语表（每行「原词=译词」，翻译时优先替换）")}
           <textarea rows={3} value={glossaryText} onChange={(e) => setGlossaryText(e.target.value)} />
         </label>
+      </section>
+      <section className="card">
+        <h2>
+          {t("翻译模型")}
+          <button className="ghost" style={{ marginLeft: 8 }} aria-label={t("模型选择说明")}
+            onClick={() => setModelHelp(!modelHelp)}>?</button>
+        </h2>
+        <p className="muted">{t("不自带模型文件；推荐清单内置，选定后确认安装（下载量如实标注）。Ollama 服务需本机运行。")}</p>
+        {modelHelp && <div className="card" style={{ background: "var(--card-bg)" }}>
+          <p><strong>{t("怎么选模型？")}</strong></p>
+          <ul>
+            <li>{t("显存 6GB 及以上：选 Qwen2.5 7B（推荐）——日→中质量最好")}</li>
+            <li>{t("显存 4–6GB：选 Qwen2.5 3B（轻量）——质量略低但显存友好")}</li>
+            <li>{t("英文源文本多：Llama3.1 8B——英文强、日文尚可")}</li>
+            <li>{t("换风格对照：Gemma3 4B——多语质量好")}</li>
+          </ul>
+          <p className="muted">{t("显存不足时 ollama 会降级 CPU 推理（更慢）或报错；测试按钮可先验证质量再启用。")}</p>
+        </div>}
+        {!ollamaReachable && models && (
+          <p role="alert">{t("本地 Ollama 服务不可达（127.0.0.1:11434）；先启动 Ollama 再安装模型")}</p>
+        )}
+        {models && models.length > 0 && <table>
+          <thead><tr>
+            <th>{t("模型")}</th><th>{t("体积")}</th><th>{t("显存")}</th><th>{t("质量")}</th>
+            <th>{t("状态")}</th><th>{t("操作")}</th>
+          </tr></thead>
+          <tbody>
+            {models.map((m) => <tr key={m.id}>
+              <td><strong>{m.label}</strong>{m.recommended && <span className="muted"> ⭐</span>}<br />
+                <span className="muted" style={{ fontSize: "0.85em" }}>{m.id}</span></td>
+              <td>{(m.size_mb / 1000).toFixed(1)} GB</td>
+              <td>{m.vram}</td>
+              <td>{m.quality}<br /><span className="muted" style={{ fontSize: "0.85em" }}>{m.note}</span></td>
+              <td>{m.installed ? t("✅ 已装") : t("未装")}</td>
+              <td>
+                {!m.installed && (
+                  <button disabled={busy === "pull" || !ollamaReachable}
+                    onClick={() => void planPull(m.id)}>
+                    {busy === "pull" ? t("出卡中…") : t("安装")}
+                  </button>
+                )}
+                {m.installed && (
+                  <button disabled={busy === "mtest"} onClick={() => void testModel(m.id)}>
+                    {busy === "mtest" ? t("测试中…") : t("测试")}
+                  </button>
+                )}
+              </td>
+            </tr>)}
+          </tbody>
+        </table>}
+        {pullPlan && <div className="card" style={{ background: "var(--card-bg)", marginTop: 12 }}>
+          <p><strong>{pullPlan.summary}</strong></p>
+          <table>
+            <tbody>
+              {pullPlan.fields.map((f) => <tr key={f.label}><td>{f.label}</td><td>{f.value}</td></tr>)}
+            </tbody>
+          </table>
+          {pullPlan.warnings.map((w, i) => <p key={i} className="muted" style={{ fontSize: "0.9em" }}>⚠ {w}</p>)}
+          <div className="row">
+            <button className="primary" disabled={busy === "pull"} onClick={() => void executePull()}>
+              {busy === "pull" ? t("下载中…") : t("确认安装")}
+            </button>
+            <button onClick={() => setPullPlan(null)}>{t("取消")}</button>
+          </div>
+        </div>}
+        {pullNote && <p style={{ color: "var(--ok)" }}>✅ {pullNote}</p>}
+        {pullError && <p role="alert">{pullError}</p>}
+        {testResult && <div className="card" style={{ background: "var(--card-bg)", marginTop: 12 }}>
+          <p><strong>{t("模型测试")}: {testResult.model}</strong></p>
+          <p>{t("原文")}: {testResult.sample}</p>
+          <p>{t("译文")}: {testResult.translation}</p>
+          {testResult.quality_note && <p className="muted">{testResult.quality_note}</p>}
+          <p className="muted">{testResult.detail}</p>
+        </div>}
+        {testError && <p role="alert">{testError}</p>}
       </section>
       <section className="card">
         <h2>{t("引擎检测")}</h2>

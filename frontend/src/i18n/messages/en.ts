@@ -1225,4 +1225,35 @@ export const en: Messages = {
   "不到 1 分钟": "Under a minute",
   "{m} 分钟": "{m} min",
   "{h} 小时 {m} 分": "{h} h {m} min",
+  // 翻译模型安装（#238/#240）
+  "翻译模型": "Translation models",
+  "怎么选模型？": "Which model should I pick?",
+  "确认安装": "Confirm install",
+  "出卡中…": "Preparing…",
+  "下载中…": "Downloading…",
+  "已装": "Installed",
+  "安装": "Install",
+  "原文": "Source",
+  "译文": "Translation",
+  "体积": "Size",
+  "显存": "VRAM",
+  "质量": "Quality",
+  "操作": "Actions",
+  "模型": "Model",
+  "模型选择说明": "Model picker help",
+  "模型测试": "Model test",
+  "本地 Ollama 服务不可达（127.0.0.1:11434）；先启动 Ollama 再安装模型":
+    "Local Ollama service unreachable (127.0.0.1:11434); start Ollama before installing models",
+  "显存 6GB 及以上：选 Qwen2.5 7B（推荐）——日→中质量最好":
+    "6GB+ VRAM: pick Qwen2.5 7B (recommended) — best ja→zh quality",
+  "显存 4–6GB：选 Qwen2.5 3B（轻量）——质量略低但显存友好":
+    "4–6GB VRAM: pick Qwen2.5 3B (lightweight) — slightly lower quality, VRAM-friendly",
+  "英文源文本多：Llama3.1 8B——英文强、日文尚可":
+    "Mostly English source: Llama3.1 8B — strong English, decent Japanese",
+  "换风格对照：Gemma3 4B——多语质量好":
+    "Style comparison: Gemma3 4B — good multilingual quality",
+  "显存不足时 ollama 会降级 CPU 推理（更慢）或报错；测试按钮可先验证质量再启用。":
+    "When VRAM is insufficient, ollama falls back to CPU inference (slower) or errors out; use the test button to verify quality before enabling.",
+  "不自带模型文件；推荐清单内置，选定后确认安装（下载量如实标注）。Ollama 服务需本机运行。":
+    "No bundled model files; the recommended list is built in — confirm to install (download size shown honestly). The Ollama service must run locally.",
 };
