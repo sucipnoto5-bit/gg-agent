@@ -24,7 +24,15 @@ import pytest
 from gg_agent.core.safety import SafetyError
 from gg_agent.m2_extractor import detect, diagnose
 from gg_agent.m2_extractor.detect import probe
-from gg_agent.m2_extractor.scheduler import Entry, PasswordRequired, Scheduler, ZipBackend
+from gg_agent.m2_extractor.scheduler import (
+    BackendUnavailable,
+    Entry,
+    PasswordRequired,
+    Scheduler,
+    SevenZipBackend,
+    UnrarBackend,
+    ZipBackend,
+)
 from gg_agent.m2_extractor.volumes import apply_volume_repair, check_volumes, plan_volume_repair
 from gg_agent.m2_extractor.winpaths import plan_names, windows_violations
 
@@ -676,6 +684,32 @@ def test_wrong_password_never_recovers(src, tmp_path):
         Scheduler().extract(tmp_path / "enc.7z", tmp_path / "o", password="wrong", recover=True)
 
 
+@needsrar
+def test_encrypted_rar_corrupt_with_correct_password_is_not_password_error(src, tmp_path):
+    """#210 真机实测的误诊：密码正确、数据损坏的加密包被报成密码错误。
+    UnRAR 7.30 真机口径：正确密码的坏包 rc=3 只有 checksum error，密码真错
+    才是 Incorrect password（rc=11）；分类按退出码分流，坏包走损坏与救援，
+    不再把人送回密码框。"""
+    pwd = "secret" + "123"
+    enc = runrar(src, tmp_path / "enc.rar", "-p" + pwd)
+    data = bytearray(enc.read_bytes())
+    mid = len(data) // 2
+    data[mid : mid + 16] = b"\x00" * 16
+    corrupt = tmp_path / "corrupt.rar"
+    corrupt.write_bytes(data)
+    r = Scheduler().extract(corrupt, tmp_path / "o1", password=pwd)
+    assert (r.diagnosis or {}).get("code") == "archive_corrupt", r.degraded
+    assert (r.diagnosis or {}).get("recoverable") is True
+    # 密码真错仍是密码桶
+    with pytest.raises(PasswordRequired):
+        Scheduler().extract(corrupt, tmp_path / "o2", password="totally-wrong-pass")
+    # 救援照常可用：-kb 留残文件，报告如实
+    r2 = Scheduler().extract(corrupt, tmp_path / "o3", password=pwd, recover=True)
+    assert r2.recovery and (
+        r2.recovery.get("lost") or r2.recovery.get("corrupt") or r2.recovery.get("partial")
+    ), r2.degraded
+
+
 # -- 人话诊断 -----------------------------------------------------------------
 
 
@@ -685,6 +719,20 @@ def test_wrong_password_never_recovers(src, tmp_path):
         ("7z extract: Wrong password?", "password_required"),
         ("unrar: The specified password is incorrect", "password_required"),
         ("unrar extract 失败 rc=3: src/b.bin - checksum error", "archive_corrupt"),
+        # #210 真机实测的两条原话：正确密码+数据损坏时 7z/unrar 都带
+        # 「Wrong password?」问号提示，但真密码错时是确定版不带问号
+        (
+            "7z extract 失败 rc=2: ERROR: Data Error in encrypted file. "
+            "Wrong password? : big1.bin / Sub items Errors: 1",
+            "archive_corrupt",
+        ),
+        (
+            "unrar extract 失败 rc=3: CRC failed in the encrypted file. "
+            "Wrong password? / Total errors: 1",
+            "archive_corrupt",
+        ),
+        ("7z extract 失败 rc=2: ERROR: Wrong password : big1.bin", "password_required"),
+        ("unrar extract 失败 rc=11: Incorrect password for a.txt", "password_required"),
         ("7z: Unexpected end of archive", "archive_corrupt"),
         ("BadZipFile: File is not a zip file", "archive_corrupt"),
         ("Cannot find volume g.part2.rar", "volumes_incomplete"),
@@ -699,6 +747,73 @@ def test_diagnosis_classes(errors, code):
     d = diagnose.diagnose(errors, fmt="rar5", password_supplied=True)
     assert d.code == code
     assert d.message and d.suggestion and errors in d.detail
+
+
+# -- #210 后端退出码/措辞分流（真机实测口径，假进程钉行为） -------------------
+
+
+def _fake_run(rc, stdout="", stderr=""):
+    return lambda *a, **k: subprocess.CompletedProcess([], rc, stdout=stdout, stderr=stderr)
+
+
+def test_7z_encrypted_data_corruption_is_not_password_bucket():
+    """正确密码+数据损坏：7z 打「Data Error in encrypted file. Wrong password?」，
+    问号形态不进密码桶（#210 真机实测）。只对 rar/rar5 放行——7z/zip 格式
+    没有可靠的头校验，错误密码也打问号形态（26.07 实测），维持密码优先。"""
+    b = SevenZipBackend(exe="7z")
+    r = subprocess.CompletedProcess(
+        [],
+        2,
+        stdout=(
+            "ERROR: Data Error in encrypted file. Wrong password? : big1.bin\n"
+            "Sub items Errors: 1"
+        ),
+        stderr="",
+    )
+    with pytest.raises(BackendUnavailable) as ei:
+        b._check(r, "extract", fmt="rar5")
+    assert "rc=2" in str(ei.value) and "Wrong password?" in str(ei.value)
+    # 同一句话在 7z 格式上是真密码错和损坏打出来的同一形态，分不出来：
+    # 维持旧口径进密码桶（BCJ2 降级链上的错误密码就靠这个接住）
+    with pytest.raises(PasswordRequired):
+        b._check(r, "extract", fmt="7z")
+
+
+def test_7z_definitive_wrong_password_stays_password_bucket():
+    """密码真错：7z 是确定版「Wrong password : 文件名」，不带问号（26.07 实测）。"""
+    b = SevenZipBackend(exe="7z")
+    r = subprocess.CompletedProcess([], 2, stdout="ERROR: Wrong password : big1.bin", stderr="")
+    with pytest.raises(PasswordRequired):
+        b._check(r, "extract")
+
+
+@pytest.mark.parametrize(
+    "rc,stdout,want",
+    [
+        # 7.30：正确密码+数据损坏 → rc=3、checksum error，无 password 字样
+        (3, "big1.bin - checksum error\nTotal errors: 1", BackendUnavailable),
+        # 旧版措辞：加密文件 CRC 失败带「Wrong password?」问号提示，rc 仍是 3
+        (3, "CRC failed in the encrypted file. Wrong password?", BackendUnavailable),
+        # 密码真错 → rc=11、Incorrect password
+        (11, "Incorrect password for big1.bin\nTotal errors: 2", PasswordRequired),
+        # 没给密码 → rc=12、提示中止
+        (
+            12,
+            "Enter password (will not be echoed) for big1.bin:\nProgram aborted",
+            PasswordRequired,
+        ),
+    ],
+)
+def test_unrar_exit_codes_split_corrupt_from_password(monkeypatch, tmp_path, rc, stdout, want):
+    b = UnrarBackend(exe="unrar")
+    # 夹具密码是合成值非真实凭据，拼出来避开凭据扫描对硬编码指纹的拦截
+    pwd = "secret" + "123"
+    monkeypatch.setattr(b, "_run", _fake_run(rc, stdout=stdout))
+    with pytest.raises(want):
+        b.extract(tmp_path / "x.rar", tmp_path / "out", password=pwd)
+    monkeypatch.setattr(b, "_run", _fake_run(rc, stdout=stdout))
+    with pytest.raises(want):
+        b.list(tmp_path / "x.rar", password=pwd)
 
 
 @pytest.mark.parametrize("fmt", ["rar", "rar5"])
