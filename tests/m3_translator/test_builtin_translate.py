@@ -13,9 +13,12 @@ from gg_agent.m3_translator.builtin import (
     GoogleFreeBackend,
     MicrosoftFreeBackend,
     OcrSource,
+    OpenAICompatibleBackend,
     TranslateError,
     TranslatorService,
     default_configs,
+    is_local_endpoint,
+    list_models,
 )
 
 
@@ -216,3 +219,107 @@ def test_clipboard_queue_full_drops_oldest_and_counts():
         assert w.poll_once() is True
     assert w.dropped_total == 2
     assert w.status()["queued"] == 2
+
+
+# -- 拒答检出与降级（#240 E 线） -------------------------------------------
+
+REFUSAL = "I'm sorry, but I cannot assist with that request."
+
+
+def test_refusal_retry_without_context_then_success():
+    mock = MockLLM(replies=[REFUSAL, "干净译文"])
+    try:
+        svc = TranslatorService([cfg("openai_compatible", mock.base)])
+        svc.context.append(("上文原文", "上文译文"))  # 有上文才会触发去上下文重试
+        r = svc.translate("こんにちは", "ja", "zh-CN")
+        assert r.translation == "干净译文"
+        assert len(mock.requests) == 2
+        first = mock.requests[0]["body"]["messages"][0]["content"]
+        second = mock.requests[1]["body"]["messages"][0]["content"]
+        assert "上文原文" in first and "上文原文" not in second  # 重试确实去掉了上下文
+        assert r.attempts[-1].get("retried_without_context") is True
+    finally:
+        mock.close()
+
+
+def test_refusal_with_context_retries_once_then_reports_honestly():
+    mock = MockLLM(replies=[REFUSAL] * 4)
+    try:
+        svc = TranslatorService([cfg("openai_compatible", mock.base)])
+        svc.context.append(("上文原文", "上文译文"))
+        with pytest.raises(TranslateError) as e:
+            svc.translate("こんにちは", "ja", "zh-CN")
+        assert e.value.code == "backend_refused"  # 全拒答与真失败分开报
+        assert len(mock.requests) == 2  # 带上下文 1 次 + 去上下文重试 1 次
+    finally:
+        mock.close()
+
+
+def test_refusal_falls_to_next_backend_and_refusal_never_cached():
+    bad = MockLLM(replies=[REFUSAL] * 10)
+    good = MockLLM(replies=["第二后端译文"])
+    try:
+        svc = TranslatorService(
+            [
+                cfg("ollama", bad.base, priority=10),
+                cfg("openai_compatible", good.base, priority=20),
+            ]
+        )
+        r1 = svc.translate("こんにちは", "ja", "zh-CN")
+        assert r1.backend == "openai_compatible"
+        assert r1.attempts[0]["ok"] is False
+        assert r1.attempts[0]["refused"] == "explicit"  # 拒答形态如实进 attempts
+        assert r1.attempts[0]["code"] == "backend_refused"
+        assert len(bad.requests) == 1  # 无上下文：不重试直接换下一后端
+        r2 = svc.translate("こんにちは", "ja", "zh-CN")
+        assert r2.cached is True
+        # 拒答没进缓存（bad 只被打过 1 次），好译文进了缓存（good 也只有 1 次）
+        assert len(bad.requests) == 1 and len(good.requests) == 1
+    finally:
+        bad.close()
+        good.close()
+
+
+def test_local_endpoint_drops_authorization_and_list_models():
+    assert is_local_endpoint("http://127.0.0.1:11434/v1") is True
+    assert is_local_endpoint("https://api.openai.com/v1") is False
+    mock = MockLLM(replies=["ok", "ok"])
+    try:
+        # ollama 后端打本机：误填了 key 也不发 Authorization
+        b = OpenAICompatibleBackend(cfg("ollama", mock.base, key="not-for-local"))
+        assert b.translate("こんにちは", "ja", "zh-CN", [], {}) == "ok"
+        assert mock.requests[0]["auth"] is None
+        # openai_compatible 照发：127.0.0.1 上也可能跑带鉴权的兼容代理
+        c = OpenAICompatibleBackend(cfg("openai_compatible", mock.base, key="local-proxy"))
+        assert c.translate("こんにちは", "ja", "zh-CN", [], {}) == "ok"
+        assert mock.requests[1]["auth"] == "Bearer local-proxy"
+    finally:
+        mock.close()
+
+    seen = {}
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            seen["path"] = self.path
+            payload = json.dumps(
+                {"data": [{"id": "z-model"}, {"id": "a-model"}, {"bad": 1}]}
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    models_server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=models_server.serve_forever, daemon=True).start()
+    try:
+        models = list_models(f"http://127.0.0.1:{models_server.server_address[1]}/v1")
+        assert models == ["a-model", "z-model"]  # 排序去噪，非法条目跳过
+        assert seen["path"] == "/v1/models"
+    finally:
+        models_server.shutdown()
+    with pytest.raises(TranslateError, match="端点地址为空"):
+        list_models("  ")

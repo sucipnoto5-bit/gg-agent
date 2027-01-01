@@ -31,6 +31,8 @@ import urllib.request
 from collections import deque
 from dataclasses import dataclass, field
 
+from gg_agent.m3_translator.quality import detect_refusal
+
 BACKEND_KINDS = ("openai_compatible", "ollama", "microsoft_free", "google_free")
 UNOFFICIAL_KINDS = ("microsoft_free", "google_free")
 # 支持用户术语表与上下文注入的后端（免费端点吃不到这两个能力）
@@ -130,7 +132,13 @@ def build_prompt(text, source_lang, target_lang, context, glossary, template=Non
 
 
 class OpenAICompatibleBackend:
-    """OpenAI 兼容 chat/completions。Ollama 走同一形态（/v1 端点）。"""
+    """OpenAI 兼容 chat/completions。
+
+    Ollama / LM Studio 等本地服务走同一形态（/v1 端点）。ollama 后端打在
+    回环地址时不发 Authorization（本地推理不需要，个别本地服务对奇怪的
+    鉴权头报错）；openai_compatible 照发——127.0.0.1 上也可能跑带鉴权的
+    兼容代理（LiteLLM 之类），去掉 key 反而坏了。可用模型列表用 list_models。
+    """
 
     def __init__(self, config: BackendConfig, *, timeout=60, opener=None, prompt_template=None):
         self.config = config
@@ -145,7 +153,7 @@ class OpenAICompatibleBackend:
         if not base:
             raise TranslateError("backend_not_configured", f"{self.config.kind} 未配置端点地址")
         headers = {}
-        if self.config.api_key:
+        if self.config.api_key and not (self.config.kind == "ollama" and is_local_endpoint(base)):
             headers["Authorization"] = f"Bearer {self.config.api_key}"
         body = _http_json(
             f"{base}/chat/completions",
@@ -266,6 +274,30 @@ def make_backend(config: BackendConfig, *, opener=None, prompt_template=None):
     raise TranslateError("unknown_backend", f"未知翻译后端：{config.kind}")
 
 
+def is_local_endpoint(base_url: str) -> bool:
+    """端点是否本机回环（Ollama/LM Studio 等本地服务）。解析不出主机按云从严。"""
+    return backend_scope(BackendConfig("openai_compatible", base_url=base_url or "")) == "local"
+
+
+def list_models(base_url: str, *, opener=None, timeout=5) -> list[str]:
+    """列 OpenAI 兼容端点的可用模型（GET {base}/models → data[].id）。
+
+    Ollama 与 LM Studio 的 /v1/models 都是这一形态；给模型下拉框用，
+    列不出来就如实报错，不猜默认值。
+    """
+    base = (base_url or "").strip().rstrip("/")
+    if not base:
+        raise TranslateError("backend_not_configured", "端点地址为空")
+    body = _http_json(f"{base}/models", timeout=timeout, opener=opener)
+    try:
+        models = [
+            str(item["id"]) for item in body["data"] if isinstance(item, dict) and item.get("id")
+        ]
+    except (KeyError, TypeError) as e:
+        raise TranslateError("backend_bad_response", "端点没有返回模型列表（data[].id）") from e
+    return sorted(models)
+
+
 def cache_key(text, source_lang, target_lang, backend_kind, glossary):
     gloss = json.dumps(sorted(glossary.items()), ensure_ascii=False)
     raw = "\x00".join([backend_kind, source_lang, target_lang, gloss, text])
@@ -291,7 +323,13 @@ class TranslateResult:
 
 
 class TranslatorService:
-    """降级链 + 缓存 + 上下文 + 术语表。cache 是 dict-like（get/set）。"""
+    """降级链 + 缓存 + 上下文 + 术语表 + 拒答检出（#240 E 线）。
+
+    cache 是 dict-like（get/set）。拒答的输出绝不进缓存：检出即如实记
+    attempt（refused 字段），带上下文时先去上下文重试一次，仍拒就换链上
+    下一个后端；全链都拒答抛 backend_refused，与真失败分开报。整包流水线
+    走 refusal_retry=False（批次级重试在 quality.BatchChainTranslator）。
+    """
 
     def __init__(
         self,
@@ -315,7 +353,13 @@ class TranslatorService:
         return [c.kind for c in self.configs if c.enabled]
 
     def translate(
-        self, text, source_lang="auto", target_lang="zh-CN", backend=None, use_context=True
+        self,
+        text,
+        source_lang="auto",
+        target_lang="zh-CN",
+        backend=None,
+        use_context=True,
+        refusal_retry=True,
     ):
         text = (text or "").strip()
         if not text:
@@ -387,13 +431,51 @@ class TranslatorService:
                     }
                 )
                 continue
+            # 拒答检测（#240 E 线）：检出就如实上报，绝不把拒答当译文缓存。
+            # 带上下文时先去上下文重试一次——拒答常是上文里的敏感词带出来的。
+            verdict = detect_refusal(text, out, target_lang=target_lang)
+            retried = False
+            if verdict["refused"] and refusal_retry and context:
+                try:
+                    retried_out = make_backend(
+                        cfg, opener=self.opener, prompt_template=self.prompt_template
+                    ).translate(text, source_lang, target_lang, [], self.glossary)
+                    retried_verdict = detect_refusal(text, retried_out, target_lang=target_lang)
+                    if not retried_verdict["refused"]:
+                        out, verdict, retried = retried_out, retried_verdict, True
+                except TranslateError:
+                    pass  # 重试失败不掩盖第一次的判定，按拒答处理
+            if verdict["refused"]:
+                attempts.append(
+                    {
+                        "backend": cfg.kind,
+                        "ok": False,
+                        "refused": verdict["kind"],
+                        "code": "backend_refused",
+                        "detail": f"后端拒答（{verdict['kind']}）：{verdict['detail']}",
+                        "ignored": ignored_for(cfg),
+                    }
+                )
+                continue
             with self._lock:
                 self.cache[key] = out
                 self.context.append((text, out))
-            attempts.append(
-                {"backend": cfg.kind, "ok": True, "cached": False, "ignored": ignored_for(cfg)}
-            )
+            attempt = {
+                "backend": cfg.kind,
+                "ok": True,
+                "cached": False,
+                "ignored": ignored_for(cfg),
+            }
+            if retried:
+                attempt["retried_without_context"] = True
+            attempts.append(attempt)
             return TranslateResult(text, out, cfg.kind, attempts=attempts)
+        if attempts and all(a.get("refused") for a in attempts):
+            raise TranslateError(
+                "backend_refused",
+                "全部后端都拒答了："
+                + "；".join(f"{a['backend']}（{a.get('refused', '')}）" for a in attempts),
+            )
         raise TranslateError(
             "all_backends_failed",
             "全部翻译后端都失败了："

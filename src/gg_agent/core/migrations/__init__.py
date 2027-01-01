@@ -24,6 +24,7 @@ MIGRATIONS = (
     "010_translate_auto",
     "011_playtime",
     "012_translate_pipeline",
+    "013_translate_quality",
 )
 
 
