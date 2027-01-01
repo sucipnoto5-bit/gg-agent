@@ -43,11 +43,43 @@ Ollama 本地（离线兜底）+ DeepL/OpenAI 兼容 API（高质量可选）+ �
 ## 内置轻量翻译层（issue #36，`builtin.py`）
 不依赖 Luna 外部进程：后端可插拔（Ollama 本地 / OpenAI 兼容 API 自备 key /
 微软·谷歌免费非官方端点默认关闭显式启用）+ 降级链 + 原文哈希缓存 +
-上下文窗口 + 术语表。原文来源：Luna WS（有启用后端时自动翻译）、
+上下文窗口 + 术语表 + 拒答检出。原文来源：Luna WS（有启用后端时自动翻译）、
 剪贴板监听、手动输入；OCR 只留接口。key 走 core.crypto 加密落库只写不读。
 端点：POST /api/translate、GET/POST /api/translate/backends、
 POST /api/translate/backends/test、剪贴板 start/stop/status，SSE translate 广播。
 前端悬浮译文窗 TranslateOverlay（Tauri 置顶待 Windows 真机）。
+
+### 拒答检出与降级（#240 E 线，`quality.py`）
+
+商用 API 的内容审查不绕、也不该绕（违反服务条款且不可持续）。模型拒答时
+如实检出（多语言拒绝措辞 / AI 自我标识与政策声明 / 原样复读原文 / 空或
+纯符号输出），带上下文的先去上下文重试一次，仍拒就换链上下一个后端；
+全链拒答抛 `backend_refused`，与真失败分开报——拒答的输出绝不进缓存，
+绝不假绿。整包流水线另有一层批次级编排（`BatchChainTranslator`）：拒答
+条目按「批次减半 + 去上下文」重试一轮，主后端连续 N 批没翻出来自动切
+下一个启用后端，重试与切换事件进 SSE `translate_pipeline` 进度流；
+N 与占位符重试开关在 `POST /api/translate/backends` 的 `chain` 字段配置。
+
+### 本地特化模型推荐配置（galgame 正解）
+
+galgame 翻译的质量与「拒答」问题，社区标准解法是本地开源特化模型：
+没有内容审查，对游戏文本的语感也更好——根本没有甲可破。推荐
+**sakura 系列**（Galgame 特化，日译中效果最好）：
+
+```bash
+# Ollama（侧车默认端点 http://127.0.0.1:11434/v1，零配置本地）
+ollama pull qwen2.5:7b          # 通用兜底
+# sakura 出 gguf 后：用 Modelfile 导入，或直接选支持 OpenAI 兼容的推理壳
+# LM Studio：本地起服务后端点填 http://127.0.0.1:1234/v1
+```
+
+- 翻译设置里启用「Ollama」后端，base_url 保持 `http://127.0.0.1:11434/v1`，
+  模型名填已拉取的模型；LM Studio 用 openai_compatible 后端填 `/v1` 端点。
+  回环端点视为本地：即使误填了 key 也不发 Authorization 头。
+  `list_models(base_url)` 可列端点可用模型（GET `/v1/models`）。
+- 7B 级模型显存不够就选更小量化（q4）；翻译速度本地 GPU 一般每秒数条，
+  整包流水线逐条进度落库，中断续翻不重头。
+- 免费在线端点（微软/谷歌）默认关闭、显式启用才用，随时可能被限流。
 
 ## Ren'Py 启动前翻译（CLI）
 
@@ -96,15 +128,23 @@ CLI 本身是单次执行，断点续跑在下面的侧车整包流水线里；�
 - 断点续翻：逐条进度落工作区库；侧车重启（上个进程留下的 running 会对账成
   interrupted）、取消或部分失败后重新开始，只补没翻完的条目，已翻好的不重翻。
 - 部分失败如实计数：哪条失败记哪条，整包绝不带失败条目写回补丁。
+- 质量线（#240 E 线）：每游戏可选 `glossary.json`（放游戏目录根，术语 →
+  固定译法），机翻时注入提示词并做译后校验，漏翻计 warning 不拦写回；
+  占位符/标签（Ren'Py `[player]`、`{w=2}`、`\n`）译后校验，坏了可选单条
+  重试（翻译设置的 `chain.retry_invalid`），仍坏如实计失败——坏译文绝不
+  上屏；拒答检出与降级链见上文「拒答检出与降级」。status/SSE 快照带
+  `warnings` 计数，供人工核对。
 - 回滚：把游戏里的 `gga_<目标>` 目录整体移进工作区 `backups/translate-pipeline/`
   （只移动不删除），游戏回到打补丁前状态；回滚后重新开始用已存译文直接重装。
 - 抽检：完成后随机抽 N 条原文/译文供人工核对；机器翻译质量要人看过才算数。
 
 侧车端点：`POST /api/translate/pipeline/start`（`game`=工作区相对路径、
 `target`=目标语言、`backend`=内置后端名、`template` 可省——只有一个模板时
-自动选定）、`GET /api/translate/pipeline/status`（阶段/已翻/总数/失败数，
-可轮询）、`POST .../cancel`（协作式：当前批次收尾后停）、`POST .../rollback`、
-`GET .../sample?count&seed`。进度同时经 SSE `translate_pipeline` 事件广播。
+自动选定）、`GET /api/translate/pipeline/status`（阶段/已翻/总数/失败数/
+警告数，可轮询）、`POST .../cancel`（协作式：当前批次收尾后停）、
+`POST .../rollback`、`GET .../sample?count&seed`、
+`GET/PUT /api/translate/glossary?game=…`（每游戏术语表读写）。
+进度同时经 SSE `translate_pipeline` 事件广播。
 
 翻译后端默认走内置翻译层，要先在翻译设置里启用并配置（未启用回 409 明说，
 不静默换后端）。当前不做：GUI 界面、RPG Maker 等其他引擎、字体/图片内文字。

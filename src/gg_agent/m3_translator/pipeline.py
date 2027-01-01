@@ -12,6 +12,10 @@ renpy_patch.install 也只新增文件、拒绝覆盖，所以写回前不存在
   进程重启（上个进程留下的 running 由启动对账标成 interrupted）、中途取消
   或部分失败后重开，都只补没翻完的条目。
 - 部分失败如实计数：哪条失败就记哪条，整包绝不带失败条目写回补丁。
+- 质量线（#240 E 线）：每游戏 glossary.json 术语表做译后校验（漏翻计
+  warning，不影响写回）；占位符/标签校验失败可选单条重试一次，仍坏如实
+  失败并计 warning；后端拒答的检出、批次重试与降级链在 quality 层（
+  生产由侧车把内置翻译层包成 BatchChainTranslator 注入）。
 - 抽检：完成后随机抽 N 条原文/译文，供人工核对。
 翻译后端一律由调用方注入（生产从内置翻译层构造，测试用假后端），本模块
 自己不发网络。
@@ -32,6 +36,7 @@ from pathlib import Path
 
 from gg_agent.core import db
 from gg_agent.core.safety import SafetyError
+from gg_agent.m3_translator.quality import glossary_violations, placeholder_diff
 from gg_agent.m3_translator.renpy_patch import (
     LocalizationError,
     Plan,
@@ -134,18 +139,19 @@ def _upsert_run(
     total: int,
     translated: int,
     failed: int,
+    warnings: int,
     patch: str,
     backup_path: str,
     detail: str,
 ) -> None:
     conn.execute(
         "INSERT INTO translate_pipeline_runs(run_id,game_path,game_name,template,target,"
-        "backend,status,stage,total,translated,failed,patch,backup_path,detail,updated_at) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now')) "
+        "backend,status,stage,total,translated,failed,warnings,patch,backup_path,detail,"
+        "updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now')) "
         "ON CONFLICT(run_id) DO UPDATE SET status=excluded.status,stage=excluded.stage,"
         "total=excluded.total,translated=excluded.translated,failed=excluded.failed,"
-        "patch=excluded.patch,backup_path=excluded.backup_path,detail=excluded.detail,"
-        "backend=excluded.backend,updated_at=datetime('now')",
+        "warnings=excluded.warnings,patch=excluded.patch,backup_path=excluded.backup_path,"
+        "detail=excluded.detail,backend=excluded.backend,updated_at=datetime('now')",
         (
             run_id,
             game_path,
@@ -158,6 +164,7 @@ def _upsert_run(
             total,
             translated,
             failed,
+            warnings,
             patch,
             backup_path,
             detail,
@@ -178,6 +185,7 @@ def _row_to_status(row: sqlite3.Row) -> dict:
         "total": row["total"],
         "translated": row["translated"],
         "failed": row["failed"],
+        "warnings": row["warnings"],
         "patch": row["patch"],
         "backup_path": row["backup_path"],
         "detail": row["detail"],
@@ -354,6 +362,8 @@ class TranslatePipeline:
         game_name: str = "",
         on_event: Callable[[dict], None] | None = None,
         run_id: str | None = None,
+        glossary: dict[str, str] | None = None,
+        retry_invalid: bool = False,
     ):
         validate_target(target)
         self.game = Path(game)
@@ -367,6 +377,10 @@ class TranslatePipeline:
         self._backups_dir = Path(backups_dir)
         self._on_event = on_event
         self._cancel = threading.Event()
+        # 质量线（#240 E 线）：术语表做译后校验（漏翻计 warning，不影响写回）；
+        # 占位符校验失败可选单条重试一次（写回有硬校验，坏译文绝不上屏）。
+        self._glossary = dict(glossary or {})
+        self._retry_invalid = bool(retry_invalid)
 
     # -- 对外控制 ---------------------------------------------------------
     def cancel(self) -> None:
@@ -406,9 +420,14 @@ class TranslatePipeline:
         total = len(plan.units)
         done = self._load_done()
         pending = [unit for unit in plan.units if unit.id not in done]
-        translated, failed = len(done), 0
+        translated, failed, warnings = len(done), 0, self._count_warnings()
         self._finish(
-            status="running", stage="translate", total=total, translated=translated, detail=""
+            status="running",
+            stage="translate",
+            total=total,
+            translated=translated,
+            warnings=warnings,
+            detail="",
         )
         for batch in iter_batches(pending):
             if self._cancel.is_set():
@@ -418,10 +437,11 @@ class TranslatePipeline:
                     total=total,
                     translated=translated,
                     failed=failed,
+                    warnings=warnings,
                     detail="已取消：翻好的条目已保存，重新开始会接着翻剩余部分",
                 )
-            translated, failed = self._run_batch(
-                batch, total=total, translated=translated, failed=failed
+            translated, failed, warnings = self._run_batch(
+                batch, total=total, translated=translated, failed=failed, warnings=warnings
             )
         if failed:
             return self._finish(
@@ -430,6 +450,7 @@ class TranslatePipeline:
                 total=total,
                 translated=translated,
                 failed=failed,
+                warnings=warnings,
                 detail=f"{failed} 条翻译失败，补丁没有写回；重新开始会只补失败条目",
             )
         if self._cancel.is_set():
@@ -438,10 +459,16 @@ class TranslatePipeline:
                 stage="translate",
                 total=total,
                 translated=translated,
+                warnings=warnings,
                 detail="已取消：翻好的条目已保存，重新开始会接着翻剩余部分",
             )
         self._finish(
-            status="running", stage="install", total=total, translated=translated, detail=""
+            status="running",
+            stage="install",
+            total=total,
+            translated=translated,
+            warnings=warnings,
+            detail="",
         )
         try:
             output = install(plan, self.target, self._load_done())
@@ -451,6 +478,7 @@ class TranslatePipeline:
                 stage="install",
                 total=total,
                 translated=translated,
+                warnings=warnings,
                 detail=f"补丁写回失败：{exc}",
             )
         return self._finish(
@@ -458,54 +486,99 @@ class TranslatePipeline:
             stage="done",
             total=total,
             translated=translated,
+            warnings=warnings,
             patch=str(output.parent),
             detail="补丁已写回 game/tl/ 下的独立语言目录，原文件没有改动",
         )
 
     def _run_batch(
-        self, batch: tuple[TextUnit, ...], *, total: int, translated: int, failed: int
-    ) -> tuple[int, int]:
-        """翻一批并逐条落库；返回推进后的 (translated, failed)。失败如实计数。"""
+        self,
+        batch: tuple[TextUnit, ...],
+        *,
+        total: int,
+        translated: int,
+        failed: int,
+        warnings: int,
+    ) -> tuple[int, int, int]:
+        """翻一批并逐条落库；返回推进后的 (translated, failed, warnings)。
+
+        失败如实计数；占位符/标签坏了写回去游戏会炸，可选单条重试一次，
+        仍坏就如实失败并计 warning；术语表漏翻不影响写回（结构没坏），计
+        warning 供人工核对。
+        """
         try:
             results = self._translate_batch(batch)
         except Exception as exc:  # 后端整批失败：这一批如实记失败，继续下一批
             for unit in batch:
                 self._record(unit, None, f"翻译后端调用失败：{type(exc).__name__}: {exc}")
-            translated, failed = translated + 0, failed + len(batch)
-        else:
-            for unit in batch:
-                value = results.get(unit.id) if isinstance(results, dict) else None
-                try:
-                    if not isinstance(results, dict):
-                        raise LocalizationError("后端返回的不是 id→译文的 JSON 对象")
-                    if value is None:
-                        raise LocalizationError("后端没有返回这条的译文")
-                    validate_translation(unit, value)
-                except LocalizationError as exc:
-                    self._record(unit, None, str(exc))
+            return translated, failed + len(batch), warnings
+        for unit in batch:
+            value = results.get(unit.id) if isinstance(results, dict) else None
+            if not isinstance(results, dict):
+                self._record(unit, None, "后端返回的不是 id→译文的 JSON 对象")
+                failed += 1
+                continue
+            if value is None:
+                self._record(unit, None, "后端没有返回这条的译文")
+                failed += 1
+                continue
+            try:
+                validate_translation(unit, value)
+            except LocalizationError as exc:
+                retried = self._retry_unit(unit) if self._retry_invalid else None
+                if retried is None:
+                    missing = placeholder_diff(unit.text, value if isinstance(value, str) else "")
+                    warning = "占位符/标签校验未通过" + (
+                        f"（缺失：{'、'.join(missing)}）" if missing else ""
+                    )
+                    self._record(unit, None, str(exc), warning=warning)
                     failed += 1
-                else:
-                    self._record(unit, value, "")
-                    translated += 1
+                    warnings += 1
+                    continue
+                value = retried
+            missing_terms = glossary_violations(unit.text, value, self._glossary)
+            warning = "术语表漏翻：" + "、".join(missing_terms) if missing_terms else ""
+            self._record(unit, value, "", warning=warning)
+            translated += 1
+            if missing_terms:
+                warnings += 1
         self._finish(
             status="running",
             stage="translate",
             total=total,
             translated=translated,
             failed=failed,
+            warnings=warnings,
             detail="",
         )
-        return translated, failed
+        return translated, failed, warnings
+
+    def _retry_unit(self, unit: TextUnit) -> str | None:
+        """占位符校验失败后的单条重试；返回过校验的译文，仍失败返回 None。"""
+        try:
+            results = self._translate_batch((unit,))
+        except Exception:
+            return None
+        value = results.get(unit.id) if isinstance(results, dict) else None
+        if not isinstance(value, str):
+            return None
+        try:
+            validate_translation(unit, value)
+        except LocalizationError:
+            return None
+        return value
 
     # -- 落盘 -------------------------------------------------------------
-    def _record(self, unit: TextUnit, translation: str | None, error: str) -> None:
+    def _record(
+        self, unit: TextUnit, translation: str | None, error: str, warning: str = ""
+    ) -> None:
         with db.connect(self._db_path) as conn:
             conn.execute(
                 "INSERT INTO translate_pipeline_units(run_id,unit_id,source,speaker,"
-                "translation,ok,error,updated_at) VALUES(?,?,?,?,?,?,?,datetime('now')) "
+                "translation,ok,error,warning,updated_at) VALUES(?,?,?,?,?,?,?,?,datetime('now')) "
                 "ON CONFLICT(run_id,unit_id) DO UPDATE SET source=excluded.source,"
                 "speaker=excluded.speaker,translation=excluded.translation,ok=excluded.ok,"
-                "error=excluded.error,updated_at=datetime('now')",
+                "error=excluded.error,warning=excluded.warning,updated_at=datetime('now')",
                 (
                     self.run_id,
                     unit.id,
@@ -514,6 +587,7 @@ class TranslatePipeline:
                     translation or "",
                     0 if error else 1,
                     error,
+                    warning,
                 ),
             )
             conn.commit()
@@ -526,6 +600,15 @@ class TranslatePipeline:
             ).fetchall()
         return {row["unit_id"]: row["translation"] for row in rows}
 
+    def _count_warnings(self) -> int:
+        """续翻时把库里已带警告的条目数接上，计数不因重启清零。"""
+        with db.connect(self._db_path) as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM translate_pipeline_units WHERE run_id=? AND warning!=''",
+                (self.run_id,),
+            ).fetchone()
+        return int(row["n"])
+
     def _finish(
         self,
         *,
@@ -534,6 +617,7 @@ class TranslatePipeline:
         total: int = 0,
         translated: int = 0,
         failed: int = 0,
+        warnings: int = 0,
         patch: str = "",
         backup_path: str = "",
         detail: str = "",
@@ -552,6 +636,7 @@ class TranslatePipeline:
                 total=total,
                 translated=translated,
                 failed=failed,
+                warnings=warnings,
                 patch=patch,
                 backup_path=backup_path,
                 detail=detail,

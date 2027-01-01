@@ -125,6 +125,17 @@ from gg_agent.m3_translator.find_cn import (
 from gg_agent.m3_translator.luna_ws import LunaWsConsumer, detect_config_form
 from gg_agent.m3_translator.luna_ws import probe as luna_probe
 from gg_agent.m3_translator.patch_types import EditionKind, PatchAnnotation, annotate_from_text
+from gg_agent.m3_translator.quality import (
+    BatchChainTranslator,
+    ChainConfigError,
+    ChainEndpoint,
+    GlossaryError,
+    glossary_path,
+    load_chain_config,
+    load_glossary,
+    save_chain_config,
+    save_glossary,
+)
 from gg_agent.m3_translator.realtime import build_luna_config, detect_engine
 from gg_agent.m3_translator.vndb import DEFAULT_BASE_URL, KanaClient
 from gg_agent.m3_translator.xunity import plan_xunity_install
@@ -4849,6 +4860,7 @@ class SidecarApp:
         return {
             "backends": [c.public_dict() for c in self._translate_configs()],
             "glossary": glossary,
+            "chain": load_chain_config(self.ws.db_path),
             "clipboard": self.clipboard_status(),
             "ocr": self._ocr.status(),
             "note": "microsoft_free/google_free 是非官方免费端点，默认关闭，"
@@ -4906,6 +4918,19 @@ class SidecarApp:
                             (str(src).strip(), str(tgt).strip()),
                         )
             conn.commit()
+        # 降级链配置（#240 E 线）：拒绝阈值 1–10，越界/类型错 422 如实回。
+        chain = body.get("chain")
+        if chain is not None:
+            if not isinstance(chain, dict):
+                raise _bad("invalid_chain", "chain 必须是对象（refusal_threshold / retry_invalid）")
+            try:
+                save_chain_config(
+                    self.ws.db_path,
+                    refusal_threshold=chain.get("refusal_threshold"),
+                    retry_invalid=chain.get("retry_invalid"),
+                )
+            except ChainConfigError as e:
+                raise ApiError(422, "invalid_chain", str(e)) from e
         # G5-b2：后端全关时自动停剪贴板监听，避免空转且每条复制静默失败。
         if (
             chain_scope(self._translate_configs()) == "none"
@@ -5028,14 +5053,17 @@ class SidecarApp:
     }
 
     def _default_pipeline_translator(self, target: str, backend: str):
-        """生产默认的批量译文函数：走内置翻译层逐条翻，不经 Luna。
+        """生产默认的批量译文函数：内置翻译层包成降级链，不经 Luna。
 
         测试经 pipeline_translator 注入假后端，不会走到这里；这里也绝不
-        绕过内置层的配置（未启用就 409 明说，不静默换后端）。
+        绕过内置层的配置（未启用就 409 明说，不静默换后端）。链的次序：
+        指定后端打头，其余启用的按 priority 跟上；每个后端的原始拒答交给
+        BatchChainTranslator 检出并减半重试，连续失败达阈值切下一个，事件
+        进进度流。逐条调用 refusal_retry=False——批次级重试在链上做。
         """
         if backend not in BACKEND_KINDS:
             raise _bad("invalid_backend_kind", f"kind 必须是 {BACKEND_KINDS} 之一")
-        enabled = {c.kind for c in self._translate_configs() if c.enabled}
+        enabled = {c.kind: c for c in self._translate_configs() if c.enabled}
         if backend not in enabled:
             raise ApiError(
                 409,
@@ -5045,15 +5073,30 @@ class SidecarApp:
         svc = self._translate_service()
         lang = self._PIPELINE_PROMPT_LANGS.get(target, target)
 
-        def batch_fn(batch):
-            return {
-                unit.id: svc.translate(
-                    unit.text, target_lang=lang, backend=backend, use_context=False
+        def endpoint_for(kind: str) -> ChainEndpoint:
+            def translate(text: str, use_context: bool) -> str:
+                return svc.translate(
+                    text,
+                    target_lang=lang,
+                    backend=kind,
+                    use_context=use_context,
+                    refusal_retry=False,
                 ).translation
-                for unit in batch
-            }
 
-        return batch_fn
+            return ChainEndpoint(name=kind, translate=translate)
+
+        rest = [k for k in sorted(enabled, key=lambda k: enabled[k].priority) if k != backend]
+        endpoints = [endpoint_for(backend)] + [endpoint_for(k) for k in rest]
+        try:
+            chain_cfg = load_chain_config(self.ws.db_path)
+        except ValueError:
+            chain_cfg = {}
+        chain = BatchChainTranslator(
+            endpoints,
+            refusal_threshold=int(chain_cfg.get("refusal_threshold") or 3),
+            on_event=lambda data: publish_event("translate_pipeline", data),
+        )
+        return chain.translate_batch
 
     def pipeline_start(self, body: dict) -> dict:
         game = self.zone_path(body.get("game"), ("games", "extracted"), field="game", kind="dir")
@@ -5079,6 +5122,12 @@ class SidecarApp:
                     f"找到多个翻译模板（{'、'.join(templates)}），请用 template 参数指定一个",
                 )
             template = templates[0]
+        # 每游戏术语表在开跑前先验：坏文件 422，不带病进流水线（运行中的
+        # 漏翻校验由流水线自己做）。
+        try:
+            glossary = load_glossary(game)
+        except GlossaryError as e:
+            raise ApiError(422, "invalid_glossary", str(e)) from e
         with self._pipeline_lock:
             if self._pipeline_thread is not None and self._pipeline_thread.is_alive():
                 raise ApiError(
@@ -5109,6 +5158,7 @@ class SidecarApp:
                     backups_dir=self.ws.root / "backups",
                     backend=backend,
                     game_name=self.rel(game) or game.name,
+                    glossary=glossary,
                     on_event=lambda data: publish_event("translate_pipeline", data),
                 )
             except renpy_pipeline.PipelineError as e:
@@ -5142,6 +5192,35 @@ class SidecarApp:
                 "还没有整包翻译流水线记录；先 POST /api/translate/pipeline/start",
             )
         return status
+
+    # -- 每游戏术语表（#240 E 线）：glossary.json 放游戏目录根 -------------
+    def _glossary_game_dir(self, source) -> Path:
+        # GET 的 query 是 parse_qs 形态（值是列表），PUT 的 body 是普通 dict
+        game = (source or {}).get("game") if isinstance(source, dict) else None
+        if isinstance(game, list):
+            game = game[0] if game else ""
+        game = str(game or "").strip()
+        return self.zone_path(game, ("games", "extracted"), field="game", kind="dir")
+
+    def translate_glossary_get(self, query: dict) -> dict:
+        game_dir = self._glossary_game_dir(query)
+        path = glossary_path(game_dir)
+        try:
+            data = load_glossary(game_dir)
+        except GlossaryError as e:
+            raise ApiError(422, "invalid_glossary", str(e)) from e
+        return {"glossary": data, "exists": path.is_file()}
+
+    def translate_glossary_put(self, body: dict) -> dict:
+        game_dir = self._glossary_game_dir(body)
+        raw = body.get("glossary")
+        if not isinstance(raw, dict):
+            raise _bad("invalid_glossary", "glossary 必须是对象：术语 → 固定译法")
+        try:
+            saved = save_glossary(game_dir, raw)
+        except GlossaryError as e:
+            raise ApiError(422, "invalid_glossary", str(e)) from e
+        return {"glossary": saved, "exists": True}
 
     def pipeline_cancel(self, body: dict) -> dict:
         run_id = str(body.get("run_id") or "").strip()
@@ -5816,7 +5895,7 @@ def make_server(
                         raise ApiError(e.status, e.code, e.message) from e
                     return self._send(202, {"job": job})
 
-                body = self._body() if method in ("POST", "PATCH") else {}
+                body = self._body() if method in ("POST", "PATCH", "PUT") else {}
                 job_match = re.fullmatch(
                     r"/api/jobs/([0-9a-f]+)(?:/(cancel|retry|share-password|remember-password))?",
                     path,
@@ -6162,6 +6241,14 @@ def make_server(
                         200,
                         app.pipeline_sample(query),
                     ),
+                    ("GET", "/api/translate/glossary"): lambda: (
+                        200,
+                        app.translate_glossary_get(query),
+                    ),
+                    ("PUT", "/api/translate/glossary"): lambda: (
+                        200,
+                        app.translate_glossary_put(body),
+                    ),
                 }
                 if job_match:
                     job_id, action = job_match.group(1), job_match.group(2)
@@ -6202,6 +6289,9 @@ def make_server(
 
         def do_PATCH(self):  # noqa: N802
             self._dispatch("PATCH")
+
+        def do_PUT(self):  # noqa: N802
+            self._dispatch("PUT")
 
     class SidecarHTTPServer(ThreadingHTTPServer):
         def server_bind(self):
