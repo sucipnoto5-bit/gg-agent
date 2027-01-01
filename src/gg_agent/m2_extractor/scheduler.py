@@ -434,11 +434,23 @@ class SevenZipBackend:
             env={**os.environ, "LC_ALL": "C.UTF-8"},
         )
 
-    def _check(self, r, what):
+    def _check(self, r, what, fmt=""):
         if r.returncode == 0:
             return
         text = (r.stdout + r.stderr).lower()
-        if "wrong password" in text or "can not open encrypted" in text or "password" in text:
+        # 加密文件数据区损坏时 7z 会打「Data Error in encrypted file.
+        # Wrong password?」——问号是它在说「不确定是不是密码」。这个
+        # 形态能不能当损坏看格式：RAR5 的加密头带密码校验值，7z 先验
+        # 密码再解数据（26.07 实测：密码真错是确定版 Wrong password :
+        # 文件名，不带问号；问号形态只在密码通过、坏在数据时出现），
+        # 所以 rar5 的问号形态归损坏，不把密码正确的坏包送去要密码
+        # （#210 真机实测误诊）。7z/zip 没有可靠的头校验，实测错误密码
+        # 和正确密码+损坏打的是同一种问号形态，分不出来——维持密码
+        # 优先的旧口径。
+        uncertain_hint = "wrong password?" in text
+        if not (uncertain_hint and fmt in ("rar", "rar5")) and (
+            "wrong password" in text or "can not open encrypted" in text or "password" in text
+        ):
             raise PasswordRequired(f"7z {what}: 密码错误或缺失")
         raise BackendUnavailable(
             f"7z {what} 失败 rc={r.returncode}: {(r.stderr or r.stdout)[-300:]}"
@@ -469,7 +481,7 @@ class SevenZipBackend:
         # 只剩 py7zr 解不了的（BCJ2 等）和没装 py7zr 的环境，进程短命、日志脱敏。
         args = ["l", "-slt", "-y"] + ([f"-p{password}"] if password else []) + [str(archive)]
         r = self._run(args)
-        self._check(r, "list")
+        self._check(r, "list", fmt=det.format if det else "")
         return self._parse_list(r.stdout)
 
     def list_tolerant(self, archive, password=None, det=None):
@@ -513,7 +525,11 @@ class SevenZipBackend:
     def extract(self, archive, dest, password=None, det=None, names=None, should_cancel=None):
         # names 用不上：7-Zip 没有改名钩子，产物在调度器移动时再映射
         args = ["x", "-y", f"-o{dest}"] + ([f"-p{password}"] if password else []) + [str(archive)]
-        self._check(self._run(args, should_cancel=should_cancel), "extract")
+        self._check(
+            self._run(args, should_cancel=should_cancel),
+            "extract",
+            fmt=det.format if det else "",
+        )
 
     def extract_best_effort(self, archive, dest, password=None, should_cancel=None):
         """救援：7z 本来就逐文件报错继续解，退出码 2 时产物已经在盘上。
@@ -761,9 +777,16 @@ class UnrarBackend:
         if r.returncode != 0:
             # rc=3 是 CRC 错误，不是密码。旧代码把 3 和 11 一起归成
             # 密码错误，损坏的包于是永远在要密码（UnRAR 7.30 实测：
-            # 3=CRC、6=缺卷、12=密码提示读不到中止）
+            # 3=CRC、6=缺卷、11=密码错、12=密码提示读不到中止）。
+            # 旧版 unrar 对加密文件 CRC 失败还会打「CRC failed in the
+            # encrypted file. Wrong password?」——问号是它自己在说
+            # 「不确定是不是密码」，7.30 密码真错时是确定版 Incorrect
+            # password（rc=11）。rc=3 和问号形态都走损坏，不进密码桶。
             text = r.stdout + r.stderr
-            if "password" in text.lower() or "密码错误" in text or "需要密码" in text:
+            low = text.lower()
+            if r.returncode != 3 and "wrong password?" not in low and (
+                "password" in low or "密码错误" in text or "需要密码" in text
+            ):
                 raise PasswordRequired("unrar: 密码错误或缺失")
             raise BackendUnavailable(
                 f"unrar list 失败 rc={r.returncode}: {(r.stderr or r.stdout)[-200:]}"
@@ -814,8 +837,15 @@ class UnrarBackend:
             should_cancel=should_cancel,
         )
         if r.returncode != 0:
+            # 与 list 同一条退出码口径：3=CRC/损坏、11=密码错、12=无密码中止。
+            # 旧版对加密文件 CRC 失败打「CRC failed in the encrypted file.
+            # Wrong password?」——问号形态不进密码桶，密码正确的坏包才会
+            # 被送去要密码（#210 真机实测误诊）。
             text = r.stdout + r.stderr
-            if "password" in text.lower() or "密码错误" in text or "需要密码" in text:
+            low = text.lower()
+            if r.returncode != 3 and "wrong password?" not in low and (
+                "password" in low or "密码错误" in text or "需要密码" in text
+            ):
                 raise PasswordRequired("unrar: 密码错误或缺失")
             tail = text.strip().splitlines()
             raise BackendUnavailable(
