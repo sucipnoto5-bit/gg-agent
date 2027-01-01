@@ -784,8 +784,10 @@ class UnrarBackend:
             # password（rc=11）。rc=3 和问号形态都走损坏，不进密码桶。
             text = r.stdout + r.stderr
             low = text.lower()
-            if r.returncode != 3 and "wrong password?" not in low and (
-                "password" in low or "密码错误" in text or "需要密码" in text
+            if (
+                r.returncode != 3
+                and "wrong password?" not in low
+                and ("password" in low or "密码错误" in text or "需要密码" in text)
             ):
                 raise PasswordRequired("unrar: 密码错误或缺失")
             raise BackendUnavailable(
@@ -843,8 +845,10 @@ class UnrarBackend:
             # 被送去要密码（#210 真机实测误诊）。
             text = r.stdout + r.stderr
             low = text.lower()
-            if r.returncode != 3 and "wrong password?" not in low and (
-                "password" in low or "密码错误" in text or "需要密码" in text
+            if (
+                r.returncode != 3
+                and "wrong password?" not in low
+                and ("password" in low or "密码错误" in text or "需要密码" in text)
             ):
                 raise PasswordRequired("unrar: 密码错误或缺失")
             tail = text.strip().splitlines()

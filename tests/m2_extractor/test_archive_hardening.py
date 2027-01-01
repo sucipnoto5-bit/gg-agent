@@ -765,8 +765,7 @@ def test_7z_encrypted_data_corruption_is_not_password_bucket():
         [],
         2,
         stdout=(
-            "ERROR: Data Error in encrypted file. Wrong password? : big1.bin\n"
-            "Sub items Errors: 1"
+            "ERROR: Data Error in encrypted file. Wrong password? : big1.bin\nSub items Errors: 1"
         ),
         stderr="",
     )
