@@ -128,6 +128,7 @@ from gg_agent.m3_translator.patch_types import EditionKind, PatchAnnotation, ann
 from gg_agent.m3_translator.realtime import build_luna_config, detect_engine
 from gg_agent.m3_translator.vndb import DEFAULT_BASE_URL, KanaClient
 from gg_agent.m3_translator.xunity import plan_xunity_install
+from gg_agent.m4_gamedata import save_inspect, value_engine
 from gg_agent.m5_library import meta as library_meta
 from gg_agent.m5_library import save_backup
 from gg_agent.m5_library.library import junk_candidates, scan_library, storage_report
@@ -2106,6 +2107,180 @@ class SidecarApp:
             "detail": "恢复完成且逐文件哈希复验通过；恢复前现状在 pre-restore 快照里，"
             "旧目录整棵在隔离区",
         }
+
+    # -- 存档数值编辑（#260 D1）：解读说明 → 计划卡 → 确认码 → 四步写回 -----
+    # 只认明文 JSON 存档（.rpgsave / 通用 JSON），定位完全按解读说明的
+    # 标签→路径映射，找不到/类型不符如实 422，绝不猜、绝不静默跳过。
+    def _values_spec(self, body: dict) -> dict:
+        if isinstance(body.get("spec"), dict):
+            source: dict | str | Path = body["spec"]
+        elif body.get("spec_path"):
+            source = self.zone_path(body.get("spec_path"), ZONES, field="spec_path", kind="file")
+        else:
+            raise _bad(
+                "spec_missing",
+                "要带解读说明：spec（内联 JSON 对象）或 spec_path（四区相对路径）二选一",
+            )
+        try:
+            return value_engine.load_spec(source)
+        except value_engine.ValuesError as e:
+            raise ApiError(e.status, e.code, e.message) from e
+
+    def _values_save_path(self, body: dict, spec: dict) -> Path:
+        if body.get("save") and body.get("save_dir"):
+            raise _bad(
+                "invalid_save",
+                "save 和 save_dir 二选一：save 是存档文件的四区相对路径，"
+                "save_dir 配解读说明里的 save_file 拼文件名",
+            )
+        if body.get("save"):
+            return self.zone_path(body.get("save"), ZONES, field="save", kind="file")
+        if body.get("save_dir"):
+            save_file = spec.get("save_file")
+            if not save_file:
+                raise _bad("invalid_save", "解读说明没写 save_file，光给 save_dir 定位不了存档文件")
+            save_dir = self.zone_path(body.get("save_dir"), ZONES, field="save_dir", kind="dir")
+            save_path = save_dir / save_file
+            if not save_path.is_file():
+                raise ApiError(404, "not_found", f"存档文件不存在：{save_dir.name}/{save_file}")
+            return save_path
+        raise _bad(
+            "invalid_save",
+            "缺存档位置：save（文件的四区相对路径）或 save_dir（目录，配解读说明的 save_file）",
+        )
+
+    @staticmethod
+    def _values_changes(spec: dict, body: dict) -> list[dict]:
+        has_changes = body.get("changes") is not None
+        template = body.get("template")
+        if has_changes == bool(template):
+            raise _bad("invalid_changes", "changes（改动列表）和 template（模板名）二选一")
+        if template is not None:
+            if not isinstance(template, str):
+                raise _bad("invalid_changes", "template 要是模板名（字符串）")
+            try:
+                return value_engine.resolve_template(spec, template)
+            except value_engine.ValuesError as e:
+                raise ApiError(e.status, e.code, e.message) from e
+        changes = body["changes"]
+        if not isinstance(changes, list):
+            raise _bad("invalid_changes", "changes 要是列表 [{label, value, op?}, …]")
+        return changes
+
+    def values_preview(self, body: dict) -> dict:
+        """出计划卡（只读）：按解读说明逐条定位校验，用户确认后才可能落盘。"""
+        spec = self._values_spec(body)
+        save_path = self._values_save_path(body, spec)
+        changes = self._values_changes(spec, body)
+        try:
+            resolved = value_engine.plan_changes(save_path, spec, changes)
+        except value_engine.ValuesError as e:
+            raise ApiError(e.status, e.code, e.message) from e
+        save_rel = self.rel(save_path) or save_path.name
+        card = value_engine.make_card(spec, save_rel, resolved)
+        # 执行参数只存服务端计划文件（.gg-agent/plans/），确认码开门不带参数
+        params = {"save": str(save_path), "spec": spec, "changes": changes}
+        pid = value_engine.plan_id(params)
+        agent_plans.save_plan(
+            self.ws.root,
+            plan_id=pid,
+            kind="values_apply",
+            params=params,
+            card={
+                "summary": card["summary"],
+                "fields": card["fields"],
+                "warnings": card["warnings"],
+            },
+        )
+        publish_event("values", {"stage": "planned", "plan_id": pid, "game": card["game"]})
+        return {
+            "plan_id": pid,
+            "card": card,
+            "confirm_hint": "在界面确认这份计划拿一次性确认码，再 POST /api/values/apply",
+        }
+
+    def values_apply(self, body: dict) -> dict:
+        plan_id = body.get("plan_id")
+        if not isinstance(plan_id, str) or not plan_id:
+            raise _bad("plan_not_found", "plan_id 缺失，先 POST /api/values/preview 出计划卡")
+        try:
+            params = agent_plans.consume_gate(
+                self.ws.root, plan_id, str(body.get("confirmation_code") or "")
+            )
+        except agent_plans.PlanNotFound as e:
+            raise ApiError(404, "plan_not_found", str(e)) from e
+        except agent_plans.PlanAlreadyExecuted as e:
+            raise ApiError(409, "plan_already_executed", str(e)) from e
+        except agent_plans.TokenInvalid as e:
+            raise ApiError(403, "confirmation_invalid", str(e)) from e
+        save_rel = self.rel(params.get("save") or "")
+        if not save_rel:
+            raise _bad("path_outside_workspace", "计划里的存档路径不在当前工作区内，重新出计划")
+        save_path = self.zone_path(save_rel, ZONES, field="save", kind="file")
+        spec = params.get("spec")
+        changes = params.get("changes")
+        if not isinstance(spec, dict) or not isinstance(changes, list):
+            raise _bad("plan_params_invalid", "计划参数缺失或损坏，重新出计划")
+        # 备份目录服务端钉死，不认计划里的旧值
+        backup_dir = self.ws.root / "backups" / value_engine.BACKUP_DIR_NAME
+        with self._destructive:
+            try:
+                result = value_engine.apply_changes(
+                    save_path, spec, changes, backup_dir=backup_dir, db_path=self.ws.db_path
+                )
+            except value_engine.ValuesError as e:
+                raise ApiError(e.status, e.code, e.message) from e
+            except safety.SafetyError as e:
+                raise ApiError(
+                    500, "write_failed", f"写回四步没走完（已备份/已回滚，存档不会坏）：{e}"
+                ) from e
+            agent_plans.mark_executed(self.ws.root, plan_id)
+        publish_event("values", {"stage": "applied", "plan_id": plan_id, "game": spec.get("game")})
+        return {
+            "plan_id": plan_id,
+            "save": save_rel,
+            "applied": result["applied"],
+            "backup": {
+                "backup": self.rel(result["backup"]["backup_path"]),
+                "sha256_before": result["backup"]["sha256_before"],
+                "sha256_after": result["backup"]["sha256_after"],
+            },
+            "operation_id": result["operation_id"],
+            "rollback_hint": "后悔了就 POST /api/values/rollback，带 save、backup、sha256_before",
+        }
+
+    def values_rollback(self, body: dict) -> dict:
+        save_path = self.zone_path(body.get("save"), ZONES, field="save", kind="file")
+        backup_path = self.zone_path(body.get("backup"), ("backups",), field="backup", kind="file")
+        try:
+            result = value_engine.restore_backup(
+                save_path, backup_path, body.get("sha256_before"), db_path=self.ws.db_path
+            )
+        except value_engine.ValuesError as e:
+            raise ApiError(e.status, e.code, e.message) from e
+        except safety.SafetyError as e:
+            raise ApiError(500, "rollback_failed", str(e)) from e
+        save_rel = self.rel(save_path) or str(save_path)
+        publish_event("values", {"stage": "rolled_back", "save": save_rel})
+        return {
+            "save": save_rel,
+            "backup": self.rel(backup_path),
+            "sha256": result["sha256"],
+            "operation_id": result["operation_id"],
+            "detail": "存档已按备份逐字节还原（SHA256 复验通过）",
+        }
+
+    def values_inspect(self, query: dict) -> dict:
+        """只读解析：复用 save_inspect 的格式识别/字段提取/SHA256 结果。"""
+        raw = (query.get("path") or [""])[0]
+        path = self.zone_path(raw, ZONES, field="path")
+        summary = save_inspect.inspect_save_location(path)
+        summary["path"] = self.rel(path) or str(path)
+        summary["hint"] = (
+            "只读解析；要改数值就按 fields 里的键写一份解读说明（标签→路径→类型/换算），"
+            "再走 /api/values/preview"
+        )
+        return summary
 
     def storage(self) -> dict:
         return storage_report(self.ws.root)
@@ -5776,6 +5951,10 @@ def make_server(
                     ),
                     ("POST", "/api/extract/plan"): lambda: (200, app.extract_plan(body)),
                     ("POST", "/api/extract/jobs"): lambda: (202, {"job": app.extract_job(body)}),
+                    ("GET", "/api/values/inspect"): lambda: (200, app.values_inspect(query)),
+                    ("POST", "/api/values/preview"): lambda: (200, app.values_preview(body)),
+                    ("POST", "/api/values/apply"): lambda: (200, app.values_apply(body)),
+                    ("POST", "/api/values/rollback"): lambda: (200, app.values_rollback(body)),
                     ("GET", "/api/passwords"): lambda: (200, app.passwords()),
                     ("POST", "/api/passwords"): lambda: (201, app.password_add(body)),
                     ("POST", "/api/passwords/check"): lambda: (200, app.password_check()),
