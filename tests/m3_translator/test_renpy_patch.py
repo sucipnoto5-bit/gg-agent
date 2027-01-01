@@ -288,3 +288,53 @@ def test_rejects_linked_template_and_path_components(project, tmp_path):
         load_template(project, "template")
     with pytest.raises(LocalizationError, match="标识无效"):
         load_template(project, "../template")
+
+
+def _snapshot(root):
+    return {
+        str(p.relative_to(root)).replace("\\", "/"): p.read_bytes()
+        for p in sorted(root.rglob("*"))
+        if p.is_file()
+    }
+
+
+def test_install_writes_autolang_and_never_touches_original_files(project):
+    """启动即中文：补丁目录附带 000gga_autolang.rpy，内容把启动语言钉到补丁；
+    原文件零改动，新增文件全部落在全新的 gga_ 目录里。"""
+    plan = load_template(project, "template")
+    before = _snapshot(project)
+    patch = install(plan, "zh_hans", _translations(plan))
+    autolang = patch.parent / "000gga_autolang.rpy"
+    assert autolang.is_file()
+    assert autolang.read_text(encoding="utf-8") == (
+        '# GG-Agent auto language switch\n\ninit python:\n    config.language = "gga_zh_hans"\n'
+    )
+    after = _snapshot(project)
+    for path, data in before.items():
+        assert after[path] == data, path
+    added = set(after) - set(before)
+    assert added
+    assert all(p.startswith("game/tl/gga_zh_hans/") for p in added)
+
+
+def test_install_auto_language_off_skips_autolang(project):
+    """开关关掉就不生成：不要自动切语言的用户拿到的是纯补丁目录。"""
+    plan = load_template(project, "template")
+    patch = install(plan, "zh_hans", _translations(plan), auto_language=False)
+    assert patch.is_file()
+    assert not (patch.parent / "000gga_autolang.rpy").exists()
+    assert [p.name for p in patch.parent.iterdir()] == ["localization.rpy"]
+
+
+def test_existing_autolang_file_blocks_install(project):
+    """拒绝覆盖红线对 autolang 文件同样成立：目录已存在就整包拒绝，
+    用户自己的同名文件一个字节都不动。"""
+    existing = project / "game/tl/gga_zh_hans"
+    existing.mkdir(parents=True)
+    own = existing / "000gga_autolang.rpy"
+    own.write_text("用户自己的开关", encoding="utf-8")
+    plan = load_template(project, "template")
+    with pytest.raises(LocalizationError, match="拒绝覆盖"):
+        install(plan, "zh_hans", _translations(plan))
+    assert own.read_text(encoding="utf-8") == "用户自己的开关"
+    assert not (existing / "localization.rpy").exists()
