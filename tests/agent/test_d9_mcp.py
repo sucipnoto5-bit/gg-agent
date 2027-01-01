@@ -144,7 +144,7 @@ def test_mcp_tools_list_has_descriptions_and_annotations(tmp_path):
     c = Client(tmp_path / "ws")
     try:
         tools = {t["name"]: t for t in c.call("tools/list")["result"]["tools"]}
-        assert len(tools) == 22
+        assert len(tools) == 27
         # 描述不再是 "GG-Agent <name>" 占位
         for t in tools.values():
             assert not t["description"].startswith("GG-Agent ")
@@ -178,6 +178,22 @@ def test_mcp_tools_list_has_descriptions_and_annotations(tmp_path):
         ua = tools["unity_localize_apply"]
         assert ua["annotations"]["destructiveHint"] is True
         assert ua["inputSchema"]["properties"]["translations"]["description"]
+        # 整包翻译五件套：预览/状态只读，启动/取消/回滚都要确认 token
+        tp = tools["translate_pipeline_preview"]
+        assert tp["annotations"]["readOnlyHint"] is True
+        assert tp["inputSchema"]["properties"]["game"]["description"]
+        ts = tools["translate_pipeline_status"]
+        assert ts["annotations"]["readOnlyHint"] is True
+        tst = tools["translate_pipeline_start"]
+        assert tst["annotations"]["destructiveHint"] is True
+        assert tst["inputSchema"]["properties"]["plan"]["description"]
+        assert tst["inputSchema"]["properties"]["confirmation_token"]["description"]
+        tc = tools["translate_pipeline_cancel"]
+        assert tc["annotations"]["destructiveHint"] is True
+        assert tc["inputSchema"]["properties"]["confirmation_token"]["description"]
+        tr = tools["translate_pipeline_rollback"]
+        assert tr["annotations"]["destructiveHint"] is True
+        assert tr["inputSchema"]["properties"]["confirmation_token"]["description"]
     finally:
         c.p.terminate()
 

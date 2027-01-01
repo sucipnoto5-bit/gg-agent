@@ -16,6 +16,7 @@ import json
 import os
 import re
 import secrets
+import threading
 import time
 import uuid
 from dataclasses import asdict
@@ -59,6 +60,7 @@ _SOURCE_ARCHIVE_SUFFIXES = (
     ".xp3",
 )
 _VOLUME_SUFFIX = re.compile(r"\.(?:\d{3}|r\d{2}|z\d{2})$")
+_DRIVE_PATH = re.compile(r"^[A-Za-z]:")
 
 
 def is_source_archive(path: str | Path) -> bool:
@@ -98,13 +100,47 @@ def search_vndb(title: str, timeout: float = 15) -> list[dict]:
     return _vndb_client.search_vn(title, results=5).results
 
 
+class _PipelineCache:
+    """translate_cache 表的 dict-like 包装，整包流水线的批量译文缓存
+    （与侧车 _translate_service 同表同口径，进程重启后缓存仍在）。"""
+
+    def __init__(self, db_path):
+        self.db_path = db_path
+
+    def get(self, key):
+        with db.connect(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT tgt_text FROM translate_cache WHERE cache_key=?", (key,)
+            ).fetchone()
+        return row["tgt_text"] if row else None
+
+    def __setitem__(self, key, value):
+        with db.connect(self.db_path) as conn:
+            conn.execute(
+                "INSERT INTO translate_cache(cache_key,source_lang,target_lang,"
+                "backend,src_text,tgt_text) VALUES(?,'','','','',?) "
+                "ON CONFLICT(cache_key) DO UPDATE SET tgt_text=excluded.tgt_text",
+                (key, value),
+            )
+            conn.commit()
+
+
 class ToolRegistry:
-    def __init__(self, ws: Workspace, scheduler=None):
+    def __init__(self, ws: Workspace, scheduler=None, pipeline_translator=None):
         self.ws = ws
         # 侧车注入它自己的 Scheduler：计划（inspect）和真解压必须用
         # 同一套后端，否则 status 报的后端和实际干活的能分叉（#57
         # 取消接线时发现）。不注入时 extract_nested 自建默认调度器。
         self.scheduler = scheduler
+        # 整包翻译后端工厂（(target, backend) → batch_fn），与侧车
+        # pipeline_translator 注入点同款：测试注假后端，不注入时工具
+        # 层用工作区库里的后端配置自建降级链（见 _pipeline_translator）。
+        self.pipeline_translator = pipeline_translator
+        # 整包流水线的后台运行位（同侧车 pipeline 端点：一条在跑就拒绝
+        # 再起；进度逐批落工作区库，对话里轮询 translate_pipeline_status）。
+        self._pipeline = None
+        self._pipeline_thread: threading.Thread | None = None
+        self._pipeline_lock = threading.Lock()
         self._tokens: dict[str, str] = {}
         self.tools = {
             "search_resources": (self.search, False),
@@ -136,6 +172,13 @@ class ToolRegistry:
             # Unity Localization 字符串表：预览只读，写回改该语言表的 m_Localized
             "unity_localize_preview": (self.unity_localize_preview, False),
             "unity_localize_apply": (self.unity_localize_apply, True),
+            # Ren'Py 整包翻译流水线：预览/状态只读；启动/取消/回滚是长任务
+            # 写操作，走计划卡+一次性确认 token（同 localize_apply 的门）。
+            "translate_pipeline_preview": (self.translate_pipeline_preview, False),
+            "translate_pipeline_start": (self.translate_pipeline_start, True),
+            "translate_pipeline_status": (self.translate_pipeline_status, False),
+            "translate_pipeline_cancel": (self.translate_pipeline_cancel, True),
+            "translate_pipeline_rollback": (self.translate_pipeline_rollback, True),
         }
 
     def list_tools(self) -> list[dict]:
@@ -153,6 +196,11 @@ class ToolRegistry:
         "deploy": ("extracted", "game_name"),
         "localize_apply": ("project", "template", "target", "translations"),
         "unity_localize_apply": ("project", "locale", "table", "translations"),
+        # 整包翻译：start 绑定四参数；cancel/rollback 绑定 run_id（空串
+        # 表示「当前在跑的那条」，执行前会先解析成具体 id 再对计划哈希）
+        "translate_pipeline_start": ("game", "template", "target", "backend"),
+        "translate_pipeline_cancel": ("run_id",),
+        "translate_pipeline_rollback": ("run_id",),
         # fs_write 计划只绑路径+内容哈希，内容本身不进计划卡
         "fs_write": ("path", "content_sha256"),
     }
@@ -183,6 +231,26 @@ class ToolRegistry:
             return (
                 f"把 {len(params['translations'])} 条译文写回 {params['project']} 的 "
                 f"Unity 字符串表 {params['table']}（{params['locale']}）"
+            )
+        if action == "translate_pipeline_start":
+            backend = str(params.get("backend") or "")
+            return (
+                f"对 {params['game']} 后台跑整包翻译：模板 {params['template']} → "
+                f"补丁目录 game/tl/gga_{params['target']}/（翻译后端 "
+                f"{backend or '未指定'}）；只新增补丁目录，不改原脚本，"
+                "完成后启动游戏即中文"
+            )
+        if action == "translate_pipeline_cancel":
+            rid = str(params.get("run_id") or "")
+            return (
+                f"取消整包翻译流水线 {rid or '（当前在跑的那条）'}："
+                "翻好的条目已落库，重新开始会自动续翻"
+            )
+        if action == "translate_pipeline_rollback":
+            rid = str(params.get("run_id") or "")
+            return (
+                f"回滚整包翻译补丁目录（流水线 {rid or '最新一条'}）："
+                "整体移进工作区备份区（rename 移动，不真删），游戏回到打补丁前的状态"
             )
         if action == "fs_write":
             return (
@@ -1068,6 +1136,423 @@ class ToolRegistry:
             translations,
             backup_dir=str(self.ws.root / "backups" / "unity_localization"),
         )
+
+    # -- Ren'Py 整包翻译流水线（Agent 对话线，与侧车 pipeline 端点同一套
+    #    TranslatePipeline/落库口径）：preview/status 只读；start 后台跑、
+    #    立即回 run_id；cancel/rollback 要确认 token。禁止从这里新开 HTTP。
+
+    # 与侧车 pipeline 端点同款的目标语言 → 提示词语言名映射。
+    _PIPELINE_PROMPT_LANGS = {
+        "zh_hans": "简体中文",
+        "zh_hant": "繁體中文",
+        "en": "英语",
+        "ja": "日语",
+        "ko": "韩语",
+        "ru": "俄语",
+    }
+
+    def _pipeline_game_dir(self, game: str) -> Path:
+        """整包翻译的游戏目录：games/ 或 extracted/ 区内的相对路径，穿越
+        与符号链接一律拒绝（与侧车 zone_path 同口径，错误给 PipelineError）。"""
+        from gg_agent.m3_translator import pipeline as renpy_pipeline
+
+        if not isinstance(game, str) or not game.strip() or "\x00" in game:
+            raise renpy_pipeline.PipelineError(
+                "invalid_path",
+                "game 必须是非空的工作区相对路径（games/ 或 extracted/ 区内）",
+                status=422,
+            )
+        raw = game.strip().replace("\\", "/")
+        if raw.startswith("/") or _DRIVE_PATH.match(raw):
+            raise renpy_pipeline.PipelineError(
+                "path_outside_workspace",
+                "game 不接受绝对路径，只认 games/ 或 extracted/ 区内的相对路径",
+                status=422,
+            )
+        parts = [p for p in raw.split("/") if p not in ("", ".")]
+        if not parts or ".." in parts:
+            raise renpy_pipeline.PipelineError(
+                "path_outside_workspace", f"game 含路径穿越，拒绝：{game}", status=422
+            )
+        if parts[0] not in ("games", "extracted"):
+            raise renpy_pipeline.PipelineError(
+                "path_outside_workspace",
+                f"game 必须在 games/ 或 extracted/ 区内，收到的是 {parts[0]!r}",
+                status=422,
+            )
+        root = self.ws.root.resolve()
+        probe = root
+        for part in parts:
+            probe = probe / part
+            if probe.is_symlink():
+                raise renpy_pipeline.PipelineError(
+                    "path_outside_workspace", f"game 经过符号链接，拒绝：{game}", status=422
+                )
+        resolved = root.joinpath(*parts).resolve()
+        zone_root = (root / parts[0]).resolve()
+        if not resolved.is_relative_to(zone_root) or resolved == zone_root:
+            raise renpy_pipeline.PipelineError(
+                "path_outside_workspace", f"game 解析后不在 {parts[0]} 区内：{game}", status=422
+            )
+        if not resolved.is_dir():
+            raise renpy_pipeline.PipelineError(
+                "game_not_found", f"游戏目录不存在：{game}", status=404
+            )
+        return resolved
+
+    def _pipeline_rel(self, path: Path) -> str:
+        try:
+            return path.relative_to(self.ws.root.resolve()).as_posix()
+        except ValueError:
+            return path.name
+
+    def _pipeline_backend_configs(self) -> list:
+        """工作区库里的翻译后端配置（与侧车 _translate_configs 同一张表；
+        key 密文用 core.crypto 解，解不开就当没配 key，不猜）。"""
+        from gg_agent.core.crypto import CryptoUnavailable, default_crypto
+        from gg_agent.m3_translator.builtin import default_configs
+
+        configs = {c.kind: c for c in default_configs()}
+        crypto = None
+        try:
+            crypto = default_crypto()
+        except CryptoUnavailable:
+            crypto = None
+        with db.connect(self.ws.db_path) as conn:
+            rows = conn.execute("SELECT * FROM translate_backends").fetchall()
+        for row in rows:
+            cfg = configs.get(row["kind"])
+            if cfg is None:
+                continue
+            cfg.enabled = bool(row["enabled"])
+            cfg.base_url = row["base_url"] or cfg.base_url
+            cfg.model = row["model"] or cfg.model
+            cfg.priority = row["priority"]
+            if row["encrypted_key"]:
+                if crypto is None:
+                    cfg.api_key = ""
+                else:
+                    try:
+                        cfg.api_key = crypto.decrypt(row["encrypted_key"]).decode()
+                    except Exception:
+                        cfg.api_key = ""
+        return sorted(configs.values(), key=lambda c: c.priority)
+
+    def _translate_service_for_pipeline(self):
+        """按工作区库配置自建批量翻译服务：DB 缓存 + 全局术语表 + 提示词包，
+        同侧车 _translate_service 的口径；上下文从零开始，随跑随攒。"""
+        from gg_agent import prompt_pack
+        from gg_agent.m3_translator.builtin import TranslatorService
+
+        with db.connect(self.ws.db_path) as conn:
+            glossary = {
+                r["src_term"]: r["tgt_term"]
+                for r in conn.execute("SELECT * FROM translate_glossary").fetchall()
+            }
+        return TranslatorService(
+            self._pipeline_backend_configs(),
+            cache=_PipelineCache(self.ws.db_path),
+            glossary=glossary,
+            prompt_template=prompt_pack.load_prompt("translate", self.ws.root)["text"],
+        )
+
+    def _pipeline_translator(self, target: str, backend: str):
+        """工具层默认的整包翻译后端工厂，与侧车 pipeline 端点同一条降级链：
+        指定后端打头，其余启用的按 priority 跟上；拒答检出、批次重试与
+        切后端在 quality.BatchChainTranslator 里做。工具层没有进度流，
+        事件不外发，进度看库里的 runs/units 表（translate_pipeline_status）。"""
+        from gg_agent.m3_translator import pipeline as renpy_pipeline
+        from gg_agent.m3_translator.builtin import BACKEND_KINDS
+        from gg_agent.m3_translator.quality import (
+            BatchChainTranslator,
+            ChainEndpoint,
+            load_chain_config,
+        )
+
+        if backend not in BACKEND_KINDS:
+            raise renpy_pipeline.PipelineError(
+                "invalid_backend_kind",
+                f"backend 必须是 {'、'.join(BACKEND_KINDS)} 之一",
+                status=422,
+            )
+        enabled = {c.kind: c for c in self._pipeline_backend_configs() if c.enabled}
+        if backend not in enabled:
+            raise renpy_pipeline.PipelineError(
+                "backend_disabled",
+                f"后端 {backend} 没有启用；先在翻译设置里启用并配置好，再跑整包翻译",
+                status=409,
+            )
+        svc = self._translate_service_for_pipeline()
+        lang = self._PIPELINE_PROMPT_LANGS.get(target, target)
+
+        def endpoint_for(kind: str):
+            def translate(text: str, use_context: bool) -> str:
+                return svc.translate(
+                    text,
+                    target_lang=lang,
+                    backend=kind,
+                    use_context=use_context,
+                    refusal_retry=False,
+                ).translation
+
+            return ChainEndpoint(name=kind, translate=translate)
+
+        rest = [k for k in sorted(enabled, key=lambda k: enabled[k].priority) if k != backend]
+        try:
+            chain_cfg = load_chain_config(self.ws.db_path)
+        except ValueError:
+            chain_cfg = {}
+        chain = BatchChainTranslator(
+            [endpoint_for(backend)] + [endpoint_for(k) for k in rest],
+            refusal_threshold=int(chain_cfg.get("refusal_threshold") or 3),
+        )
+        return chain.translate_batch
+
+    def translate_pipeline_preview(self, game: str) -> dict:
+        """整包翻译前的只读盘点：引擎、模板、条目数、预计批次、后端现状，零落盘。"""
+        from gg_agent.core.safety import SafetyError
+        from gg_agent.m3_translator import pipeline as renpy_pipeline
+        from gg_agent.m3_translator.renpy_patch import LocalizationError, load_template
+
+        path = self._pipeline_game_dir(game)
+        templates = renpy_pipeline.list_templates(path)
+        entries = []
+        warnings = []
+        total_units = 0
+        total_batches = 0
+        for name in templates:
+            try:
+                plan = load_template(path, name)
+            except (LocalizationError, OSError, SafetyError, UnicodeError) as exc:
+                warnings.append(f"模板 {name} 读不出来：{exc}")
+                entries.append({"template": name, "error": str(exc)})
+                continue
+            units = list(plan.units)
+            batches = sum(1 for _ in renpy_pipeline.iter_batches(units))
+            total_units += len(units)
+            total_batches += batches
+            entries.append({"template": name, "units": len(units), "batches": batches})
+        if not templates:
+            warnings.append(
+                "没找到 Ren'Py 翻译模板（game/tl/<语言>/ 里要有 .rpy）；"
+                "先用 Ren'Py SDK 生成翻译模板，再跑整包翻译"
+            )
+        configs = self._pipeline_backend_configs()
+        enabled = [c.kind for c in configs if c.enabled]
+        return {
+            "game": str(path),
+            "engine": "renpy" if (path / "game" / "tl").is_dir() else "unknown",
+            "templates": entries,
+            "total_units": total_units,
+            "estimated_batches": total_batches,
+            "backends": [c.public_dict() for c in configs],
+            "backends_enabled": enabled,
+            "warnings": warnings,
+            "next": (
+                "选一个模板和已启用的后端，先 action_plan 出计划卡再调 translate_pipeline_start"
+                if templates and enabled
+                else "先解决上面的问题，再启动整包翻译"
+            ),
+        }
+
+    def translate_pipeline_start(
+        self,
+        game: str,
+        template: str = "",
+        target: str = "zh_hans",
+        backend: str = "",
+        plan: dict | None = None,
+        confirmation_token: str = "",
+    ) -> dict:
+        """启动整包翻译流水线（长任务）：过确认门后后台线程跑，立即回 run_id，
+        不阻塞对话；断点续翻、逐批进度落工作区库。"""
+        from gg_agent.m3_translator import pipeline as renpy_pipeline
+        from gg_agent.m3_translator.quality import GlossaryError, load_glossary
+
+        game = str(game or "").strip()
+        template = str(template or "").strip()
+        target = str(target or "zh_hans").strip()
+        backend = str(backend or "").strip()
+        self._verify_gate(
+            "translate_pipeline_start",
+            {"game": game, "template": template, "target": target, "backend": backend},
+            plan,
+            confirmation_token,
+        )
+        path = self._pipeline_game_dir(game)
+        renpy_pipeline.validate_target(target)
+        if not template:
+            templates = renpy_pipeline.list_templates(path)
+            if not templates:
+                raise renpy_pipeline.PipelineError(
+                    "no_translate_template",
+                    "这个游戏目录下没找到 Ren'Py 翻译模板（game/tl/<语言>/ 里有 .rpy）。"
+                    "先用 Ren'Py SDK 生成翻译模板，再跑整包翻译",
+                    status=404,
+                )
+            if len(templates) > 1:
+                raise renpy_pipeline.PipelineError(
+                    "template_ambiguous",
+                    f"找到多个翻译模板（{'、'.join(templates)}），"
+                    "先用 translate_pipeline_preview 看列表，把 template 参数指定一个",
+                    status=409,
+                )
+            template = templates[0]
+        # 每游戏术语表在开跑前先验：坏文件如实拒绝，不带病进流水线
+        try:
+            glossary = load_glossary(path)
+        except GlossaryError as e:
+            raise renpy_pipeline.PipelineError("invalid_glossary", str(e), status=422) from e
+        with self._pipeline_lock:
+            if self._pipeline_thread is not None and self._pipeline_thread.is_alive():
+                raise renpy_pipeline.PipelineError(
+                    "pipeline_running", "已有一条整包翻译流水线在跑；等它完成或先取消", status=409
+                )
+            run_id = renpy_pipeline.run_id_for(path, template, target)
+            existing = renpy_pipeline.load_status(self.ws.db_path, run_id)
+            # 补丁还在游戏里就拒绝重跑（要重做先回滚）。侧车端点同款意图；
+            # 库里的 patch 存的是补丁目录，这里按目录判断，真拦得住。
+            if (
+                existing
+                and existing["status"] == "completed"
+                and existing["patch"]
+                and Path(existing["patch"]).is_dir()
+            ):
+                raise renpy_pipeline.PipelineError(
+                    "pipeline_completed",
+                    "这个游戏的目标语言补丁已经生成且还在游戏里；要重做先回滚，或换个目标语言",
+                    status=409,
+                )
+            builder = self.pipeline_translator or self._pipeline_translator
+            batch_fn = builder(target, backend)
+            pipe = renpy_pipeline.TranslatePipeline(
+                game=path,
+                template=template,
+                target=target,
+                translate_batch=batch_fn,
+                db_path=self.ws.db_path,
+                backups_dir=self.ws.root / "backups",
+                backend=backend,
+                game_name=self._pipeline_rel(path),
+                glossary=glossary,
+            )
+            self._pipeline = pipe
+            self._pipeline_thread = threading.Thread(
+                target=pipe.run, daemon=True, name="translate-pipeline-agent"
+            )
+            self._pipeline_thread.start()
+        return {
+            "accepted": True,
+            "run_id": pipe.run_id,
+            "game": str(path),
+            "template": template,
+            "target": target,
+            "backend": backend,
+            "status": "running",
+            "detail": "整包翻译已在后台开跑；用 translate_pipeline_status 轮询进度，"
+            "完成后启动游戏即中文（原文件没有改动）",
+        }
+
+    def translate_pipeline_status(self, run_id: str = "") -> dict:
+        """进度/已翻/失败/抽检样本，供 Agent 在对话里汇报；只读。"""
+        from gg_agent.m3_translator import pipeline as renpy_pipeline
+
+        run_id = str(run_id or "").strip()
+        if not run_id:
+            latest = renpy_pipeline.latest_status(self.ws.db_path)
+            if latest is None:
+                raise renpy_pipeline.PipelineError(
+                    "pipeline_not_found",
+                    "还没有整包翻译流水线记录；先用 translate_pipeline_start 启动一条",
+                    status=404,
+                )
+            run_id = latest["run_id"]
+        status = renpy_pipeline.load_status(self.ws.db_path, run_id)
+        if status is None:
+            raise renpy_pipeline.PipelineError(
+                "pipeline_not_found", f"没有这条流水线的记录：{run_id}", status=404
+            )
+        with self._pipeline_lock:
+            pipe, thread = self._pipeline, self._pipeline_thread
+        running_here = bool(
+            pipe is not None and pipe.run_id == run_id and thread is not None and thread.is_alive()
+        )
+        if status["status"] == "running" and not running_here:
+            status = status | {
+                "running_here": False,
+                "note": "本进程没有在跑这条流水线：若它由别的窗口/会话启动，以那边为准；"
+                "重启 GG-Agent 后仍显示在跑的记录会被对账成中断，重新开始即续翻",
+            }
+        else:
+            status = status | {"running_here": running_here}
+        try:
+            sample = renpy_pipeline.sample_units(self.ws.db_path, run_id, 3)
+        except renpy_pipeline.PipelineError:
+            sample = {"count": 0, "items": []}
+        return status | {"sample": {"count": sample["count"], "items": sample["items"]}}
+
+    def translate_pipeline_cancel(
+        self, run_id: str = "", plan: dict | None = None, confirmation_token: str = ""
+    ) -> dict:
+        """取消在跑的流水线（协作式：当前批次翻完就停，已翻进度不丢）。
+
+        run_id 留空 = 取消当前在跑的那条：计划卡按传入参数绑定，解析在
+        过门之后做，空 id 的语义固定是「当前在跑」，不存在计划与执行漂移。
+        """
+        from gg_agent.m3_translator import pipeline as renpy_pipeline
+
+        run_id = str(run_id or "").strip()
+        self._verify_gate("translate_pipeline_cancel", {"run_id": run_id}, plan, confirmation_token)
+        with self._pipeline_lock:
+            pipe, thread = self._pipeline, self._pipeline_thread
+        if pipe is None or thread is None or not thread.is_alive():
+            raise renpy_pipeline.PipelineError(
+                "pipeline_not_running",
+                "当前没有在跑的整包翻译流水线；中断/取消/失败过的重新开始会自动续翻",
+                status=409,
+            )
+        if not run_id:
+            run_id = pipe.run_id
+        if run_id != pipe.run_id:
+            raise renpy_pipeline.PipelineError(
+                "pipeline_not_running", f"在跑的流水线不是这条：{run_id}", status=409
+            )
+        pipe.cancel()
+        status = renpy_pipeline.load_status(self.ws.db_path, pipe.run_id) or {}
+        if status.get("status") == "running":
+            status = status | {
+                "detail": "已请求取消，当前批次结束后停止；用 translate_pipeline_status "
+                "轮询确认，进度不会丢"
+            }
+        return status | {"cancel_requested": True}
+
+    def translate_pipeline_rollback(
+        self, run_id: str = "", plan: dict | None = None, confirmation_token: str = ""
+    ) -> dict:
+        """回滚：把游戏里的 gga_<目标> 补丁目录整体移进工作区备份区（不真删）。
+
+        run_id 留空 = 回滚最新一条流水线的补丁；解析同样在过门之后做。
+        """
+        from gg_agent.m3_translator import pipeline as renpy_pipeline
+
+        run_id = str(run_id or "").strip()
+        self._verify_gate(
+            "translate_pipeline_rollback", {"run_id": run_id}, plan, confirmation_token
+        )
+        with self._pipeline_lock:
+            pipe, thread = self._pipeline, self._pipeline_thread
+        if pipe is not None and thread is not None and thread.is_alive():
+            raise renpy_pipeline.PipelineError(
+                "pipeline_running", "流水线还在跑；先取消或等它完成再回滚", status=409
+            )
+        if not run_id:
+            latest = renpy_pipeline.latest_status(self.ws.db_path)
+            if latest is None:
+                raise renpy_pipeline.PipelineError(
+                    "pipeline_not_found", "没有整包翻译流水线记录，没有东西可回滚", status=404
+                )
+            run_id = latest["run_id"]
+        return renpy_pipeline.rollback_patch(self.ws.db_path, run_id, self.ws.root / "backups")
 
 
 def run_pipeline(ws: Workspace, source: str, game_name: str) -> dict:
