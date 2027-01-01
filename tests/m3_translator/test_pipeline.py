@@ -337,3 +337,120 @@ def test_backend_garbage_response_counts_as_failures(tmp_path):
     assert status["status"] == "failed"
     assert (status["translated"], status["failed"]) == (0, 4)
     assert not (game / "game/tl/gga_zh_hans").exists()
+
+
+# -- 质量线（#240 E 线）：术语表译后校验 + 占位符保护 -----------------------
+
+
+def test_glossary_violation_warns_but_still_installs(tmp_path):
+    """术语漏翻计 warning、不拦写回；续翻时警告计数从库里接上不清零。"""
+    game = make_dialogue_game(tmp_path)
+    glossary = {"Welcome": "迎接"}
+    calls = []
+    # 首轮 Preferences 漏译：流水线失败（不写回），Welcome 漏翻计 warning
+    pipe = make_pipeline(
+        game,
+        recording_backend(lambda t: ZH[t], calls, fail_texts={"Preferences"}),
+        tmp_path,
+        glossary=glossary,
+    )
+    status = pipe.run()
+    assert status["status"] == "failed"
+    assert status["warnings"] == 1  # 「Welcome!」的译文里没有固定译法「迎接」
+    with db.connect(tmp_path / "gg_agent.db") as conn:
+        row = conn.execute(
+            "SELECT ok,warning FROM translate_pipeline_units WHERE run_id=? AND unit_id=?",
+            (pipe.run_id, WELCOME_ID),
+        ).fetchone()
+    assert row["ok"] == 1 and "术语表漏翻" in row["warning"] and "Welcome" in row["warning"]
+    # 续翻只补失败那条，警告计数从库里接上不清零，最终照常写回
+    again = make_pipeline(
+        game, recording_backend(lambda t: ZH[t], calls), tmp_path, glossary=glossary
+    )
+    assert again.run()["status"] == "completed"
+    assert again.status()["warnings"] == 1
+    assert len(calls) == 5
+
+
+def test_glossary_followed_exactly_has_no_warning(tmp_path):
+    game = make_dialogue_game(tmp_path)
+
+    def backend(batch):
+        return {unit.id: ZH[unit.text] for unit in batch}
+
+    pipe = make_pipeline(game, backend, tmp_path, glossary={"Start": "开始"})
+    status = pipe.run()
+    assert status["status"] == "completed" and status["warnings"] == 0
+
+
+def test_placeholder_violation_retries_once_then_fails_honestly(tmp_path):
+    """占位符丢了：可选单条重试一次，仍坏如实失败并计 warning，绝不写回。"""
+    game = make_dialogue_game(tmp_path)
+    seen = []
+
+    def backend(batch):
+        seen.extend(unit.id for unit in batch)
+        out = {}
+        for unit in batch:
+            value = ZH[unit.text]
+            if unit.text == "Hello [player]!":
+                value = "你好！"  # [player] 丢了：写回去游戏会炸
+            out[unit.id] = value
+        return out
+
+    pipe = make_pipeline(game, backend, tmp_path, retry_invalid=True)
+    status = pipe.run()
+    assert status["status"] == "failed"
+    assert (status["translated"], status["failed"], status["warnings"]) == (3, 1, 1)
+    player_id = "start_5432abcd:0"
+    assert seen.count(player_id) == 2  # 首轮 + 单条重试
+    with db.connect(tmp_path / "gg_agent.db") as conn:
+        row = conn.execute(
+            "SELECT ok,error,warning FROM translate_pipeline_units WHERE run_id=? AND unit_id=?",
+            (pipe.run_id, player_id),
+        ).fetchone()
+    assert row["ok"] == 0 and "占位符" in row["warning"] and "[player]" in row["warning"]
+    assert not (game / "game/tl/gga_zh_hans").exists()
+
+
+def test_placeholder_violation_retry_recovers(tmp_path):
+    game = make_dialogue_game(tmp_path)
+    tries = {}
+
+    def backend(batch):
+        out = {}
+        for unit in batch:
+            n = tries.get(unit.id, 0)
+            tries[unit.id] = n + 1
+            value = ZH[unit.text]
+            if unit.text == "Hello [player]!" and n == 0:
+                value = "你好！"  # 第一次丢占位符，重试给对的
+            out[unit.id] = value
+        return out
+
+    pipe = make_pipeline(game, backend, tmp_path, retry_invalid=True)
+    status = pipe.run()
+    assert status["status"] == "completed" and status["warnings"] == 0
+    assert tries["start_5432abcd:0"] == 2
+    patch = (game / "game/tl/gga_zh_hans/localization.rpy").read_text(encoding="utf-8")
+    assert '    e "你好，[player]！"' in patch
+
+
+def test_placeholder_violation_without_retry_counts_failure(tmp_path):
+    """retry_invalid 关（默认）：不重试，直接如实失败并计 warning。"""
+    game = make_dialogue_game(tmp_path)
+    seen = []
+
+    def backend(batch):
+        seen.extend(unit.id for unit in batch)
+        return {
+            unit.id: ("你好！" if unit.text == "Hello [player]!" else ZH[unit.text])
+            for unit in batch
+        }
+
+    pipe = make_pipeline(game, backend, tmp_path)  # 默认 retry_invalid=False
+    status = pipe.run()
+    assert status["status"] == "failed"
+    assert (status["translated"], status["failed"], status["warnings"]) == (3, 1, 1)
+    assert seen.count("start_5432abcd:0") == 1  # 没有重试
+    assert not (game / "game/tl/gga_zh_hans").exists()
