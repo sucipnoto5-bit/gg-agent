@@ -52,7 +52,7 @@ _ANTIVIRUS = (
     "0x800711", "文件包含病毒", "潜在的有害", "病毒或潜在",
 )  # fmt: skip
 _PASSWORD = (
-    "wrong password", "password is incorrect", "can not open encrypted",
+    "wrong password", "password is incorrect", "incorrect password", "can not open encrypted",
     "password required", "bad password", "密码错误", "需要密码",
 )  # fmt: skip
 _CORRUPT = (
@@ -85,6 +85,14 @@ def diagnose(
     """把后端错误归类。顺序有讲究：杀毒和空间的签名最具体，先判；
     损坏排在密码前面是不行的——加密包密码错时 7z 也报 data error，
     所以密码签名优先，但只认明确说密码的词，不认退出码凑数。
+
+    例外是问号形态：7z 对加密文件数据区损坏打「Data Error in encrypted
+    file. Wrong password?」，旧版 unrar 打「CRC failed in the encrypted
+    file. Wrong password?」——问号是工具自己在说「不确定是不是密码」
+    （26.07/7.30 实测：密码真错时两家的输出都是确定版，不带问号）。
+    问号提示不单独构成密码证据：同时有损坏证据时归损坏（#210 真机
+    实测，密码正确的坏包不能再被送去要密码），没有损坏证据时维持
+    原判（问号形态本身还是偏向密码问题）。
     """
     text = errors if isinstance(errors, str) else "；".join(errors)
     if volume is not None and not volume.complete:
@@ -121,7 +129,10 @@ def diagnose(
             "确认工作区目录可写、没被只读或同步软件锁住；别用管理员身份硬闯，换个目录更干净",
             text,
         )
-    if _hit(text, _PASSWORD):
+    if _hit(text, _PASSWORD) and not (
+        ("wrong password?" in text.lower() or "wrong password？" in text.lower())
+        and _hit(text, _CORRUPT)
+    ):
         return Diagnosis(
             "password_required",
             "密码不对" if password_supplied else "这个包加密了，还没给密码",
