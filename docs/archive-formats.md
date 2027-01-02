@@ -115,8 +115,10 @@ CRC 都对，只有区间重叠。标准库 list 一切正常，解到 A 时报�
 
 ## py7zr：接了，做成可选依赖
 
-它存在的理由就一个。Windows 上 7-Zip 的密码提示走控制台 API（CONIN$），
-stdin 喂不进去，密码只能上命令行，任务管理器里看得见。进程内解没这回事。
+它存在的理由就一个。曾经 Windows 上 7-Zip 的密码被认为只能上命令行
+（当时用裸 -p 测出的是「空密码」误判）。现在外部 7-Zip 改为不传 -p：
+加密包会自行提示并从 stdin 首行读密码，命令行里不再有密码。进程内解
+依旧更干净（连提示都没有）。
 
 拿官方 7-Zip 造的真包逐个验的，不是它自己造自己解：
 
@@ -143,7 +145,7 @@ inflate64、brotli、backports.zstd、multivolumefile、psutil、texttable），
 原生代码约 13MB，项目现在是零依赖。这轮做成可选依赖 `gg-agent[7z]`，装了
 才启用，dev 组里带上好让 CI 真跑。要不要进 Windows 安装包、PyInstaller 收
 不收得干净、杀毒软件对 pycryptodomex 怎么看，这几样得在真机上定。没装的话
-行为和以前一样，只是密码还得上命令行。
+行为和以前一样，密码由外部 7-Zip 走 stdin 读取。
 
 ## 先不做的四样
 
@@ -190,10 +192,10 @@ xp3 现在仍然只有识别加降级报告。
 
 ## 还没验的
 
-- Windows 真机：py7zr 绕开命令行密码这件事在 Linux 上验的是"7-Zip 一次都没
-  被叫起来"，Windows 上 CONIN$ 那半边要真机确认。NSIS、图种、分卷在 Windows
-  的路径和编码下也没跑过，CI 的 Windows runner 自带 7z，测试会真跑，但那不
-  等于真机。
+- Windows 真机：外部 7-Zip 改走 stdin 后，打包内置的 7z.exe（25.01）要真机
+  跑一遍加密包集成测试复核（上游源码表明管道 stdin 可读，macOS 官方构建已
+  验通）。NSIS、图种、分卷在 Windows 的路径和编码下也没跑过，CI 的 Windows
+  runner 自带 7z，测试会真跑，但那不等于真机。
 - RAR4：RAR7 已经不造 RAR4 了，内嵌校验是按格式规范写的，只验了构造的头，
   没拿真 RAR4 包解过。
 - zip 原生分卷（`.z01`）：命名和完整性验了，手边没有 WinZip/Info-ZIP 造的真
