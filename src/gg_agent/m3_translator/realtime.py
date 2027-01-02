@@ -390,12 +390,14 @@ def launch_oneclick(
     config_dir: str | Path,
     luna_userconfig: str | Path | None = None,
     engine: str | None = None,
+    ollama_model: str = "qwen2.5:7b",
     spawner=subprocess.Popen,
 ) -> tuple[subprocess.Popen, subprocess.Popen, dict]:
     """一键启动（#238 AI 代操作）：注入 Luna 配置 → 拉起游戏 → 拉起 Luna。
 
     luna_userconfig 给了就把配置真正注入 Luna userconfig（AI 代操作路径），
     否则只写独立 luna_ggagent.json（旧路径，Luna 不读）。
+    ollama_model 用用户在翻译设置里配的模型（6GB 卡跑不动 7b 时用 3b）。
     返回 (game, luna, inject_report)。
     """
     for exe, what in ((game_exe, "游戏"), (luna_exe, "LunaTranslator")):
@@ -403,7 +405,7 @@ def launch_oneclick(
             raise FileNotFoundError(f"{what} 程序不存在: {exe}")
     Path(config_dir).mkdir(parents=True, exist_ok=True)
     engine = engine or detect_engine(Path(game_exe).parent)
-    cfg = build_luna_config(engine)
+    cfg = build_luna_config(engine, ollama_model=ollama_model)
     (Path(config_dir) / "luna_ggagent.json").write_text(
         json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8"
     )
