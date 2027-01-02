@@ -4901,11 +4901,17 @@ class SidecarApp:
             game_exe = candidates[0]
         engine = body.get("engine") or detect_engine(game_dir)
         config_dir = self.ws.root / "cache" / "luna-ggagent"
+        # User-configured ollama model (use 3b instead of default 7b when the 6GB card can't run it)
+        ollama_model = next(
+            (c.model for c in self._translate_configs()
+             if c.kind == "ollama" and c.model),
+            "qwen2.5:7b",
+        )
         if game_exe is None:
             # 只注入配置不拉起游戏：Luna 路径探测通过即返回注入报告
             from gg_agent.m3_translator.realtime import build_luna_config
 
-            cfg = build_luna_config(engine)
+            cfg = build_luna_config(engine, ollama_model=ollama_model)
             inject = apply_luna_config(userconfig, cfg)
             return {
                 "game": self.rel(game_dir),
@@ -4922,6 +4928,7 @@ class SidecarApp:
             config_dir=config_dir,
             luna_userconfig=userconfig,
             engine=engine,
+            ollama_model=ollama_model,
         )
         return {
             "game": self.rel(game_dir),
