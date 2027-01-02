@@ -408,8 +408,10 @@ class SevenZipBackend:
     ) -> subprocess.CompletedProcess:
         if not self.exe:
             raise BackendUnavailable("7-Zip 未安装（待真机/引导下载）")
-        # stdin 必须关掉：加密包没给密码时 7z 会在终端等输入，进程直接挂死（实测）。
-        # 密码经 stdin 喂入（红线：`-p密码` 不进进程命令行），空 -p 只在包真加密时才触发提示。
+        # stdin 口径：没给密码时必须关成 DEVNULL——加密包会让 7z 等输入，不关就挂死（实测）。
+        # 给了密码时也不带 -p 开关（issue #276：密码不进命令行）：7z 只在包真加密时提示，
+        # 从 stdin 首行读密码；未加密包根本不提示，stdin 被忽略。裸 -p 是「空密码」不是
+        # 「提示」（官方 26.06 实测喂不进），所以开关整个不传。
         if should_cancel is not None:
             return _run_cancellable(
                 [self.exe, "-sccUTF-8", *args],
@@ -434,10 +436,16 @@ class SevenZipBackend:
             env={**os.environ, "LC_ALL": "C.UTF-8"},
         )
 
-    def _check(self, r, what, fmt=""):
+    def _check(self, r, what, fmt="", fed_password=False):
         if r.returncode == 0:
             return
         text = (r.stdout + r.stderr).lower()
+        if fed_password:
+            # 密码是经 stdin 喂的（issue #276），7z 会把「Enter password:」提示原样打进
+            # 输出——那是我们喂入引发的回显不是诊断。留着它，「password」兜底会把与
+            # 密码无关的失败误诊成密码错。没喂密码时提示行本身就是「需要密码」的信号
+            # （加密包 + stdin EOF），必须保留，所以只在喂过密码时剔除。
+            text = "\n".join(ln for ln in text.splitlines() if not ln.startswith("enter password"))
         # 加密文件数据区损坏时 7z 会打「Data Error in encrypted file.
         # Wrong password?」——问号是它在说「不确定是不是密码」。这个
         # 形态能不能当损坏看格式：RAR5 的加密头带密码校验值，7z 先验
@@ -475,19 +483,19 @@ class SevenZipBackend:
 
     def list(self, archive, password=None, det=None):
         # -mcp=932 只对 zip 合法，对 7z/rar 直接 E_INVALIDARG（实测），所以不传。
-        # 红线偏差（已记录）：7-Zip Windows 版密码提示走控制台 API（CONIN$），
-        # stdin 管道喂不进（实测 AES/ZipCrypto 均 Wrong password），密码只能走命令行。
-        # 缓解：7z 格式优先走进程内的 py7zr，密码不上命令行；落到这里的
-        # 只剩 py7zr 解不了的（BCJ2 等）和没装 py7zr 的环境，进程短命、日志脱敏。
-        args = ["l", "-slt", "-y"] + ([f"-p{password}"] if password else []) + [str(archive)]
-        r = self._run(args)
-        self._check(r, "list", fmt=det.format if det else "")
+        # 密码不进命令行（issue #276）：不带 -p 时 7z 只在包真加密时提示，从 stdin
+        # 首行读密码（官方 26.06 实测：AES-256 zip、ZipCrypto zip、-mhe=on 7z 都通）；
+        # 未加密包忽略 stdin。旧记录「Windows 提示走 CONIN$ 喂不进」的实测口径是
+        # 裸 -p 被当空密码，Windows 真机复核记在 issue #276。
+        args = ["l", "-slt", "-y", str(archive)]
+        r = self._run(args, stdin_text=f"{password}\n" if password else None)
+        self._check(r, "list", fmt=det.format if det else "", fed_password=bool(password))
         return self._parse_list(r.stdout)
 
     def list_tolerant(self, archive, password=None, det=None):
         """救援用清单：退出码非零也把列出来的条目拿回来，附报错原文。"""
-        args = ["l", "-slt", "-y"] + ([f"-p{password}"] if password else []) + [str(archive)]
-        r = self._run(args)
+        args = ["l", "-slt", "-y", str(archive)]
+        r = self._run(args, stdin_text=f"{password}\n" if password else None)
         return self._parse_list(r.stdout), r.returncode, (r.stdout + r.stderr)[-2000:]
 
     @staticmethod
@@ -523,19 +531,29 @@ class SevenZipBackend:
         ]
 
     def extract(self, archive, dest, password=None, det=None, names=None, should_cancel=None):
-        # names 用不上：7-Zip 没有改名钩子，产物在调度器移动时再映射
-        args = ["x", "-y", f"-o{dest}"] + ([f"-p{password}"] if password else []) + [str(archive)]
+        # names 用不上：7-Zip 没有改名钩子，产物在调度器移动时再映射。
+        # 密码经 stdin 喂入不带 -p（issue #276），见 list 的注释。
+        args = ["x", "-y", f"-o{dest}", str(archive)]
         self._check(
-            self._run(args, should_cancel=should_cancel),
+            self._run(
+                args,
+                stdin_text=f"{password}\n" if password else None,
+                should_cancel=should_cancel,
+            ),
             "extract",
             fmt=det.format if det else "",
+            fed_password=bool(password),
         )
 
     def extract_best_effort(self, archive, dest, password=None, should_cancel=None):
         """救援：7z 本来就逐文件报错继续解，退出码 2 时产物已经在盘上。
         回 (点名报错的文件, 原文)。"""
-        args = ["x", "-y", f"-o{dest}"] + ([f"-p{password}"] if password else []) + [str(archive)]
-        r = self._run(args, should_cancel=should_cancel)
+        args = ["x", "-y", f"-o{dest}", str(archive)]
+        r = self._run(
+            args,
+            stdin_text=f"{password}\n" if password else None,
+            should_cancel=should_cancel,
+        )
         text = r.stdout + r.stderr
         errored = {
             m.group(2).strip(): m.group(1)
@@ -550,8 +568,8 @@ class SevenZipBackend:
     def test(self, archive, password=None, det=None):
         if not self.exe:
             return False
-        args = ["t"] + ([f"-p{password}"] if password else []) + [str(archive)]
-        return self._run(args).returncode == 0
+        args = ["t", str(archive)]
+        return self._run(args, stdin_text=f"{password}\n" if password else None).returncode == 0
 
 
 def _decode_console(data: bytes) -> str:
@@ -885,11 +903,11 @@ class UnrarBackend:
 class Py7zrBackend:
     """py7zr 进程内解 7z。装了才启用，评估见 docs/archive-formats.md。
 
-    它存在的理由就一个：Windows 上 7-Zip 的密码提示走控制台 API，
-    stdin 喂不进去，密码只能上命令行，任务管理器里看得见。进程内解
-    没这回事。代价是慢约一倍（128MB 加密包实测 4.4s 对 2.1s），而且
-    BCJ2 滤镜它不支持——那种包会抛 UnsupportedCompressionMethodError，
-    调度器接着落到 7-Zip，不用在这里预判。
+    它排在外部 7-Zip 前面：进程内解没有子进程，密码连进程间通道都不过。
+    代价是慢约一倍（128MB 加密包实测 4.4s 对 2.1s），而且 BCJ2 滤镜它
+    不支持——那种包会抛 UnsupportedCompressionMethodError，调度器接着
+    落到 7-Zip（外部进程那边密码同样不上命令行，经 stdin 喂，见
+    SevenZipBackend._run），不用在这里预判。
 
     安全上不信它自己的防护：清单照样过 validate_archive_entries，
     产物照样核对链接和字节预算。它自带的路径清洗只是第二道。
