@@ -4913,14 +4913,18 @@ class SidecarApp:
 
             cfg = build_luna_config(engine, ollama_model=ollama_model)
             inject = apply_luna_config(userconfig, cfg)
+            # fmt: off
+            detail = (
+                "配置已注入 Luna userconfig（.ggagent.bak 已备份），"
+                "start_game=false 未拉起进程"
+            )
+            # fmt: on
             return {
                 "game": self.rel(game_dir),
                 "engine": engine,
                 "injected": inject,
                 "launched": None,
-                "detail": (
-                    "配置已注入 Luna userconfig（.ggagent.bak 已备份），start_game=false 未拉起进程"
-                ),
+                "detail": detail,
             }
         game_proc, luna_proc, inject = launch_oneclick(
             game_exe,
