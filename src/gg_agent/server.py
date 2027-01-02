@@ -4903,8 +4903,7 @@ class SidecarApp:
         config_dir = self.ws.root / "cache" / "luna-ggagent"
         # User-configured ollama model (use 3b instead of default 7b when the 6GB card can't run it)
         ollama_model = next(
-            (c.model for c in self._translate_configs()
-             if c.kind == "ollama" and c.model),
+            (c.model for c in self._translate_configs() if c.kind == "ollama" and c.model),
             "qwen2.5:7b",
         )
         if game_exe is None:
